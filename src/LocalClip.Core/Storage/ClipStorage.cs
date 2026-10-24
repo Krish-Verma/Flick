@@ -173,6 +173,7 @@ public sealed class ClipStorage
 
     private static void ValidateOrganization(ClipMetadata clip)
     {
+        if (clip.GameName == null) throw new InvalidDataException("Clip index contains an invalid game label.");
         clip.Tags = ClipOrganization.NormalizeTags(clip.Tags);
         clip.GameName = ClipOrganization.NormalizeGame(clip.GameName);
         clip.Markers = ClipOrganization.ValidateMarkers(clip.Markers, clip.DurationSeconds);

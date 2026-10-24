@@ -15,12 +15,13 @@ public static class ExportAspectPresets
         if (preset == Square1x1)
         { int edge = Math.Max(2, Math.Min(maximumWidth, maximumHeight) & ~1); return (edge, edge); }
         // Multiples of 18×32 maintain exact 9:16 and even YUV420 geometry.
-        int multiplier = Math.Max(1, Math.Min(maximumWidth / 18, maximumHeight / 32));
+        int multiplier = Math.Min(maximumWidth / 18, maximumHeight / 32);
+        if (multiplier < 1) throw new ArgumentException("The source is too small for a bounded 9:16 export.");
         return (18 * multiplier, 32 * multiplier);
     }
     public static string VideoFilter(string preset, int width, int height)
     {
-        string fit = $"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2";
+        string fit = $"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1";
         return preset == Original ? fit + ",setsar=1,format=yuv420p" :
             fit + $",pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p";
     }

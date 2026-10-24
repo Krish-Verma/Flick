@@ -81,6 +81,17 @@ public sealed class ClipOrganizationTests
         Assert.Throws<ArgumentException>(() => ClipOrganization.ValidateMarkers(Enumerable.Range(0, 33).Select(i => new ClipMarker(i, "")), 60));
     }
 
+    [Fact]
+    public void DateSourceAndGameFiltersComposeWithoutDroppingOfflineRows()
+    {
+        var recent = new ClipMetadata { Title = "Offline", OriginalFilePath = "missing", CreatedAt = new DateTime(2026, 10, 24),
+            SourceKind = "Imported", GameName = "Arena", IsFavorite = true, Tags = ["Highlight"] };
+        var old = new ClipMetadata { Title = "Old", CreatedAt = new DateTime(2020, 1, 1) };
+        Assert.Same(recent, Assert.Single(ClipLibraryQuery.Apply([old, recent], "2026-10-24 #highlight", "Imported", true, "Arena", createdAfter: new DateTime(2026, 10, 20))));
+        var marker = new ClipMarker(1, "saved");
+        Assert.Same(marker, Assert.Single(ClipOrganization.ValidateMarkers([marker], 10))); // Other metadata saves retain live marker identity.
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly string _root = Path.Combine(Path.GetTempPath(), "flick-organization-" + Guid.NewGuid().ToString("N"));

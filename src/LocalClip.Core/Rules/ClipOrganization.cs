@@ -41,7 +41,8 @@ public static class ClipOrganization
                 throw new ArgumentException("Markers must have a valid time within the original clip and a short label.");
             if (result.Any(existing => Math.Abs(existing.PositionSeconds - marker.PositionSeconds) < .001))
                 throw new ArgumentException("A marker already exists at this time.");
-            result.Add(marker with { Label = marker.Label.Trim() });
+            string label = marker.Label.Trim();
+            result.Add(label == marker.Label ? marker : marker with { Label = label });
             if (result.Count > MaxMarkers) throw new ArgumentException("Use at most 32 markers per clip.");
         }
         return result.OrderBy(marker => marker.PositionSeconds).ToList();
@@ -52,14 +53,16 @@ public static class ClipOrganization
 public static class ClipLibraryQuery
 {
     public static IReadOnlyList<ClipMetadata> Apply(IEnumerable<ClipMetadata> clips, string? search = null,
-        string source = "All Clips", bool favoritesOnly = false, string game = "All Games", string sort = "Newest")
+        string source = "All Clips", bool favoritesOnly = false, string game = "All Games", string sort = "Newest", DateTime? createdAfter = null)
     {
         string[] terms = (search ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var filtered = clips.Where(clip =>
             (source != "Flick" || !clip.IsImported) && (source != "Imported" || clip.IsImported) &&
+            (createdAfter == null || clip.CreatedAt >= createdAfter) &&
             (!favoritesOnly || clip.IsFavorite) && (game == "All Games" || string.Equals(clip.GameGroup, game, StringComparison.OrdinalIgnoreCase)) &&
             terms.All(term => clip.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 clip.GameGroup.Contains(term, StringComparison.OrdinalIgnoreCase) || clip.LibrarySource.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                clip.CreatedAt.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture).Contains(term, StringComparison.OrdinalIgnoreCase) ||
                 clip.Tags.Any(tag => tag.Contains(term.TrimStart('#'), StringComparison.OrdinalIgnoreCase))));
         return sort switch
         {

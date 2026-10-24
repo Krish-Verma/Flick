@@ -35,5 +35,6 @@ public sealed class ExportAspectTests
         Assert.NotEqual(Fingerprint(ExportAspectPresets.Square1x1), Fingerprint(ExportAspectPresets.Vertical9x16));
         Assert.NotEqual(ShareExportNaming.ForOriginal(path, 20), ShareExportNaming.ForOriginal(path, 20, ExportAspectPresets.Square1x1));
         Assert.Throws<ArgumentException>(() => Fingerprint("crop-unknown"));
+        Assert.Throws<ArgumentException>(() => ExportAspectPresets.Canvas(ExportAspectPresets.Vertical9x16, 8, 8));
     }
 }

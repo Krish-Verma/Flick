@@ -67,6 +67,12 @@ public class ClipMetadata : INotifyPropertyChanged
         ? (string.IsNullOrWhiteSpace(TargetName) ? "Ungrouped" : TargetName) : GameName;
     [JsonIgnore] public string TagsText => string.Join(", ", Tags);
     [JsonIgnore] public string OrganizationSummary => (IsFavorite ? "Favorite · " : "") + GameGroup;
+    private bool _showGameHeading;
+    [JsonIgnore] public bool ShowGameHeading
+    {
+        get => _showGameHeading;
+        set { if (_showGameHeading == value) return; _showGameHeading = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowGameHeading))); }
+    }
 
     // Source ownership is explicit: linked/imported media is NEVER deleted by
     // a normal Remove From Library operation.
