@@ -88,6 +88,10 @@ jobs:
             tests/LocalClip.CaptureHost.Tests/encoder_policy_tests.cpp \
             -o native-policy-ci/encoder-policy-tests
           native-policy-ci/encoder-policy-tests
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            tests/LocalClip.CaptureHost.Tests/audio_policy_tests.cpp \
+            -o native-policy-ci/audio-policy-tests
+          native-policy-ci/audio-policy-tests
 
   dotnet:
     name: WPF build and hardware-independent tests
@@ -244,7 +248,7 @@ jobs:
             -Itools/obs/include/libobs -Isrc/LocalClip.CaptureHost \
             src/LocalClip.CaptureHost/main.cpp native-ci/capture-version.o \
             -Ltools/obs/runtime/bin/64bit -Wl,-Bstatic -lwinpthread \
-            -Wl,-Bdynamic -lobs -ldwmapi -o native-ci/LocalClip.CaptureHost.exe
+            -Wl,-Bdynamic -lobs -ldwmapi -lole32 -o native-ci/LocalClip.CaptureHost.exe
       - name: Confirm native executable exists
         shell: pwsh
         run: |
