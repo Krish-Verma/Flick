@@ -1,4 +1,10 @@
 #pragma once
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <windows.h>
+#include <algorithm>
+#include <cstdint>
+#include <string>
+#include <utility>
 // The OBS 32.2.2 wasapi_process_output_capture source resolves title/class/exe
 // and exposes no actual PID. This source uses the same documented Windows
 // process-loopback API with an immutable PID and retained process handle.
