@@ -458,8 +458,6 @@
                     <components:HorizonBand Progress="1"/>
                     <TextBlock Text="Progress 0.6, no stripes" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
                     <components:HorizonBand Progress="0.6" ShowStripes="False"/>
-                    <TextBlock Text="Flick.Progress (ProgressBar) at 62%" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
-                    <ProgressBar Style="{StaticResource Flick.Progress}" Value="62" Maximum="100"/>
                 </StackPanel>
             </Border>
 

@@ -1,9 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Media;
 using Brush = System.Windows.Media.Brush;
-using SystemColors = System.Windows.SystemColors;
+using Color = System.Windows.Media.Color;
 using Microsoft.Win32;
 
 namespace LocalClip.App.Services;
@@ -18,55 +19,104 @@ public sealed class FlickVisualPreferences : IDisposable
     private readonly Application _app;
     private bool _disposed;
 
-    private static readonly IReadOnlyDictionary<string, Brush> ContrastBrushes =
-        new Dictionary<string, Brush>
+    /// <summary>Every key the high-contrast map overrides; removed again when it ends.</summary>
+    private static readonly string[] ContrastKeys = [.. BuildContrastBrushes().Keys];
+
+    /// <summary>
+    /// Built on every <see cref="Apply"/> from live GetSysColor values, so a
+    /// switch between two high-contrast themes never leaves stale colours
+    /// (SystemColors' own brushes are cached and may lag the change).
+    /// Fills mapped to the Control (button face) colour pair with ControlText.
+    /// </summary>
+    private static Dictionary<string, Brush> BuildContrastBrushes()
+    {
+        Brush window = SysBrush(ColorWindow);
+        Brush windowText = SysBrush(ColorWindowText);
+        Brush control = SysBrush(ColorButtonFace);
+        Brush controlText = SysBrush(ColorButtonText);
+        Brush highlight = SysBrush(ColorHighlight);
+        Brush highlightText = SysBrush(ColorHighlightText);
+        return new Dictionary<string, Brush>
         {
-            ["Flick.Brush.Canvas"] = SystemColors.WindowBrush,
-            ["Flick.Brush.Surface"] = SystemColors.WindowBrush,
-            ["Flick.Brush.Raised"] = SystemColors.ControlBrush,
-            ["Flick.Brush.Hover"] = SystemColors.ControlBrush,
-            ["Flick.Brush.Frosted"] = SystemColors.WindowBrush,
-            ["Flick.Brush.Toast"] = SystemColors.WindowBrush,
-            ["Flick.Brush.TextPrimary"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.TextSecondary"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.TextMuted"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Accent"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.AccentHover"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.PrimaryGradient"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.PrimaryGradientHover"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.BrandAccent"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.OnAccent"] = SystemColors.HighlightTextBrush,
-            ["Flick.Brush.Border"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Divider"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.BorderStrong"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Focus"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.Success"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Warning"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Danger"] = SystemColors.WindowTextBrush,
-            // Flick 1.1 tokens.
-            ["Flick.Brush.SurfaceSolid"] = SystemColors.WindowBrush,
-            ["Flick.Brush.Pressed"] = SystemColors.ControlBrush,
-            ["Flick.Brush.Text1"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Text2"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Text3"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Stroke"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.StrokeStrong"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.StrokeHover"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.ControlFill"] = SystemColors.ControlBrush,
-            ["Flick.Brush.ControlFillHover"] = SystemColors.ControlBrush,
-            ["Flick.Brush.ControlFillPressed"] = SystemColors.ControlBrush,
-            ["Flick.Brush.SelectedFill"] = SystemColors.ControlBrush,
-            ["Flick.Brush.TrackFill"] = SystemColors.ControlBrush,
-            ["Flick.Brush.SliderTrack"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.AccentSoft"] = SystemColors.ControlBrush,
-            ["Flick.Brush.AccentStroke"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.Primary"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.PrimaryHover"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.PrimaryPressed"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.TextOnPrimary"] = SystemColors.HighlightTextBrush,
-            ["Flick.Brush.Sunset"] = SystemColors.HighlightBrush,
-            ["Flick.Brush.HorizonTrack"] = SystemColors.ControlBrush
+            ["Flick.Brush.Canvas"] = window,
+            ["Flick.Brush.Surface"] = window,
+            ["Flick.Brush.Raised"] = control,
+            ["Flick.Brush.Hover"] = control,
+            ["Flick.Brush.Frosted"] = window,
+            ["Flick.Brush.Toast"] = window,
+            ["Flick.Brush.TextPrimary"] = windowText,
+            ["Flick.Brush.TextSecondary"] = windowText,
+            ["Flick.Brush.TextMuted"] = windowText,
+            ["Flick.Brush.Accent"] = highlight,
+            ["Flick.Brush.AccentHover"] = highlight,
+            ["Flick.Brush.PrimaryGradient"] = highlight,
+            ["Flick.Brush.PrimaryGradientHover"] = highlight,
+            ["Flick.Brush.BrandAccent"] = windowText,
+            ["Flick.Brush.OnAccent"] = highlightText,
+            ["Flick.Brush.Border"] = windowText,
+            ["Flick.Brush.Divider"] = windowText,
+            ["Flick.Brush.BorderStrong"] = windowText,
+            ["Flick.Brush.Focus"] = highlight,
+            ["Flick.Brush.Success"] = windowText,
+            ["Flick.Brush.Warning"] = windowText,
+            ["Flick.Brush.Danger"] = windowText,
+            ["Flick.Brush.SurfaceSolid"] = window,
+            ["Flick.Brush.Pressed"] = control,
+            ["Flick.Brush.Text1"] = windowText,
+            ["Flick.Brush.Text2"] = windowText,
+            ["Flick.Brush.Text3"] = windowText,
+            ["Flick.Brush.Stroke"] = windowText,
+            ["Flick.Brush.StrokeStrong"] = windowText,
+            ["Flick.Brush.StrokeHover"] = windowText,
+            ["Flick.Brush.ControlFill"] = control,
+            ["Flick.Brush.ControlFillHover"] = control,
+            ["Flick.Brush.ControlFillPressed"] = control,
+            ["Flick.Brush.SelectedFill"] = control,
+            ["Flick.Brush.TrackFill"] = control,
+            ["Flick.Brush.SliderTrack"] = windowText,
+            ["Flick.Brush.AccentSoft"] = control,
+            ["Flick.Brush.AccentStroke"] = highlight,
+            ["Flick.Brush.Primary"] = highlight,
+            ["Flick.Brush.PrimaryHover"] = highlight,
+            ["Flick.Brush.PrimaryPressed"] = highlight,
+            ["Flick.Brush.TextOnPrimary"] = highlightText,
+            ["Flick.Brush.Sunset"] = highlight,
+            ["Flick.Brush.HorizonTrack"] = control,
+            ["Flick.Brush.ScrollThumb"] = windowText,
+            ["Flick.Brush.ScrollThumbHover"] = highlight,
+            ["Flick.Brush.ScrollThumbPressed"] = highlight,
+            ["Flick.Brush.KnobPressed"] = highlight,
+            ["Flick.Brush.TextOnSelected"] = controlText,
+            ["Flick.Brush.CaptionClose"] = highlight,
+            ["Flick.Brush.CaptionClosePressed"] = highlight,
+            // Stripes are decoration; high contrast drops them.
+            ["Flick.Brush.HorizonStripes"] = System.Windows.Media.Brushes.Transparent
         };
+    }
+
+    private const int ColorWindow = 5;
+    private const int ColorWindowText = 8;
+    private const int ColorHighlight = 13;
+    private const int ColorHighlightText = 14;
+    private const int ColorButtonFace = 15;
+    private const int ColorButtonText = 18;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetSysColor(int index);
+
+    private static Brush SysBrush(int index)
+    {
+        uint bgr;
+        try { bgr = GetSysColor(index); }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            bgr = index is ColorWindowText or ColorButtonText ? 0x000000u : 0xFFFFFFu;
+        }
+        var brush = new SolidColorBrush(Color.FromRgb(
+            (byte)(bgr & 0xFF), (byte)((bgr >> 8) & 0xFF), (byte)((bgr >> 16) & 0xFF)));
+        brush.Freeze();
+        return brush;
+    }
 
     public static bool ShouldAnimate =>
         !SystemParameters.HighContrast && SystemParameters.ClientAreaAnimation;
@@ -108,14 +158,14 @@ public sealed class FlickVisualPreferences : IDisposable
         if (_disposed) return;
         if (SystemParameters.HighContrast)
         {
-            foreach (var (key, brush) in ContrastBrushes)
+            foreach (var (key, brush) in BuildContrastBrushes())
                 _app.Resources[key] = brush;
         }
         else
         {
             // Removing local overrides reveals the original design-token
             // brushes in App.xaml's merged resource dictionaries.
-            foreach (var key in ContrastBrushes.Keys)
+            foreach (var key in ContrastKeys)
                 _app.Resources.Remove(key);
         }
 

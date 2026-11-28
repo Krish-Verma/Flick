@@ -73,7 +73,7 @@ State colours (success, warning, danger) sit on top and only where they mean som
 | Text tertiary | `#A39AB5` | Metadata. Never used for body copy. |
 | Sunset stops | `#F29A6B` `#E8577F` `#D63BAF` `#9A2BE0` `#5A27D9` | Brand gradient, from the logo |
 | Accent | `#C77DFF` | Focus ring, selection, links, toggles |
-| Primary action | Gradient `#D2448A → #8E2DDB` with white text | Save clip, Export & copy |
+| Primary action | Gradient `#BE3A7F → #862AD0` with white text (hover `#B5377A → #7E27C8`, pressed `#A83270 → #7323B8`; deeper, not lighter, so white text stays AA) | Save clip, Export & copy |
 | Success / Warning / Danger | `#7FD8A8` / `#F2BE6B` / `#FF8A9F` | |
 
 **Glass (cheap, OS-composited only)**

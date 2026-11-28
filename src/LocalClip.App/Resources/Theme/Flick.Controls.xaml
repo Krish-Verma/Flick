@@ -363,7 +363,7 @@
         </Setter>
     </Style>
 
-    <!-- ===== Chip (pill filter) ===== -->
+    <!-- ===== Chip (pill filter, 32 high) ===== -->
     <!-- TargetType ToggleButton so it applies to RadioButton groups (exclusive
          filters) and plain ToggleButtons (independent filters like Starred). -->
     <Style x:Key="Flick.Chip" TargetType="{x:Type ToggleButton}">
@@ -375,7 +375,7 @@
         <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Control}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="Padding" Value="12,0"/>
-        <Setter Property="Height" Value="30"/>
+        <Setter Property="Height" Value="{StaticResource Flick.Size.Control}"/>
         <Setter Property="HorizontalContentAlignment" Value="Center"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Cursor" Value="Hand"/>
@@ -413,7 +413,7 @@
             <Trigger Property="IsChecked" Value="True">
                 <Setter Property="Background" Value="{DynamicResource Flick.Brush.AccentSoft}"/>
                 <Setter Property="BorderBrush" Value="{DynamicResource Flick.Brush.AccentStroke}"/>
-                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextOnSelected}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -470,7 +470,7 @@
             </Trigger>
             <Trigger Property="IsSelected" Value="True">
                 <Setter Property="Background" Value="{DynamicResource Flick.Brush.SelectedFill}"/>
-                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextOnSelected}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -574,7 +574,7 @@
             </Trigger>
             <Trigger Property="IsChecked" Value="True">
                 <Setter Property="Background" Value="{DynamicResource Flick.Brush.SelectedFill}"/>
-                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
+                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextOnSelected}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
@@ -631,7 +631,7 @@
                         <Trigger Property="IsDragging" Value="True">
                             <Setter TargetName="Knob" Property="Width" Value="16"/>
                             <Setter TargetName="Knob" Property="Height" Value="16"/>
-                            <Setter TargetName="Knob" Property="Fill" Value="White"/>
+                            <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource Flick.Brush.KnobPressed}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -872,15 +872,16 @@
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="{x:Type ComboBox}">
-                    <!-- ClipToBounds keeps a long window title inside the field. -->
-                    <Grid x:Name="Root" ClipToBounds="True" SnapsToDevicePixels="True">
+                    <!-- Root does not clip, so the editable focus ring can sit outside. -->
+                    <Grid x:Name="Root" SnapsToDevicePixels="True">
                         <ToggleButton x:Name="DropButton" Focusable="False" IsTabStop="False" ClickMode="Press"
                                       Template="{StaticResource Flick.ComboBox.ToggleTemplate}"
                                       Background="{TemplateBinding Background}"
                                       BorderBrush="{TemplateBinding BorderBrush}"
                                       BorderThickness="{TemplateBinding BorderThickness}"
                                       IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}"/>
-                        <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False"
+                        <!-- ClipToBounds keeps a long window title inside the field. -->
+                        <ContentPresenter x:Name="ContentSite" IsHitTestVisible="False" ClipToBounds="True"
                                           Margin="{TemplateBinding Padding}"
                                           HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
                                           VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
@@ -904,12 +905,27 @@
                                         HorizontalAlignment="Right" Margin="0,0,10,0" IsHitTestVisible="False"
                                         Foreground="{DynamicResource Flick.Brush.Text2}"
                                         Content="{StaticResource Flick.Icon.Geometry.ChevronDown}"/>
+                        <!-- Editable combos take text focus inside PART_EditableTextBox, so the
+                             FocusVisualStyle never shows; this ring stands in for it. -->
+                        <Border x:Name="EditFocusRing" Margin="-4" BorderThickness="2" CornerRadius="12"
+                                BorderBrush="{DynamicResource Flick.Brush.Accent}"
+                                IsHitTestVisible="False" Visibility="Collapsed" SnapsToDevicePixels="True"/>
                         <Popup x:Name="PART_Popup" Placement="Bottom" VerticalOffset="4" HorizontalOffset="-8"
                                PlacementTarget="{Binding ElementName=Root}"
                                IsOpen="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}}"
                                AllowsTransparency="True" Focusable="False" PopupAnimation="None">
-                            <!-- Margin leaves room for the one popup shadow. -->
+                            <!-- Margin leaves room for the one popup shadow. The shadow
+                                 sits on an empty sibling behind the list, so the effect
+                                 never rasterizes the items themselves. -->
                             <Grid Margin="8,0,8,16" SnapsToDevicePixels="True">
+                                <Border x:Name="DropDownShadow" IsHitTestVisible="False"
+                                        Background="{DynamicResource Flick.Brush.SurfaceSolid}"
+                                        CornerRadius="{StaticResource Flick.Radius.Card}">
+                                    <Border.Effect>
+                                        <DropShadowEffect BlurRadius="24" ShadowDepth="8" Direction="270"
+                                                          Opacity="0.45" Color="Black" RenderingBias="Performance"/>
+                                    </Border.Effect>
+                                </Border>
                                 <Border x:Name="DropDown"
                                         MinWidth="{Binding ActualWidth, ElementName=Root}"
                                         MaxHeight="{TemplateBinding MaxDropDownHeight}"
@@ -917,10 +933,6 @@
                                         BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}"
                                         BorderThickness="1" CornerRadius="{StaticResource Flick.Radius.Card}"
                                         Padding="4">
-                                    <Border.Effect>
-                                        <DropShadowEffect BlurRadius="24" ShadowDepth="8" Direction="270"
-                                                          Opacity="0.45" Color="Black" RenderingBias="Performance"/>
-                                    </Border.Effect>
                                     <ScrollViewer x:Name="DropDownScroller" SnapsToDevicePixels="True">
                                         <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
                                     </ScrollViewer>
@@ -944,6 +956,7 @@
                                 <Condition Property="IsKeyboardFocusWithin" Value="True"/>
                             </MultiTrigger.Conditions>
                             <Setter TargetName="DropButton" Property="BorderBrush" Value="{DynamicResource Flick.Brush.AccentStroke}"/>
+                            <Setter TargetName="EditFocusRing" Property="Visibility" Value="Visible"/>
                         </MultiTrigger>
                         <Trigger Property="IsDropDownOpen" Value="True">
                             <Setter TargetName="Chevron" Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
@@ -1042,30 +1055,6 @@
                         </Trigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Root" Property="Opacity" Value="0.45"/>
-                        </Trigger>
-                    </ControlTemplate.Triggers>
-                </ControlTemplate>
-            </Setter.Value>
-        </Setter>
-    </Style>
-
-    <!-- ===== ProgressBar ===== -->
-    <Style x:Key="Flick.Progress" TargetType="{x:Type ProgressBar}">
-        <Setter Property="Height" Value="4"/>
-        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Sunset}"/>
-        <Setter Property="Background" Value="{DynamicResource Flick.Brush.SelectedFill}"/>
-        <Setter Property="BorderThickness" Value="0"/>
-        <Setter Property="Template">
-            <Setter.Value>
-                <ControlTemplate TargetType="{x:Type ProgressBar}">
-                    <Grid x:Name="TemplateRoot" SnapsToDevicePixels="True">
-                        <Border x:Name="PART_Track" CornerRadius="2" Background="{TemplateBinding Background}"/>
-                        <Border x:Name="PART_Indicator" CornerRadius="2" HorizontalAlignment="Left"
-                                Background="{TemplateBinding Foreground}"/>
-                    </Grid>
-                    <ControlTemplate.Triggers>
-                        <Trigger Property="IsEnabled" Value="False">
-                            <Setter TargetName="TemplateRoot" Property="Opacity" Value="0.45"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

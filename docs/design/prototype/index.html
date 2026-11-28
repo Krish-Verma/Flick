@@ -14,8 +14,9 @@
   --t1:#F5F0FA; --t2:#BDB3CC; --t3:#A39AB5;
   --s1:#F29A6B; --s2:#E8577F; --s3:#D63BAF; --s4:#9A2BE0; --s5:#5A27D9;
   --accent:#C77DFF; --ok:#7FD8A8; --warn:#F2BE6B; --danger:#FF8A9F;
-  --primary:linear-gradient(135deg,#D2448A,#8E2DDB);
-  --primary-h:linear-gradient(135deg,#DC5596,#9B3CE6);
+  --primary:linear-gradient(135deg,#BE3A7F,#862AD0);
+  --primary-h:linear-gradient(135deg,#B5377A,#7E27C8);
+  --primary-p:linear-gradient(135deg,#A83270,#7323B8);
   --sunset:linear-gradient(90deg,var(--s1),var(--s2) 28%,var(--s3) 52%,var(--s4) 78%,var(--s5));
   --r-ctl:8px; --r-card:12px; --r-toast:16px;
   --font:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;
@@ -63,6 +64,7 @@ svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stro
 .btn:hover{background:rgba(255,255,255,.1)}
 .btn.primary{background:var(--primary);border-color:rgba(255,255,255,.12);height:36px;padding:0 16px;color:#fff}
 .btn.primary:hover{background:var(--primary-h)}
+.btn.primary:active{background:var(--primary-p)}
 .btn.subtle{background:transparent;border-color:transparent;color:var(--t2)}
 .btn.subtle:hover{background:rgba(255,255,255,.06);color:var(--t1)}
 .btn.icon{width:32px;padding:0}

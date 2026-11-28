@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
+                    mc:Ignorable="po">
     <!-- Sunset glass tokens (spec §4, prototype :root). Violet-tinted
          near-blacks for the ground; the logo's sunset is the one saturated
          material and only appears where the product is "alive". -->
@@ -46,12 +49,12 @@
     <Color x:Key="Flick.Color.Warning">#FFF2BE6B</Color>
     <Color x:Key="Flick.Color.Danger">#FFFF8A9F</Color>
 
-    <Color x:Key="Flick.Color.PrimaryStart">#FFD2448A</Color>
-    <Color x:Key="Flick.Color.PrimaryEnd">#FF8E2DDB</Color>
-    <Color x:Key="Flick.Color.PrimaryHoverStart">#FFDC5596</Color>
-    <Color x:Key="Flick.Color.PrimaryHoverEnd">#FF9B3CE6</Color>
-    <Color x:Key="Flick.Color.PrimaryPressedStart">#FFBD3D7C</Color>
-    <Color x:Key="Flick.Color.PrimaryPressedEnd">#FF8028C5</Color>
+    <Color x:Key="Flick.Color.PrimaryStart">#FFBE3A7F</Color>
+    <Color x:Key="Flick.Color.PrimaryEnd">#FF862AD0</Color>
+    <Color x:Key="Flick.Color.PrimaryHoverStart">#FFB5377A</Color>
+    <Color x:Key="Flick.Color.PrimaryHoverEnd">#FF7E27C8</Color>
+    <Color x:Key="Flick.Color.PrimaryPressedStart">#FFA83270</Color>
+    <Color x:Key="Flick.Color.PrimaryPressedEnd">#FF7323B8</Color>
 
     <!-- Translucent white fills for controls over glass (prototype .btn/.chip/.seg). -->
     <Color x:Key="Flick.Color.ControlFill">#0FFFFFFF</Color>         <!-- 6% -->
@@ -67,47 +70,52 @@
     <Color x:Key="Flick.Color.Stripe">#8C0D0A14</Color>
 
     <!-- ===== Brushes ===== -->
-    <SolidColorBrush x:Key="Flick.Brush.Canvas" Color="{StaticResource Flick.Color.Canvas}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Surface" Color="{StaticResource Flick.Color.SurfaceGlass}"/>
-    <SolidColorBrush x:Key="Flick.Brush.SurfaceSolid" Color="{StaticResource Flick.Color.Surface}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Raised" Color="{StaticResource Flick.Color.Raised}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Hover" Color="{StaticResource Flick.Color.Hover}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Pressed" Color="{StaticResource Flick.Color.Pressed}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Toast" Color="{StaticResource Flick.Color.Toast}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Canvas" Color="{StaticResource Flick.Color.Canvas}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Surface" Color="{StaticResource Flick.Color.SurfaceGlass}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.SurfaceSolid" Color="{StaticResource Flick.Color.Surface}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Raised" Color="{StaticResource Flick.Color.Raised}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Hover" Color="{StaticResource Flick.Color.Hover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Pressed" Color="{StaticResource Flick.Color.Pressed}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Toast" Color="{StaticResource Flick.Color.Toast}"/>
 
-    <SolidColorBrush x:Key="Flick.Brush.Stroke" Color="{StaticResource Flick.Color.Stroke}"/>
-    <SolidColorBrush x:Key="Flick.Brush.StrokeStrong" Color="{StaticResource Flick.Color.StrokeStrong}"/>
-    <SolidColorBrush x:Key="Flick.Brush.StrokeHover" Color="{StaticResource Flick.Color.StrokeHover}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Divider" Color="{StaticResource Flick.Color.DividerTint}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Stroke" Color="{StaticResource Flick.Color.Stroke}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.StrokeStrong" Color="{StaticResource Flick.Color.StrokeStrong}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.StrokeHover" Color="{StaticResource Flick.Color.StrokeHover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Divider" Color="{StaticResource Flick.Color.DividerTint}"/>
 
-    <SolidColorBrush x:Key="Flick.Brush.Text1" Color="{StaticResource Flick.Color.Text1}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Text2" Color="{StaticResource Flick.Color.Text2}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Text3" Color="{StaticResource Flick.Color.Text3}"/>
-    <SolidColorBrush x:Key="Flick.Brush.TextOnPrimary" Color="White"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Text1" Color="{StaticResource Flick.Color.Text1}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Text2" Color="{StaticResource Flick.Color.Text2}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Text3" Color="{StaticResource Flick.Color.Text3}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextOnPrimary" Color="White"/>
+    <!-- Label on a selected chip or segment. Same as Text1, but its own key so
+         high contrast can pair it with ControlText (the fill maps to Control). -->
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextOnSelected" Color="{StaticResource Flick.Color.Text1}"/>
+    <!-- Slider knob while dragging (white); high contrast maps it to Highlight. -->
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.KnobPressed" Color="White"/>
 
-    <SolidColorBrush x:Key="Flick.Brush.Accent" Color="{StaticResource Flick.Color.Accent}"/>
-    <SolidColorBrush x:Key="Flick.Brush.AccentHover" Color="{StaticResource Flick.Color.AccentHover}"/>
-    <SolidColorBrush x:Key="Flick.Brush.AccentSoft" Color="{StaticResource Flick.Color.AccentSoft}"/>
-    <SolidColorBrush x:Key="Flick.Brush.AccentStroke" Color="{StaticResource Flick.Color.AccentStroke}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Selection" Color="{StaticResource Flick.Color.Selection}"/>
-    <SolidColorBrush x:Key="Flick.Brush.OnAccent" Color="{StaticResource Flick.Color.OnAccent}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Accent" Color="{StaticResource Flick.Color.Accent}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.AccentHover" Color="{StaticResource Flick.Color.AccentHover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.AccentSoft" Color="{StaticResource Flick.Color.AccentSoft}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.AccentStroke" Color="{StaticResource Flick.Color.AccentStroke}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Selection" Color="{StaticResource Flick.Color.Selection}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.OnAccent" Color="{StaticResource Flick.Color.OnAccent}"/>
 
-    <SolidColorBrush x:Key="Flick.Brush.Success" Color="{StaticResource Flick.Color.Success}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Warning" Color="{StaticResource Flick.Color.Warning}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Danger" Color="{StaticResource Flick.Color.Danger}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Success" Color="{StaticResource Flick.Color.Success}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Warning" Color="{StaticResource Flick.Color.Warning}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Danger" Color="{StaticResource Flick.Color.Danger}"/>
 
-    <SolidColorBrush x:Key="Flick.Brush.ControlFill" Color="{StaticResource Flick.Color.ControlFill}"/>
-    <SolidColorBrush x:Key="Flick.Brush.ControlFillHover" Color="{StaticResource Flick.Color.ControlFillHover}"/>
-    <SolidColorBrush x:Key="Flick.Brush.ControlFillPressed" Color="{StaticResource Flick.Color.ControlFillPressed}"/>
-    <SolidColorBrush x:Key="Flick.Brush.SelectedFill" Color="{StaticResource Flick.Color.SelectedFill}"/>
-    <SolidColorBrush x:Key="Flick.Brush.TrackFill" Color="{StaticResource Flick.Color.TrackFill}"/>
-    <SolidColorBrush x:Key="Flick.Brush.SliderTrack" Color="{StaticResource Flick.Color.SliderTrack}"/>
-    <SolidColorBrush x:Key="Flick.Brush.ScrollThumb" Color="{StaticResource Flick.Color.ScrollThumb}"/>
-    <SolidColorBrush x:Key="Flick.Brush.ScrollThumbHover" Color="{StaticResource Flick.Color.ScrollThumbHover}"/>
-    <SolidColorBrush x:Key="Flick.Brush.ScrollThumbPressed" Color="{StaticResource Flick.Color.ScrollThumbPressed}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ControlFill" Color="{StaticResource Flick.Color.ControlFill}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ControlFillHover" Color="{StaticResource Flick.Color.ControlFillHover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ControlFillPressed" Color="{StaticResource Flick.Color.ControlFillPressed}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.SelectedFill" Color="{StaticResource Flick.Color.SelectedFill}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TrackFill" Color="{StaticResource Flick.Color.TrackFill}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.SliderTrack" Color="{StaticResource Flick.Color.SliderTrack}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ScrollThumb" Color="{StaticResource Flick.Color.ScrollThumb}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ScrollThumbHover" Color="{StaticResource Flick.Color.ScrollThumbHover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ScrollThumbPressed" Color="{StaticResource Flick.Color.ScrollThumbPressed}"/>
 
     <!-- Signature horizon gradient: horizontal, five stops at the prototype offsets. -->
-    <LinearGradientBrush x:Key="Flick.Brush.Sunset" StartPoint="0,0.5" EndPoint="1,0.5">
+    <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.Sunset" StartPoint="0,0.5" EndPoint="1,0.5">
         <GradientStop Color="{StaticResource Flick.Color.Sunset1}" Offset="0"/>
         <GradientStop Color="{StaticResource Flick.Color.Sunset2}" Offset="0.28"/>
         <GradientStop Color="{StaticResource Flick.Color.Sunset3}" Offset="0.52"/>
@@ -115,24 +123,26 @@
         <GradientStop Color="{StaticResource Flick.Color.Sunset5}" Offset="1"/>
     </LinearGradientBrush>
 
-    <!-- Primary action (Save clip, Export & copy): 135deg magenta to violet, white text. -->
-    <LinearGradientBrush x:Key="Flick.Brush.Primary" StartPoint="0,0" EndPoint="1,1">
+    <!-- Primary action (Save clip, Export & copy): 135deg magenta to violet, white text.
+         Stops are deep enough for AA (>=4.5:1) with 14 px white text across the
+         whole gradient; hover and pressed go deeper, not lighter. -->
+    <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.Primary" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Color="{StaticResource Flick.Color.PrimaryStart}" Offset="0"/>
         <GradientStop Color="{StaticResource Flick.Color.PrimaryEnd}" Offset="1"/>
     </LinearGradientBrush>
-    <LinearGradientBrush x:Key="Flick.Brush.PrimaryHover" StartPoint="0,0" EndPoint="1,1">
+    <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.PrimaryHover" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Color="{StaticResource Flick.Color.PrimaryHoverStart}" Offset="0"/>
         <GradientStop Color="{StaticResource Flick.Color.PrimaryHoverEnd}" Offset="1"/>
     </LinearGradientBrush>
-    <LinearGradientBrush x:Key="Flick.Brush.PrimaryPressed" StartPoint="0,0" EndPoint="1,1">
+    <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.PrimaryPressed" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Color="{StaticResource Flick.Color.PrimaryPressedStart}" Offset="0"/>
         <GradientStop Color="{StaticResource Flick.Color.PrimaryPressedEnd}" Offset="1"/>
     </LinearGradientBrush>
 
     <!-- Horizon band: 5% white track, 1 px Canvas-at-55% stripe every 23 px.
          A static tile brush; nothing is computed per frame. -->
-    <SolidColorBrush x:Key="Flick.Brush.HorizonTrack" Color="{StaticResource Flick.Color.TrackFill}"/>
-    <DrawingBrush x:Key="Flick.Brush.HorizonStripes" TileMode="Tile" Stretch="Fill"
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.HorizonTrack" Color="{StaticResource Flick.Color.TrackFill}"/>
+    <DrawingBrush po:Freeze="True" x:Key="Flick.Brush.HorizonStripes" TileMode="Tile" Stretch="Fill"
                   Viewbox="0,0,23,4" ViewboxUnits="Absolute"
                   Viewport="0,0,23,4" ViewportUnits="Absolute">
         <DrawingBrush.Drawing>
@@ -161,8 +171,8 @@
     <Color x:Key="Flick.Color.TextPrimary">#FFF5F0FA</Color>
     <Color x:Key="Flick.Color.TextSecondary">#FFBDB3CC</Color>
     <Color x:Key="Flick.Color.TextMuted">#FFA39AB5</Color>
-    <Color x:Key="Flick.Color.PrimaryWarm">#FFD2448A</Color>
-    <Color x:Key="Flick.Color.PrimaryWarmHover">#FFDC5596</Color>
+    <Color x:Key="Flick.Color.PrimaryWarm">#FFBE3A7F</Color>
+    <Color x:Key="Flick.Color.PrimaryWarmHover">#FFB5377A</Color>
     <Color x:Key="Flick.Color.Border">#14FFFFFF</Color>
     <Color x:Key="Flick.Color.BorderStrong">#38FFFFFF</Color>
     <Color x:Key="Flick.Color.Focus">#FFC77DFF</Color>
@@ -172,28 +182,28 @@
     <Color x:Key="Flick.Color.Violet">#FF9A2BE0</Color>
     <Color x:Key="Flick.Color.Indigo">#FF5A27D9</Color>
 
-    <SolidColorBrush x:Key="Flick.Brush.Frosted" Color="{StaticResource Flick.Color.SurfaceGlass}"/>
-    <SolidColorBrush x:Key="Flick.Brush.TextPrimary" Color="{StaticResource Flick.Color.Text1}"/>
-    <SolidColorBrush x:Key="Flick.Brush.TextSecondary" Color="{StaticResource Flick.Color.Text2}"/>
-    <SolidColorBrush x:Key="Flick.Brush.TextMuted" Color="{StaticResource Flick.Color.Text3}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Border" Color="{StaticResource Flick.Color.Stroke}"/>
-    <SolidColorBrush x:Key="Flick.Brush.BorderStrong" Color="{StaticResource Flick.Color.StrokeHover}"/>
-    <SolidColorBrush x:Key="Flick.Brush.Focus" Color="{StaticResource Flick.Color.Accent}"/>
-    <SolidColorBrush x:Key="Flick.Brush.BrandAccent" Color="{StaticResource Flick.Color.Accent}"/>
-    <LinearGradientBrush x:Key="Flick.Brush.PrimaryGradient" StartPoint="0,0" EndPoint="1,1">
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Frosted" Color="{StaticResource Flick.Color.SurfaceGlass}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextPrimary" Color="{StaticResource Flick.Color.Text1}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextSecondary" Color="{StaticResource Flick.Color.Text2}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextMuted" Color="{StaticResource Flick.Color.Text3}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Border" Color="{StaticResource Flick.Color.Stroke}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.BorderStrong" Color="{StaticResource Flick.Color.StrokeHover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Focus" Color="{StaticResource Flick.Color.Accent}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.BrandAccent" Color="{StaticResource Flick.Color.Accent}"/>
+    <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.PrimaryGradient" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Color="{StaticResource Flick.Color.PrimaryStart}" Offset="0"/>
         <GradientStop Color="{StaticResource Flick.Color.PrimaryEnd}" Offset="1"/>
     </LinearGradientBrush>
-    <LinearGradientBrush x:Key="Flick.Brush.PrimaryGradientHover" StartPoint="0,0" EndPoint="1,1">
+    <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.PrimaryGradientHover" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Color="{StaticResource Flick.Color.PrimaryHoverStart}" Offset="0"/>
         <GradientStop Color="{StaticResource Flick.Color.PrimaryHoverEnd}" Offset="1"/>
     </LinearGradientBrush>
     <!-- Share gains one lighter local layer (main's Share panel), mapped onto
          the sunset glass ramp: Raised panel, Hover tile, opaque Surface preview. -->
-    <SolidColorBrush x:Key="Flick.Brush.ShareSurface" Color="{StaticResource Flick.Color.Raised}"/>
-    <SolidColorBrush x:Key="Flick.Brush.ShareTile" Color="{StaticResource Flick.Color.Hover}"/>
-    <SolidColorBrush x:Key="Flick.Brush.SharePreview" Color="{StaticResource Flick.Color.Surface}"/>
-    <LinearGradientBrush x:Key="Flick.Brush.BrandGradient" StartPoint="0,0" EndPoint="1,1">
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ShareSurface" Color="{StaticResource Flick.Color.Raised}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.ShareTile" Color="{StaticResource Flick.Color.Hover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.SharePreview" Color="{StaticResource Flick.Color.Surface}"/>
+    <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.BrandGradient" StartPoint="0,0" EndPoint="1,1">
         <GradientStop Color="{StaticResource Flick.Color.Sunset1}" Offset="0"/>
         <GradientStop Color="{StaticResource Flick.Color.Sunset2}" Offset="0.28"/>
         <GradientStop Color="{StaticResource Flick.Color.Sunset3}" Offset="0.52"/>

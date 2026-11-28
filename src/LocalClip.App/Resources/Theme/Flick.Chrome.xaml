@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+                    xmlns:po="http://schemas.microsoft.com/winfx/2006/xaml/presentation/options"
+                    mc:Ignorable="po">
     <!-- Window chrome: scrollbars, menus, tooltips and caption buttons.
          WPF-only templates: no extra process, animation clock, effect on
          repeated items, timer or decoder. WPF popups cannot host Acrylic, so
          menus and tooltips use the opaque surface with a 12% stroke. -->
 
-    <SolidColorBrush x:Key="Flick.Brush.CaptionClose" Color="#FFC42B1C"/>
-    <SolidColorBrush x:Key="Flick.Brush.CaptionClosePressed" Color="#FFA82618"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.CaptionClose" Color="#FFC42B1C"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.CaptionClosePressed" Color="#FFA82618"/>
 
     <!-- ===== Window ===== -->
     <!-- Apply to every window root (implicit Window styles skip subclasses).
@@ -367,11 +370,11 @@
         <Style.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
                 <Setter Property="Background" Value="{DynamicResource Flick.Brush.CaptionClose}"/>
-                <Setter Property="Foreground" Value="White"/>
+                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextOnPrimary}"/>
             </Trigger>
             <Trigger Property="IsPressed" Value="True">
                 <Setter Property="Background" Value="{DynamicResource Flick.Brush.CaptionClosePressed}"/>
-                <Setter Property="Foreground" Value="White"/>
+                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextOnPrimary}"/>
             </Trigger>
         </Style.Triggers>
     </Style>
