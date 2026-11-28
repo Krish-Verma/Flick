@@ -85,7 +85,7 @@ public partial class StoragePage : SettingsPage
         SldCapGb.Maximum = StoragePresentation.CapMaximumGb(_breakdown?.DriveTotalBytes ?? 0, S.StorageCapGb);
         SldCapGb.Value = Math.Clamp(S.StorageCapGb, StoragePresentation.CapMinimumGb, (int)SldCapGb.Maximum);
         TxtCapGb.Text = StoragePresentation.FormatBytes(StorageAlerts.CapBytes(S.StorageCapGb));
-        RowClearCache.Visibility = Context.ClearCache == null ? Visibility.Collapsed : Visibility.Visible;
+        RowClearPreviews.Visibility = Context.ClearPreviews == null ? Visibility.Collapsed : Visibility.Visible;
         PopulateFolders();
         PresentUsage();
     }
@@ -396,18 +396,18 @@ public partial class StoragePage : SettingsPage
         BtnAddFolder.Focus();
     }));
 
-    private async void ClearCache_Click(object sender, RoutedEventArgs e)
+    private async void ClearPreviews_Click(object sender, RoutedEventArgs e)
     {
-        if (Context.ClearCache == null) return;
-        BtnClearCache.IsEnabled = false;
+        if (Context.ClearPreviews == null) return;
+        BtnClearPreviews.IsEnabled = false;
         try
         {
-            long freed = await Context.ClearCache();
-            RowClearCache.Help = freed > 0 ? $"Cleared {StoragePresentation.FormatBytes(freed)}. Rebuilt when needed."
+            long freed = await Context.ClearPreviews();
+            RowClearPreviews.Help = freed > 0 ? $"Cleared {StoragePresentation.FormatBytes(freed)}. Rebuilt when needed."
                 : "Nothing to clear right now.";
         }
-        catch (Exception error) { RowClearCache.Error = "Couldn't clear the cache. " + error.Message; }
-        finally { BtnClearCache.IsEnabled = true; }
+        catch (Exception error) { RowClearPreviews.Error = "Couldn't clear the previews. " + error.Message; }
+        finally { BtnClearPreviews.IsEnabled = true; }
         _ = MeasureAsync();
     }
 }

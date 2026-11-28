@@ -1,19 +1,19 @@
 namespace LocalClip.Core.Storage;
 
 /// <summary>
-/// The one list of what Flick calls "cache" (Settings → Storage): clip thumbnails, hover-preview
-/// sprite strips and Flick's own playback previews, all under the app data root and all rebuilt
-/// when needed. The storage legend's Cache figure and "Clear cache" both use this list, so
-/// clearing brings the figure down by what it shows. Everything else in the data root
-/// (settings, the library index, logs, Rewind snapshots, temp) is not cache: the legend counts
-/// it under Other files and Clear cache never touches it.
+/// The one list of what Settings → Storage calls "Previews": hover-preview sprite strips and
+/// Flick's own playback previews, both under the app data root and both rebuilt when needed.
+/// The legend's Previews figure and "Clear previews" both use this list, so clearing brings the
+/// figure down by what it shows. Clip thumbnails are not previews (main only rebuilds them on
+/// selection, so clearing them would blank the shelf); like everything else in the data root
+/// (settings, the library index, logs, Rewind snapshots, temp) they count under Other files and
+/// Clear previews never touches them.
 /// </summary>
 public static class CacheLocations
 {
     /// <summary>Folders relative to the data root (%LOCALAPPDATA%\LocalClip).</summary>
     public static IReadOnlyList<string> RelativeDirectories { get; } =
     [
-        "Thumbnails",
         "sprites",
         // Only Flick's own preview namespace: other files there may be user media.
         Path.Combine("PreviewCache", Media.MediaProber.PlaybackPreviewNamespace),

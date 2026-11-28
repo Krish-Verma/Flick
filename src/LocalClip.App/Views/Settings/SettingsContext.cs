@@ -57,8 +57,8 @@ public sealed class SettingsContext
     public Func<string, string, bool> Confirm { get; init; } = (message, title) =>
         FlickDialog.Show(message, title, System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning,
             System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes;
-    /// <summary>Clears the hover-preview cache; returns the bytes freed. Null hides the row's action.</summary>
-    public Func<Task<long>>? ClearCache { get; init; }
+    /// <summary>Clears hover and playback previews; returns the bytes freed. Null hides the row.</summary>
+    public Func<Task<long>>? ClearPreviews { get; init; }
     /// <summary>Clips the storage cap must never remove now (the open clip, exports in progress).</summary>
     public Func<IEnumerable<string>> CapProtectedClipIds { get; init; } = () => [];
     /// <summary>

@@ -13,9 +13,12 @@ namespace LocalClip.App.Views;
 /// <summary>
 /// The clip-saved toast window (spec 5.5): a small transient surface at the bottom right of
 /// the monitor the player is using (the foreground window's monitor). It never activates
-/// (WS_EX_NOACTIVATE), so the game keeps focus. Where Windows 11 offers it the window uses
-/// the Acrylic transient backdrop (DWMSBT_TRANSIENTWINDOW); otherwise it is a layered window
-/// with the Toast tint. A toast without actions is click-through. No polling, no effects.
+/// (WS_EX_NOACTIVATE), so the game keeps focus. A toast with actions uses the Acrylic transient
+/// backdrop (DWMSBT_TRANSIENTWINDOW) where Windows 11 offers it, and stays clickable. A toast
+/// without actions (Danger, informational) is a layered window (AllowsTransparency) on the solid
+/// Toast surface with WS_EX_TRANSPARENT, so clicks pass straight through to the game, which
+/// a hit-test answer can't do across threads. The mode is fixed per window: the notification
+/// service creates a new window when a toast needs the other one. No polling, no effects.
 /// </summary>
 public partial class ToastOverlayWindow : Window
 {
@@ -45,8 +48,6 @@ public partial class ToastOverlayWindow : Window
 
     private const uint MonitorDefaultToNearest = 2;
     private const int MdtEffectiveDpi = 0;
-    private const int WmNcHitTest = 0x0084;
-    private const int HtTransparent = -1;
 
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -57,6 +58,9 @@ public partial class ToastOverlayWindow : Window
 
     /// <summary>True when the Acrylic backdrop was accepted for this window.</summary>
     public bool UsesAcrylic { get; private set; }
+
+    /// <summary>The window was built for Acrylic (a toast with actions) rather than as a layered, click-through toast.</summary>
+    public bool IsAcrylicWindow => _wantsAcrylic;
 
     public ToastOverlayWindow() : this(FlickBackdropService.CanUseAcrylic) { }
 
@@ -84,9 +88,6 @@ public partial class ToastOverlayWindow : Window
             if (_wantsAcrylic && !UsesAcrylic) Background = (Brush)FindResource("Flick.Brush.Toast");
             NotificationBody.UseAcrylicSurface(UsesAcrylic);
             ApplyExtendedStyle();
-            // A non-layered (Acrylic) window ignores WS_EX_TRANSPARENT; answering HTTRANSPARENT to
-            // hit tests makes a toast without actions click-through on that path too.
-            HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(HitTestHook);
         };
     }
 
@@ -132,13 +133,6 @@ public partial class ToastOverlayWindow : Window
         ApplyExtendedStyle();
     }
 
-    private IntPtr HitTestHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        if (message != WmNcHitTest || _interactive) return IntPtr.Zero;
-        handled = true;
-        return new IntPtr(HtTransparent);
-    }
-
     /// <summary>The effective DPI scale of the monitor a window is on (the game's monitor), or null.</summary>
     private static (double X, double Y)? MonitorScale(IntPtr windowOnMonitor)
     {
@@ -158,9 +152,9 @@ public partial class ToastOverlayWindow : Window
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
         int exstyle = GetWindowLong(hwnd, GwlExstyle) | WsExNoactivate | WsExToolwindow;
-        // WS_EX_TRANSPARENT only makes a layered window click-through; an Acrylic toast keeps hit testing.
-        exstyle = _interactive || UsesAcrylic ? exstyle & ~WsExTransparent : exstyle | WsExTransparent;
-        // (The Acrylic path is made click-through by HitTestHook instead.)
+        // WS_EX_TRANSPARENT (with the WS_EX_LAYERED that AllowsTransparency sets) passes clicks
+        // through a toast without actions. Toasts with actions live on Acrylic windows instead.
+        exstyle = _interactive || _wantsAcrylic ? exstyle & ~WsExTransparent : exstyle | WsExTransparent;
         _ = SetWindowLong(hwnd, GwlExstyle, exstyle);
     }
 

@@ -22,14 +22,14 @@ public class StorageUsageTests
             var b = StorageUsage.Measure(o, e, data);
             Assert.Equal(150, b.OriginalsBytes);
             Assert.Equal(30, b.ExportsBytes);
-            Assert.Equal(7 + 11 + 13, b.CacheBytes); // Settings, index, logs and Rewind are not cache.
+            Assert.Equal(11 + 13, b.CacheBytes); // Thumbnails, settings, index, logs and Rewind are not previews.
             Assert.True(b.DriveTotalBytes >= b.DriveFreeBytes);
         }
         finally { try { Directory.Delete(root, true); } catch { } }
     }
 
     [Fact]
-    public void ClearCacheFreesExactlyWhatTheLegendCounts()
+    public void ClearPreviewsFreesExactlyWhatTheLegendCounts()
     {
         var data = Path.Combine(Path.GetTempPath(), "flick-cache-" + Guid.NewGuid().ToString("N"));
         try
@@ -39,14 +39,16 @@ public class StorageUsageTests
             Assert.Equal(measured, CacheLocations.ClearUnder(data));
             Assert.Equal(0, StorageUsage.Measure("/no/such/o", "/no/such/e", data).CacheBytes);
             foreach (string kept in new[] { "settings.json", "clips_index.json", Path.Combine("logs", "flick.log"),
-                         Path.Combine("rewind", "snap.mkv"), Path.Combine("PreviewCache", "user-video.mp4") })
+                         Path.Combine("rewind", "snap.mkv"), Path.Combine("PreviewCache", "user-video.mp4"),
+                         Path.Combine("Thumbnails", "a.jpg") })
                 Assert.True(File.Exists(Path.Combine(data, kept)), kept + " must survive Clear cache.");
-            Assert.True(Directory.Exists(Path.Combine(data, "Thumbnails"))); // Folders stay.
+            Assert.True(Directory.Exists(Path.Combine(data, "sprites"))); // Folders stay.
+            Assert.DoesNotContain("Thumbnails", CacheLocations.RelativeDirectories); // The shelf keeps its stills.
         }
         finally { try { Directory.Delete(data, true); } catch { } }
     }
 
-    /// <summary>7 bytes of thumbnails, 11 of sprites, 13 of playback previews, plus non-cache leftovers.</summary>
+    /// <summary>11 bytes of sprites and 13 of playback previews, plus thumbnails and other non-preview files.</summary>
     private static void WriteCache(string data)
     {
         void Write(string relative, int bytes)
@@ -57,7 +59,7 @@ public class StorageUsageTests
         }
         Write(Path.Combine("Thumbnails", "a.jpg"), 7);
         Write(Path.Combine("sprites", "a.jpg"), 11);
-        Write(Path.Combine(CacheLocations.RelativeDirectories[2], "p.mp4"), 13);
+        Write(Path.Combine(CacheLocations.RelativeDirectories[1], "p.mp4"), 13);
         Write("settings.json", 100);
         Write("clips_index.json", 200);
         Write(Path.Combine("logs", "flick.log"), 300);

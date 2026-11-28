@@ -216,7 +216,7 @@ public class StoragePresentationTests
         var breakdown = new StorageBreakdown(212 * Gb, 38 * Gb, Gb, 1000 * Gb, 351 * Gb, @"D:\");
         var segments = StoragePresentation.Segments(breakdown);
         Assert.Equal(["clips", "exports", "cache", "other"], segments.Select(s => s.Key));
-        Assert.Equal(["Flick clips", "Discord exports", "Cache", "Other files"], segments.Select(s => s.Label));
+        Assert.Equal(["Flick clips", "Discord exports", "Previews", "Other files"], segments.Select(s => s.Label));
         Assert.Equal(0.212, segments[0].Fraction, 3);
         Assert.Equal((1000 - 351 - 212 - 38 - 1) * Gb, segments[3].Bytes);
         Assert.True(segments.Sum(s => s.Fraction) <= 1);

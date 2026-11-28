@@ -1317,10 +1317,12 @@ public partial class MainWindow : Window
         LoadAudioSources = _vm.GetAudioSourcesAsync,
         HotkeyFailures = () => _vm.HotkeyFailures,
         LibraryGames = () => Views.Settings.SettingsContext.GamesOf(_vm.AllClips),
-        ClearCache = async () =>
+        ClearPreviews = async () =>
         {
             _sprites.ClearCache();
-            return await _vm.StorageService.ClearCacheAsync();
+            long freed = await _vm.StorageService.ClearPreviewsAsync();
+            _shelf.OnPreviewsCleared(); // Realized cards ask for their strips again (idle-gated).
+            return freed;
         },
         CapProtectedClipIds = () => _vm.CapProtectedClipIds(),
         ApplyCapNow = () => _vm.ApplyStorageCapNowAsync(),

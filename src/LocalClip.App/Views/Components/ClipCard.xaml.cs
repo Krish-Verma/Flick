@@ -1,5 +1,7 @@
 using System;
 using System.ComponentModel;
+using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -39,6 +41,8 @@ public partial class ClipCard : UserControl
         DataContextChanged += OnDataContextChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        // A card realized again (same data, cached row) asks for its strip and still too.
+        IsVisibleChanged += (_, e) => { if (e.NewValue is true) Realized(); };
         MouseEnter += (_, _) => UpdateChrome();
         MouseLeave += (_, _) => UpdateChrome();
         PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDown;
@@ -66,7 +70,18 @@ public partial class ClipCard : UserControl
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _owner = FindOwner(this);
-        if (_item != null) _item.Shelf.Sprites.Request(_item.Clip);
+        Realized();
+    }
+
+    /// <summary>
+    /// The card is on screen with its clip: queue its sprite strip (generated only while idle; a
+    /// strip that exists is a no-op) and load the still. Runs on load, on a new clip, when a
+    /// cached card becomes visible again, and after Clear previews.
+    /// </summary>
+    private void Realized()
+    {
+        if (_item == null || !IsLoaded) return;
+        _item.Shelf.Sprites.Request(_item.Clip);
         LoadStillIfNeeded();
     }
 
@@ -88,16 +103,13 @@ public partial class ClipCard : UserControl
         StillSurface.Fill = null;
         StillSurface.Visibility = Visibility.Collapsed;
         UpdateChrome();
-        if (IsLoaded)
-        {
-            if (_item != null) _item.Shelf.Sprites.Request(_item.Clip);
-            LoadStillIfNeeded();
-        }
+        Realized();
     }
 
     private void ItemChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ShelfCardItem.ThumbnailPath)) LoadStillIfNeeded();
+        if (e.PropertyName is nameof(ShelfCardItem.PreviewsRevision)) Realized();
         if (e.PropertyName is nameof(ShelfCardItem.SpriteRevision))
         {
             // The strip just landed: show it as the still, and start scrubbing if the pointer is here.
@@ -143,13 +155,24 @@ public partial class ClipCard : UserControl
 
     private async void LoadStillIfNeeded()
     {
-        if (_item == null || !string.IsNullOrWhiteSpace(_item.ThumbnailPath))
+        if (_item == null) { StillSurface.Visibility = Visibility.Collapsed; return; }
+        int generation = ++_stillGeneration;
+        var item = _item;
+        // A ThumbnailPath whose file is gone counts as no thumbnail: fall back to the sprite's
+        // middle frame, then the placeholder. The file check runs off the UI thread (spec 6.4).
+        string thumbnail = item.ThumbnailPath;
+        bool hasThumbnail = false;
+        if (!string.IsNullOrWhiteSpace(thumbnail))
+        {
+            try { hasThumbnail = await Task.Run(() => File.Exists(thumbnail)); }
+            catch { hasThumbnail = false; }
+            if (generation != _stillGeneration || !ReferenceEquals(item, _item)) return;
+        }
+        if (hasThumbnail)
         {
             StillSurface.Visibility = Visibility.Collapsed;
             return;
         }
-        int generation = ++_stillGeneration;
-        var item = _item;
         BitmapSource? strip;
         try { strip = await item.Shelf.Sprites.GetAsync(item.Clip); }
         catch { return; }

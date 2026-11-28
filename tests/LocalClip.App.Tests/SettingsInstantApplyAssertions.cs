@@ -613,6 +613,16 @@ internal static class SettingsInstantApplyAssertions
             Assert.Equal(Visibility.Visible, primary.Visibility);
         }
         finally { toast.Close(); }
+        // Ruling: toasts without actions are layered and click-through; toasts with actions use Acrylic.
+        Assert.True(toast.AllowsTransparency);
+        Assert.False(toast.IsAcrylicWindow);
+        var acrylic = new LocalClip.App.Views.ToastOverlayWindow(acrylic: true);
+        try
+        {
+            Assert.True(acrylic.IsAcrylicWindow);
+            Assert.False(acrylic.AllowsTransparency); // A DWM backdrop needs a non-layered window.
+        }
+        finally { acrylic.Close(); }
     }
 
     /// <summary>Review R1: turning the limit on or lowering it applies now, after one confirmation when clips would go.</summary>

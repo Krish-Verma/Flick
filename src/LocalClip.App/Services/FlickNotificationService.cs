@@ -78,9 +78,10 @@ public sealed class FlickNotificationService : IDisposable
         catch (Exception error) { copied = false; failure = ToastText.FailureDetail(error.Message); }
         finally { if (generation == _generation) _copyInProgress = false; }
         if (_disposed || generation != _generation || !ReferenceEquals(_window, window)) return;
-        window.SetContent(copied ? ToastText.Copied : ToastText.CopyFailed,
-            copied ? detail : (failure.Length > 0 ? failure : "Open the clip in Flick to see why."), !copied, "", "", false);
-        RestartTimer(copied ? ToastText.SavedDuration : ToastText.LongDuration);
+        // The result has no actions, so it shows as a click-through toast (a new layered window if needed).
+        Show(new ToastRequest(copied ? ToastText.Copied : ToastText.CopyFailed,
+            copied ? detail : (failure.Length > 0 ? failure : "Open the clip in Flick to see why."), !copied, "", "", false,
+            null, null, copied ? ToastText.SavedDuration : ToastText.LongDuration));
     }
 
     /// <summary>
@@ -197,10 +198,21 @@ public sealed class FlickNotificationService : IDisposable
         _generation++;
         _copyInProgress = false; // A copy still running belongs to the replaced toast.
         _dismissTimer?.Stop();
+        // A toast with actions is an Acrylic window (clickable); one without is layered and
+        // click-through on the solid Toast surface. The mode is fixed per window, so switch windows.
+        bool interactive = request.PrimaryAction != null || request.SecondaryAction != null;
+        bool acrylic = interactive && FlickBackdropService.CanUseAcrylic;
+        if (_window != null && _window.IsAcrylicWindow != acrylic)
+        {
+            var replaced = _window;
+            _window = null;
+            replaced.BeginAnimation(Window.OpacityProperty, null);
+            replaced.Close();
+        }
         if (_window is null)
         {
             // Created lazily for this burst, closed when it ends (spec 5.5).
-            var created = new ToastOverlayWindow();
+            var created = new ToastOverlayWindow(acrylic);
             created.Closed += (_, _) =>
             {
                 if (!_disposed && ReferenceEquals(_window, created)) _window = null;

@@ -140,8 +140,8 @@
                                    TextAlignment="Right" VerticalAlignment="Center"/>
                     </StackPanel>
                 </components:SettingRow>
-                <components:SettingRow x:Name="RowClearCache" Title="Clear cache" Help="Thumbnails and previews. Rebuilt when needed.">
-                    <Button x:Name="BtnClearCache" Content="Clear cache" Click="ClearCache_Click"/>
+                <components:SettingRow x:Name="RowClearPreviews" Title="Clear previews" Help="Hover and playback previews. Rebuilt when needed.">
+                    <Button x:Name="BtnClearPreviews" Content="Clear previews" Click="ClearPreviews_Click"/>
                 </components:SettingRow>
             </components:SettingsCardPanel>
         </Border>

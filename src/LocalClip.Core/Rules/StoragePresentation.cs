@@ -38,7 +38,7 @@ public static class StoragePresentation
         [
             new(ClipsKey, "Flick clips", clips, Fraction(clips)),
             new(ExportsKey, "Discord exports", exports, Fraction(exports)),
-            new(CacheKey, "Cache", cache, Fraction(cache)),
+            new(CacheKey, "Previews", cache, Fraction(cache)),
             new(OtherKey, "Other files", other, Fraction(other)),
         ];
     }

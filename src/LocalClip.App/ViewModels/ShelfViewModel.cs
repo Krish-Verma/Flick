@@ -109,6 +109,15 @@ public sealed class ShelfCardItem : ShelfBindable, IDisposable
         Raise(nameof(SpriteRevision));
     }
 
+    /// <summary>Bumped when the previews were cleared: a realized card asks for its strip again.</summary>
+    public int PreviewsRevision { get; private set; }
+
+    internal void NotifyPreviewsCleared()
+    {
+        PreviewsRevision++;
+        Raise(nameof(PreviewsRevision));
+    }
+
     internal void Rebind(ClipMetadata clip)
     {
         if (ReferenceEquals(clip, _clip)) return;
@@ -749,6 +758,12 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     }
 
     // ---- Sprites ----
+
+    /// <summary>Settings → Storage cleared the previews: every card on screen requests its strip again.</summary>
+    public void OnPreviewsCleared() => OnUi(() =>
+    {
+        foreach (var item in _items.Values) item.NotifyPreviewsCleared();
+    });
 
     private void OnSpriteReady(string clipId) => OnUi(() =>
     {

@@ -145,11 +145,11 @@ public sealed class StorageService
     }
 
     /// <summary>
-    /// Settings → Storage "Clear cache": deletes the files in <see cref="CacheLocations"/>
-    /// (thumbnails, hover previews, playback previews; all rebuilt when needed) off the UI thread.
-    /// The same list is what the legend's Cache figure measures. Returns the bytes freed.
+    /// Settings → Storage "Clear previews": deletes the files in <see cref="CacheLocations"/>
+    /// (hover and playback previews, both rebuilt when needed) off the UI thread. Thumbnails stay.
+    /// The same list is what the legend's Previews figure measures. Returns the bytes freed.
     /// </summary>
-    public Task<long> ClearCacheAsync() => Task.Run(() => CacheLocations.ClearUnder(_dataRoot));
+    public Task<long> ClearPreviewsAsync() => Task.Run(() => CacheLocations.ClearUnder(_dataRoot));
 
     /// <summary>
     /// A dry run of the storage cap at <paramref name="capGb"/>: the clips a pass would send to the
