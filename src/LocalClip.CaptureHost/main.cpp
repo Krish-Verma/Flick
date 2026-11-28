@@ -381,18 +381,32 @@ static void on_replay_saved(void *data, calldata_t *cd) {
         return;
     }
     auto target = target_directory / std::filesystem::u8path("Flick_" + save_id + ".mkv");
+    // Claim the file with a same-directory (same-volume, instant) rename. A
+    // regular save is claimed straight into its final name. A Rewind snapshot
+    // is claimed under a unique non-.mkv name, so a library scan never picks
+    // it up, and is moved to the rewind folder after the lock is released.
+    const auto claimed = temp ? directory / std::filesystem::u8path("Flick_" + save_id + ".mkv.rewind-part") : target;
     bool moved = false;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         if (g_cap.replay_output != output || !g_cap.save.pending() || g_cap.save.id() != save_id) return;
-        // Commit ownership and the atomic rename together: timeout cannot
+        // Commit ownership and the claim together: timeout cannot
         // concurrently fail this ID and let a late mux publish another save.
-        moved = MoveFileW(source.c_str(), target.c_str()) != FALSE;
+        moved = MoveFileW(source.c_str(), claimed.c_str()) != FALSE;
         g_cap.save.complete(save_id);
     }
     if (!moved) {
         send_event("save_failed", {{"reason", "Could not finalize the unique replay file without overwriting another clip"}, {"save_id", save_id}});
         return;
+    }
+    if (temp) {
+        // May copy across volumes; never under g_state_mutex, so get_status
+        // keeps answering. Without REPLACE_EXISTING this never overwrites.
+        if (!MoveFileExW(claimed.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(claimed.c_str());  // a failed snapshot is disposable
+            send_event("save_failed", {{"reason", "Could not move the Rewind snapshot into the rewind folder"}, {"save_id", save_id}});
+            return;
+        }
     }
     send_event("replay_saved", {
         {"save_id", save_id},

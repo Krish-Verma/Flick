@@ -47,4 +47,14 @@ public class RecordingProfileTests
         Assert.True(RecordingProfiles.EstimatedReplayBytes(120, settings.VideoBitrateKbps, true)
             > settings.BufferMemoryLimitMb * 1_048_576L);
     }
+
+    [Fact]
+    public void SeparatedAppAudioTracksAddTheirBitrateToTheReplayEstimate()
+    {
+        long without = RecordingProfiles.EstimatedReplayBytes(60, 15000, false);
+        long with = RecordingProfiles.EstimatedReplayBytes(60, 15000, false, processAudioTracks: 2);
+        Assert.Equal((long)Math.Ceiling((15000 + 256 + 256) * 1000d / 8d * 60 * 1.15d), with);
+        Assert.True(with > without);
+        Assert.True(RecordingProfiles.AutoReplayBufferMegabytes(300, 50000, true, processAudioTracks: 2) == 1024);
+    }
 }

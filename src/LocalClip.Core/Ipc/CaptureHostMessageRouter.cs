@@ -70,6 +70,17 @@ public sealed class CaptureHostMessageRouter
         return false;
     }
 
+    /// <summary>
+    /// Forget late save routes and answered rejections, which only make sense for
+    /// the helper that produced them. Called when a new helper starts.
+    /// </summary>
+    public void ResetSaveRoutes()
+    {
+        _lateSaves.Clear();
+        _answeredRejections.Clear();
+        _lateSettled.Clear();
+    }
+
     public void FailAll(Exception error)
     {
         foreach (var entry in _pending)

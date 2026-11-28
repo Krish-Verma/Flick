@@ -251,4 +251,25 @@ public class PendingReplaySavesTests
         request = JsonSerializer.SerializeToElement(CaptureHostClient.CreateStartParameters(settings));
         Assert.Equal(1024, request.GetProperty("buffer_mb").GetInt32());
     }
+
+    [Fact]
+    public void ResetSaveRoutesForgetsLateRepliesAndAnsweredRejectionsFromAnOldHelper()
+    {
+        var saves = new PendingReplaySaves();
+        var dispatched = new List<string>();
+        var router = Router(saves, (name, _) => dispatched.Add(name));
+        saves.Begin("answered");
+        _ = router.Register("req-a", "answered");
+        router.RouteLine("{\"id\":\"req-a\",\"ok\":false,\"error\":\"busy\"}");
+        _ = router.Register("req-b", "timed-out");
+        router.Expire("req-b", new TimeoutException());
+
+        router.ResetSaveRoutes();
+
+        Assert.Equal(0, router.LateHandlerCount);
+        // A new helper's save_failed for a reused (and again pending) id is no longer swallowed.
+        saves.Begin("answered");
+        router.RouteLine("{\"event\":\"save_failed\",\"data\":{\"save_id\":\"answered\",\"reason\":\"x\"}}");
+        Assert.Equal(new[] { "save_failed" }, dispatched);
+    }
 }

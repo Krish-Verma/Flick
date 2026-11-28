@@ -119,6 +119,8 @@ public class CaptureHostClient : IDisposable
             throw new FileNotFoundException($"CaptureHost executable not found at: {_hostExePath}");
         }
 
+        // Late replies and answered rejections belong to the previous helper.
+        _router.ResetSaveRoutes();
         _jobObject = new JobObject();
         _cts = new CancellationTokenSource();
 
@@ -399,6 +401,9 @@ public class CaptureHostClient : IDisposable
         ArgumentNullException.ThrowIfNull(settings);
         options ??= new();
         options.Validate(settings);
+        // Separated mode records each selected app on its own track (Game/Voice).
+        int processAudioTracks = options.EnableSystemAudio && LocalClip.Core.Audio.AudioCapturePolicy.IsSeparated(settings)
+            ? (settings.GameAudioSource != null ? 1 : 0) + (settings.VoiceAudioSource != null ? 1 : 0) : 0;
         var values = new Dictionary<string, object>
         {
             ["target_type"] = settings.TargetType.ToLowerInvariant(), ["monitor_index"] = settings.MonitorIndex,
@@ -407,7 +412,7 @@ public class CaptureHostClient : IDisposable
             ["encoder"] = settings.VideoEncoder, ["allow_software_fallback"] = settings.AllowSoftwareFallback,
             ["duration_sec"] = settings.ReplayDurationSeconds,
             ["buffer_mb"] = RecordingProfiles.AutoReplayBufferMegabytes(
-                settings.ReplayDurationSeconds, settings.VideoBitrateKbps, settings.EnableMicrophone),
+                settings.ReplayDurationSeconds, settings.VideoBitrateKbps, settings.EnableMicrophone, processAudioTracks),
             ["output_dir"] = settings.OriginalsFolder, ["audio_mode"] = settings.AudioMode.ToLowerInvariant(),
             ["enable_mic"] = settings.EnableMicrophone, ["mic_device_id"] = settings.MicrophoneDeviceId,
             ["system_device_id"] = settings.SystemAudioDeviceId, ["enable_system_audio"] = options.EnableSystemAudio

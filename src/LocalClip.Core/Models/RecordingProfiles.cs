@@ -37,9 +37,10 @@ public static class RecordingProfiles
     }
 
     // Estimate compressed packet usage, not total process RAM. Use warning only.
-    public static long EstimatedReplayBytes(int durationSeconds, int videoBitrateKbps, bool microphone)
+    public static long EstimatedReplayBytes(int durationSeconds, int videoBitrateKbps, bool microphone, int processAudioTracks = 0)
     {
-        int audioKbps = microphone ? 384 : 256; // combined, system, optionally mic
+        // combined, system, optional mic, plus one 128 kbps track per separated app (Game/Voice)
+        int audioKbps = (microphone ? 384 : 256) + 128 * Math.Max(0, processAudioTracks);
         return (long)Math.Ceiling((videoBitrateKbps + audioKbps) * 1000d / 8d * durationSeconds * 1.15d);
     }
 
@@ -47,9 +48,9 @@ public static class RecordingProfiles
     public const int MaxAutoReplayBufferMb = 1024;
 
     /// <summary>Helper packet budget: the replay estimate plus 25% headroom, 256 MiB to 1 GiB.</summary>
-    public static int AutoReplayBufferMegabytes(int durationSeconds, int videoBitrateKbps, bool microphone)
+    public static int AutoReplayBufferMegabytes(int durationSeconds, int videoBitrateKbps, bool microphone, int processAudioTracks = 0)
     {
-        double estimateMib = EstimatedReplayBytes(durationSeconds, videoBitrateKbps, microphone) / 1_048_576d;
+        double estimateMib = EstimatedReplayBytes(durationSeconds, videoBitrateKbps, microphone, processAudioTracks) / 1_048_576d;
         return (int)Math.Clamp(Math.Ceiling(estimateMib * 1.25d), MinAutoReplayBufferMb, MaxAutoReplayBufferMb);
     }
 }
