@@ -215,4 +215,11 @@
         <GradientStop Color="{StaticResource Flick.Color.Sunset4}" Offset="0.78"/>
         <GradientStop Color="{StaticResource Flick.Color.Sunset5}" Offset="1"/>
     </LinearGradientBrush>
+    <!-- Settings → Storage bar (spec 5.4): Flick's own segments take Sunset stops,
+         other files a quiet white tint, over the free-space track. -->
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.StorageClips" Color="{StaticResource Flick.Color.Sunset3}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.StorageExports" Color="{StaticResource Flick.Color.Sunset1}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.StorageCache" Color="{StaticResource Flick.Color.Sunset5}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.StorageOther" Color="#38FFFFFF"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.StorageTrack" Color="#14FFFFFF"/>
 </ResourceDictionary>
