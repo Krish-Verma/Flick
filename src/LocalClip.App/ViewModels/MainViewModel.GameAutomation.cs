@@ -34,6 +34,8 @@ public partial class MainViewModel
     public string GameDetectionStatus => _gameDetectionStatus;
     public bool IsAutomaticGameCapture => _automaticGame != null;
     public string AutomaticGameSourceText => _automaticRecognition == null ? "" : "Auto · " + _automaticRecognition.Name;
+    // Two consents: approved games only (main), and zero-setup recognition.
+    private GameDetectionModes DetectionModes => new(_settings.GameDetectionEnabled, _settings.AutoStartReplayForGames);
     public int ActiveReplayDurationSeconds => _automaticGameProfile?.ReplayDurationSeconds ?? _settings.ReplayDurationSeconds;
 
     private void PublishGameAutomation(string? status = null)
@@ -59,7 +61,8 @@ public partial class MainViewModel
         if (allowResourceRetry) _automaticReplaySession.AllowResourceRetry();
         _automaticReplaySession.RetryFailedGames();
         _gameReplayWaitingHint = "";
-        string preferences = JsonSerializer.Serialize(new { _settings.GameDetectionEnabled, _settings.ApprovedGameProfiles });
+        string preferences = JsonSerializer.Serialize(new { _settings.GameDetectionEnabled, _settings.AutoStartReplayForGames,
+            _settings.ApprovedGameProfiles });
         if (_appliedGamePreferences == preferences && !_gameStateUnavailable)
         {
             UpdateAutomaticReplayTimer();
@@ -82,12 +85,19 @@ public partial class MainViewModel
             }
         }
         if (_gameAutomationDisposed || _isPreparingToQuit) return;
-        // Zero-setup: no approved profile is needed to watch for games.
-        if (!AutoGameRecognizer.ShouldPoll(_settings.AutoStartReplayForGames, _settings.ApprovedGameProfiles, false))
+        // Zero-setup needs no approved profile; approved-only mode needs one.
+        if (!AutoGameRecognizer.ShouldPoll(DetectionModes, _settings.ApprovedGameProfiles, false))
         {
             _gameStateUnavailable = false;
-            _lastGameDetectionReason = _settings.GameDetectionEnabled ? GameDetectionReason.InvalidProfiles : GameDetectionReason.Disabled;
-            _gameReplayWaitingHint = _settings.GameDetectionEnabled ? "Review game settings" : "";
+            _lastGameDetectionReason = !DetectionModes.Any ? GameDetectionReason.Disabled
+                : GameDetectionPolicy.ValidateProfiles(_settings.ApprovedGameProfiles, out _) ? GameDetectionReason.NoProfiles
+                : GameDetectionReason.InvalidProfiles;
+            _gameReplayWaitingHint = _lastGameDetectionReason switch
+            {
+                GameDetectionReason.NoProfiles => "Add a game",
+                GameDetectionReason.InvalidProfiles => "Review game settings",
+                _ => ""
+            };
             PublishGameAutomation(new GameDetectionDecision(_lastGameDetectionReason).StatusText);
             UpdateAutomaticReplayTimer();
             await RunAutomaticReplayTickAsync();
@@ -167,14 +177,20 @@ public partial class MainViewModel
         {
             var active = _automaticGame;
             var recognized = _automaticRecognition;
-            bool configured = _settings.GameDetectionEnabled && recognized != null &&
-                (recognized.Source != GameRecognitionSource.ApprovedProfile || _settings.ApprovedGameProfiles.Any(profile =>
-                    profile.Enabled && profile.Id == _automaticGameProfile?.Id && profile == _automaticGameProfile));
-            // Re-read only the armed window (not every window): process exit or
-            // window loss returns null and stops replay; focus changes do not.
-            var current = configured ? await Task.Run(() => _gameEnumerator.Revalidate(active), token) : null;
+            bool fromProfile = recognized?.Source == GameRecognitionSource.ApprovedProfile;
+            bool configured = recognized != null && (fromProfile
+                ? _settings.GameDetectionEnabled && _settings.ApprovedGameProfiles.Any(profile =>
+                    profile.Enabled && profile.Id == _automaticGameProfile?.Id && profile == _automaticGameProfile)
+                : _settings.AutoStartReplayForGames);
+            // Approved-profile sessions re-read only the armed window (main's
+            // rule). Zero-setup sessions follow the process: minimised, alt-tabbed
+            // or cloaked games keep recording until the process exits.
+            GameWindowObservation? current = null;
+            var presence = GameProcessPresence.Unknown;
+            if (configured && fromProfile) current = await Task.Run(() => _gameEnumerator.Revalidate(active), token);
+            else if (configured) presence = await Task.Run(() => _gameEnumerator.Probe(active.Process), token);
             token.ThrowIfCancellationRequested();
-            bool sameChoice = configured && AutoGameRecognizer.CanContinue(recognized!, _automaticGameProfile, active, current);
+            bool sameChoice = configured && AutoGameRecognizer.CanContinue(recognized!, _automaticGameProfile, active, current, presence);
             bool helperFailed = configured && CaptureStatus is ("Faulted" or "Off");
             if (!configured || !sameChoice || helperFailed)
             {
@@ -188,10 +204,11 @@ public partial class MainViewModel
         }
         var profiles = _settings.ApprovedGameProfiles.ToArray();
         // Off while Flick is idle: the probe never runs unless auto-start is on.
-        if (!AutoGameRecognizer.ShouldPoll(_settings.AutoStartReplayForGames, profiles, false)) return;
+        if (!AutoGameRecognizer.ShouldPoll(DetectionModes, profiles, false)) return;
         var foreground = await Task.Run(() => _foregroundProbe.Probe(), token);
         token.ThrowIfCancellationRequested();
-        if (!_settings.GameDetectionEnabled || _isPreparingToQuit || (CaptureActive && !_backgroundReplayOwned) || _isRecordingDiagnosticRunning ||
+        var modes = DetectionModes;
+        if (!modes.Any || _isPreparingToQuit || (CaptureActive && !_backgroundReplayOwned) || _isRecordingDiagnosticRunning ||
             DiagnosticReservationAllowed?.Invoke() == false || !profiles.SequenceEqual(_settings.ApprovedGameProfiles)) return;
 
         // Absence from window enumeration is NOT exit. Probe each previously
@@ -207,7 +224,7 @@ public partial class MainViewModel
             await Task.Run(() => _gameSuppressionStore!.Save(retained), token);
             _gameSuppressed.Clear(); _gameSuppressed.AddRange(retained);
         }
-        var decision = AutoGameRecognizer.Evaluate(true, profiles, foreground, checked((uint)Environment.ProcessId),
+        var decision = AutoGameRecognizer.Evaluate(modes, profiles, foreground, checked((uint)Environment.ProcessId),
             Environment.ProcessPath ?? "", _gameSuppressed);
         _lastGameDetectionReason = decision.Reason;
         _gameReplayWaitingHint = decision.Reason switch
@@ -232,7 +249,7 @@ public partial class MainViewModel
         token.ThrowIfCancellationRequested();
         if (candidate?.Eligible != true || candidate.Hwnd != decision.Window.Hwnd ||
             candidate.Width < AutoGameRecognizer.MinimumWidth || candidate.Height < AutoGameRecognizer.MinimumHeight ||
-            !candidate.Process.Matches(decision.Window.Process) || !_settings.GameDetectionEnabled ||
+            !candidate.Process.Matches(decision.Window.Process) || DetectionModes != modes ||
             (CaptureActive && !_backgroundReplayOwned) || _isPreparingToQuit ||
             DiagnosticReservationAllowed?.Invoke() == false || !profiles.SequenceEqual(_settings.ApprovedGameProfiles)) return;
         GameCapturePlan plan;
@@ -273,17 +290,37 @@ public partial class MainViewModel
             if (!capabilities.ExactWindowBinding) throw new InvalidOperationException("The helper cannot bind an approved game exactly.");
             // Automatic game audio is a session-only upgrade on a further copy;
             // neither plan.Settings nor saved preferences change.
-            var automaticAudio = AutomaticGameAudioSettings(settings, candidate, game, capabilities.ExactProcessAudio);
-            started = await _captureHost.StartCaptureAsync(automaticAudio ?? settings, plan.SourceOptions);
+            var automaticAudio = decision.Profile != null && _settings.GameAudioSource != null ? null
+                : await Task.Run(() => AutomaticGameAudioSettings(settings, candidate, game, capabilities.ExactProcessAudio), token);
             token.ThrowIfCancellationRequested();
-            if (!started && automaticAudio != null)
+            if (automaticAudio == null) started = await _captureHost.StartCaptureAsync(settings, plan.SourceOptions);
+            else
             {
-                // Exact-process capture still fails closed for that attempt. The
-                // upgrade was Flick's choice, so retry once with the user's own
-                // audio preference rather than leaving the game unrecorded.
-                started = await _captureHost.StartCaptureAsync(settings, plan.SourceOptions);
+                string? audioFailure = null;
+                try
+                {
+                    started = await _captureHost.StartCaptureAsync(automaticAudio, plan.SourceOptions);
+                    if (!started) audioFailure = _captureHost.LastStartError;
+                }
+                catch (Exception error) when (error is not OperationCanceledException &&
+                    AudioCapturePolicy.IsAudioStartFailure(error.Message))
+                {
+                    audioFailure = error.Message;
+                }
                 token.ThrowIfCancellationRequested();
+                if (!started)
+                {
+                    // Exact-process capture failed closed for that attempt. Only
+                    // an audio failure falls back to the user's own audio setup;
+                    // anything else surfaces through the normal failure path.
+                    if (!AudioCapturePolicy.IsAudioStartFailure(audioFailure))
+                        throw new InvalidOperationException(audioFailure ?? _captureHost.LastStartError);
+                    _health.RecordRecordingIssue(_healthSession, "automatic-game-audio-failed",
+                        "Game audio couldn't be recorded separately, so Flick used your audio settings. " + audioFailure, false);
+                    started = await _captureHost.StartCaptureAsync(settings, plan.SourceOptions);
+                }
             }
+            token.ThrowIfCancellationRequested();
             if (!started) throw new InvalidOperationException(_captureHost.LastStartError);
         }
         catch (Exception error)
@@ -301,8 +338,10 @@ public partial class MainViewModel
 
     /// <summary>
     /// The transient settings for one automatic session with the recognised
-    /// game's process on the Game track, or null when automatic game audio does
-    /// not apply (opted out, an explicit Game source, no exact-process support).
+    /// game's process on the Game track and a running voice-chat app on the
+    /// Voice track, or null when automatic game audio does not apply (opted
+    /// out, a different explicit Game source, no exact-process support).
+    /// Runs off the UI thread: one process snapshot per session start.
     /// </summary>
     private AppSettings? AutomaticGameAudioSettings(AppSettings session, GameWindowObservation window, RecognizedGame game,
         bool exactProcessAudio)
@@ -311,14 +350,18 @@ public partial class MainViewModel
         var copy = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(session))!;
         var identity = new AudioProcessIdentity(window.Process.Pid, window.Process.CreationFileTime,
             window.Process.ExecutablePath, game.Name);
-        return AudioCapturePolicy.TryApplyAutomaticGameAudio(copy, identity, true) ? copy : null;
+        var voice = VoiceAppPicker.Resolve(copy.VoiceAudioSource, AudioCapturePolicy.IsSeparated(copy),
+            RunningProcessReader.Snapshot(), checked((int)window.Process.Pid), RunningProcessReader.TryReadIdentity);
+        return AudioCapturePolicy.TryApplyAutomaticGameAudio(copy, identity, true, voice) ? copy : null;
     }
 
     private async Task ReserveManualGameSessionsAsync(GameProcessIdentity? active = null)
     {
-        // Zero-setup: a user Stop pauses every running recognised game, not
-        // only approved profiles, so replay does not restart three seconds later.
-        if (!_settings.GameDetectionEnabled) return;
+        // A user Stop pauses every running game a consent covers (approved
+        // profiles and, with zero-setup, any recognised game), so replay does not
+        // restart three seconds later.
+        var modes = DetectionModes;
+        if (!AutoGameRecognizer.ShouldPoll(modes, _settings.ApprovedGameProfiles, false)) return;
         if (_gameStateUnavailable || _gameSuppressionStore == null)
             throw new InvalidOperationException("Turn off automatic game replay in Games before starting manually; its pause state is unavailable.");
         var profiles = _settings.ApprovedGameProfiles.ToArray();
@@ -329,7 +372,7 @@ public partial class MainViewModel
         var identities = snapshot.Windows.Where(window => window.IdentityComplete && window.Process.IsComplete &&
             window.Process.Pid != selfPid &&
             !string.Equals(window.Process.ExecutablePath, selfPath, StringComparison.OrdinalIgnoreCase) &&
-            AutoGameRecognizer.Identify(window.Process.ExecutablePath, window.Title, profiles) != null).Select(window => window.Process);
+            AutoGameRecognizer.IsRecognized(modes, profiles, window.Process.ExecutablePath, window.Title)).Select(window => window.Process);
         IEnumerable<GameProcessIdentity> activeProcess = active is { } current ? [current] : [];
         var reserved = _gameSuppressed.Concat(identities).Concat(activeProcess)
             .GroupBy(identity => identity.Key, StringComparer.OrdinalIgnoreCase)

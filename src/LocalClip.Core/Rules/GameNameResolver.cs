@@ -112,6 +112,13 @@ public static class GameNameResolver
         return stem;
     }
 
+    /// <summary>Hosts that are recognised only with a matching window title.</summary>
+    public static bool IsTitleGatedHost(string exe)
+    {
+        string exeName = Path.GetFileName((exe ?? "").Trim().Replace('\\', '/'));
+        return JavaHosts.Contains(exeName) || exeName.Equals("Discovery.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>
     /// True only for the built-in, certain exe map (plus the title-gated Java
     /// and Discovery hosts). Title cleaning and exe-stem fallbacks never count.

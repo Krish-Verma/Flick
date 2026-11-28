@@ -17,12 +17,16 @@ public record SaveLengthHotkey
 public class AppSettings
 {
     public int SchemaVersion { get; set; } = 4;
-    // Master switch for zero-setup game detection (Flick 1.1). No approved
-    // profile is required: the foreground game is recognised automatically.
+    // Main's consent: automatic replay for approved games only.
     public bool GameDetectionEnabled { get; set; }
-    // Mirrors GameDetectionEnabled: one switch with two names, so they can
-    // never disagree. Turned on in first-run setup.
-    public bool AutoStartReplayForGames { get => GameDetectionEnabled; set => GameDetectionEnabled = value; }
+    // Flick 1.1 consent: zero-setup replay for any recognised game. Separate
+    // from GameDetectionEnabled; only first-run setup or Settings turn it on,
+    // never a migration.
+    public bool AutoStartReplayForGames { get; set; }
+    // One-time offer for existing approved-game users ("Flick can now start
+    // replay for any game it recognises."). Set on load for files that predate
+    // it; a later task clears it when the banner is answered.
+    public bool ZeroSetupOfferPending { get; set; }
     public System.Collections.Generic.List<ApprovedGameProfile> ApprovedGameProfiles { get; set; } = new();
 
     // Capture Target
@@ -248,30 +252,32 @@ public class AppSettings
                 repaired = true;
             }
 
-            // Flick 1.1: AutoStartReplayForGames mirrors GameDetectionEnabled.
-            // If either is true in the file, both are on (subject to the checks below).
-            if (IsTrue(document.RootElement, "GameDetectionEnabled") || IsTrue(document.RootElement, "AutoStartReplayForGames"))
-                loaded.GameDetectionEnabled = true;
-
             bool validGameSchema = document.RootElement.TryGetProperty("SchemaVersion", out var gameSchema) &&
                 gameSchema.TryGetInt32(out int schema) && schema == 4;
             bool duplicateGameKeys = document.RootElement.EnumerateObject().Count(property => property.Name == "GameDetectionEnabled") > 1 ||
                 document.RootElement.EnumerateObject().Count(property => property.Name == "ApprovedGameProfiles") > 1 ||
                 document.RootElement.EnumerateObject().Count(property => property.Name == "AutoStartReplayForGames") > 1;
-            // Zero-setup detection no longer needs an approved profile, so an
-            // enabled switch with no profiles is a valid configuration.
-            if (!validGameSchema || duplicateGameKeys || !GameDetectionPolicy.ValidateProfiles(loaded.ApprovedGameProfiles, out _))
+            if (!validGameSchema || duplicateGameKeys || !GameDetectionPolicy.ValidateProfiles(loaded.ApprovedGameProfiles, out _) ||
+                (loaded.GameDetectionEnabled && !loaded.ApprovedGameProfiles.Any(profile => profile.Enabled)))
             {
-                bool hadGameConfiguration = loaded.GameDetectionEnabled || loaded.ApprovedGameProfiles?.Count > 0;
+                bool hadGameConfiguration = loaded.GameDetectionEnabled || loaded.AutoStartReplayForGames ||
+                    loaded.ApprovedGameProfiles?.Count > 0;
                 loaded.GameDetectionEnabled = false;
+                loaded.AutoStartReplayForGames = false;
                 loaded.ApprovedGameProfiles = new();
                 if (hadGameConfiguration || duplicateGameKeys || loaded.SchemaVersion > 4) repaired = true;
             }
             if (loaded.SchemaVersion < 4) loaded.SchemaVersion = 4;
+            // In-memory migration: an approved-game user from before Flick 1.1
+            // is offered zero-setup once. It never turns AutoStartReplayForGames on.
+            if (!repaired && loaded.GameDetectionEnabled && !loaded.AutoStartReplayForGames &&
+                !document.RootElement.TryGetProperty(nameof(ZeroSetupOfferPending), out _))
+                loaded.ZeroSetupOfferPending = true;
 
             if (repaired)
             {
                 loaded.GameDetectionEnabled = false;
+                loaded.AutoStartReplayForGames = false;
                 loaded.RequiresExplicitSettingsSave = true;
                 loaded.LoadWarning = "Some old or invalid preferences were safely reset in memory. Review Settings and Save to keep the changes.";
             }
@@ -294,9 +300,6 @@ public class AppSettings
             return fallback;
         }
     }
-
-    private static bool IsTrue(JsonElement root, string name) =>
-        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     public void Save() => SaveToFile(GetSettingsFilePath());
 

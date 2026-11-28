@@ -7,6 +7,18 @@ public enum GameRecognitionSource { KnownTitle, LauncherLibrary, ApprovedProfile
 public sealed record RecognizedGame(string Name, string ExecutablePath, GameRecognitionSource Source);
 
 /// <summary>
+/// The two independent consents. <see cref="ApprovedProfiles"/> is main's
+/// <c>GameDetectionEnabled</c> (approved games only); <see cref="ZeroSetup"/> is
+/// <c>AutoStartReplayForGames</c> (any recognised game).
+/// </summary>
+public readonly record struct GameDetectionModes(bool ApprovedProfiles, bool ZeroSetup)
+{
+    public bool Any => ApprovedProfiles || ZeroSetup;
+    public IReadOnlyList<ApprovedGameProfile>? ProfilesFor(IReadOnlyList<ApprovedGameProfile>? profiles) =>
+        ApprovedProfiles ? profiles : null;
+}
+
+/// <summary>
 /// Zero-setup recognition of the foreground game. Pure policy: no process,
 /// window, filesystem, clock or capture access. An approved profile wins, then
 /// the built-in <see cref="GameNameResolver"/> exe map, then a known launcher
@@ -53,21 +65,31 @@ public static class AutoGameRecognizer
         "UbisoftConnect.exe", "upc.exe", "UplayWebCore.exe", "UbisoftGameLauncher.exe", "UbisoftGameLauncher64.exe",
         "GalaxyClient.exe", "GalaxyClient Helper.exe", "XboxPcApp.exe",
         "vgtray.exe", "vgc.exe", "BEService.exe", "BEService_x64.exe", "BELauncher.exe", "DXSETUP.exe",
+        "ui32.exe", "obs64.exe", "blender.exe",
     };
 
     private static readonly string[] ExcludedPrefixes =
     [
         "EasyAntiCheat", "CrashReport", "UnityCrashHandler", "vc_redist", "vcredist", "UE4PrereqSetup", "UEPrereqSetup",
+        "EOSOverlayRenderer", "wallpaper",
     ];
 
+    // Any exe name containing this is a launcher, never the game itself.
+    private const string LauncherInfix = "Launcher";
+
+    // Downloaded or unpacked executables are never recognised automatically.
+    private static readonly string[] ExcludedPathSegments = [@"\Downloads", @"\Temp", @"\AppData\Local\Temp"];
+
     /// <summary>
-    /// The foreground probe runs only while auto-start is on (zero-setup: no
-    /// profile is needed, but saved profiles must be valid), or while automatic
-    /// replay is armed so a game's exit or window loss still stops it.
+    /// The foreground probe runs only while a consent can act: zero-setup is on
+    /// (no profile needed), or approved-game replay is on with an enabled
+    /// profile. Saved profiles must be valid either way. It also runs while
+    /// automatic replay is armed, so a game's exit still stops it.
     /// </summary>
-    public static bool ShouldPoll(bool autoStartReplayForGames, IReadOnlyList<ApprovedGameProfile>? profiles,
+    public static bool ShouldPoll(GameDetectionModes modes, IReadOnlyList<ApprovedGameProfile>? profiles,
         bool automaticReplayActive) =>
-        automaticReplayActive || (autoStartReplayForGames && GameDetectionPolicy.ValidateProfiles(profiles, out _));
+        automaticReplayActive || (GameDetectionPolicy.ValidateProfiles(profiles, out _) &&
+            (modes.ZeroSetup || (modes.ApprovedProfiles && profiles!.Any(profile => profile.Enabled))));
 
     /// <summary>The brief's entry point: one observed window, no suppression.</summary>
     public static RecognizedGame? Recognize(string exePath, string windowTitle, int width, int height, bool isFlick,
@@ -77,12 +99,17 @@ public static class AutoGameRecognizer
         return Identify(exePath, windowTitle, approvedProfiles);
     }
 
-    /// <summary>Identity only (path and title), without any window-shape rule.</summary>
-    public static RecognizedGame? Identify(string? exePath, string? windowTitle, IReadOnlyList<ApprovedGameProfile>? approvedProfiles)
+    /// <summary>
+    /// Identity only (path and title), without any window-shape rule. Pass
+    /// <paramref name="includeAutomatic"/> false to consult approved profiles only.
+    /// </summary>
+    public static RecognizedGame? Identify(string? exePath, string? windowTitle, IReadOnlyList<ApprovedGameProfile>? approvedProfiles,
+        bool includeAutomatic = true)
     {
         if (!GameDetectionPolicy.TryNormalizePath(exePath, out string path)) return null;
         if (MatchProfile(path, approvedProfiles) is { } profile)
             return new(profile.Name, path, GameRecognitionSource.ApprovedProfile);
+        if (!includeAutomatic || IsExcludedPath(path)) return null;
         string exeName = path[(path.LastIndexOf('\\') + 1)..];
         if (IsExcludedExecutable(exeName)) return null;
         if (GameNameResolver.TryGetKnownName(exeName, windowTitle ?? "", out string known))
@@ -99,15 +126,17 @@ public static class AutoGameRecognizer
     /// never compete: only the window the player is actually using is observed.
     /// When the foreground window is not a recognised game, nothing happens.
     /// </summary>
-    public static GameDetectionDecision Evaluate(bool enabled, IReadOnlyList<ApprovedGameProfile>? profiles,
+    public static GameDetectionDecision Evaluate(GameDetectionModes modes, IReadOnlyList<ApprovedGameProfile>? profiles,
         GameWindowObservation? foreground, uint selfPid, string selfExecutablePath,
         IReadOnlyList<GameProcessIdentity>? suppressed = null)
     {
-        if (!enabled) return new(GameDetectionReason.Disabled);
+        if (!modes.Any) return new(GameDetectionReason.Disabled);
         if (!GameDetectionPolicy.ValidateProfiles(profiles, out _)) return new(GameDetectionReason.InvalidProfiles);
+        if (!modes.ZeroSetup && !profiles!.Any(profile => profile.Enabled)) return new(GameDetectionReason.NoProfiles);
         if (foreground == null || IsSelf(foreground, selfPid, selfExecutablePath) ||
             !foreground.IdentityComplete || !foreground.Process.IsComplete) return new(GameDetectionReason.NoMatch);
-        var game = Identify(foreground.Process.ExecutablePath, foreground.Title, profiles);
+        profiles = modes.ProfilesFor(profiles);
+        var game = Identify(foreground.Process.ExecutablePath, foreground.Title, profiles, modes.ZeroSetup);
         if (game == null) return new(GameDetectionReason.NoMatch);
         if (!foreground.Eligible || foreground.Width < MinimumWidth || foreground.Height < MinimumHeight)
             return new(GameDetectionReason.Ineligible);
@@ -118,40 +147,53 @@ public static class AutoGameRecognizer
     }
 
     /// <summary>
-    /// Main's continuation rule on one revalidated window: the same exact
-    /// window and process must still exist and be eligible. Focus changes do not
-    /// stop replay; window loss, process exit or a minimised game do.
+    /// Approved-profile sessions keep main's rule on the one revalidated window
+    /// (<paramref name="current"/>): the same exact window must still exist and be
+    /// eligible. Zero-setup sessions follow the process instead
+    /// (<paramref name="presence"/>): they continue while the game is alive, even
+    /// minimised, alt-tabbed or cloaked, and stop only when it has exited.
+    /// <see cref="GameProcessPresence.Unknown"/> continues.
     /// </summary>
     public static bool CanContinue(RecognizedGame game, ApprovedGameProfile? profile, GameWindowObservation active,
-        GameWindowObservation? current)
+        GameWindowObservation? current, GameProcessPresence presence)
     {
-        if (current == null) return false;
         if (game.Source == GameRecognitionSource.ApprovedProfile)
-            return profile != null && GameDetectionPolicy.CanContinue(profile, active, new(GameScanStatus.Complete, [current]));
+            return profile != null && current != null &&
+                GameDetectionPolicy.CanContinue(profile, active, new(GameScanStatus.Complete, [current]));
         return string.Equals(game.ExecutablePath, active.Process.ExecutablePath, StringComparison.OrdinalIgnoreCase) &&
-            current.Eligible && current.Hwnd == active.Hwnd && current.Process.Matches(active.Process) &&
-            current.WindowClass == active.WindowClass;
+            presence != GameProcessPresence.Exited;
     }
 
     /// <summary>Explicit Start clears pauses only for running, eligible, recognised game windows.</summary>
     public static IReadOnlyList<GameProcessIdentity> PausesAfterExplicitResume(IReadOnlyList<GameProcessIdentity> paused,
-        IReadOnlyList<ApprovedGameProfile> profiles, GameWindowSnapshot snapshot, uint selfPid, string selfExecutablePath)
+        GameDetectionModes modes, IReadOnlyList<ApprovedGameProfile> profiles, GameWindowSnapshot snapshot, uint selfPid,
+        string selfExecutablePath)
     {
         if (snapshot.Status != GameScanStatus.Complete || !GameDetectionPolicy.ValidateProfiles(profiles, out _))
             throw new InvalidOperationException("Running game identities could not be verified.");
-        var resumed = RecognizedWindows(profiles, snapshot, selfPid, selfExecutablePath).Select(window => window.Process).ToArray();
+        var resumed = RecognizedWindows(modes, profiles, snapshot, selfPid, selfExecutablePath).Select(window => window.Process).ToArray();
         return paused.Where(identity => !resumed.Any(current => current.Matches(identity))).ToArray();
     }
 
     /// <summary>Eligible windows of recognised games in a full snapshot (used only on explicit Stop/Start).</summary>
-    public static IEnumerable<GameWindowObservation> RecognizedWindows(IReadOnlyList<ApprovedGameProfile> profiles,
-        GameWindowSnapshot snapshot, uint selfPid, string selfExecutablePath) =>
+    public static IEnumerable<GameWindowObservation> RecognizedWindows(GameDetectionModes modes,
+        IReadOnlyList<ApprovedGameProfile> profiles, GameWindowSnapshot snapshot, uint selfPid, string selfExecutablePath) =>
         snapshot.Windows.Where(window => window.Eligible && !IsSelf(window, selfPid, selfExecutablePath) &&
-            Identify(window.Process.ExecutablePath, window.Title, profiles) != null);
+            IsRecognized(modes, profiles, window.Process.ExecutablePath, window.Title));
 
-    public static bool HasBlockingGamePause(bool gameDetectionEnabled, IReadOnlyList<ApprovedGameProfile> profiles,
-        IReadOnlyList<GameProcessIdentity> paused) => gameDetectionEnabled &&
-        paused.Any(identity => Identify(identity.ExecutablePath, null, profiles) != null);
+    public static bool IsRecognized(GameDetectionModes modes, IReadOnlyList<ApprovedGameProfile>? profiles, string path, string? title) =>
+        modes.Any && Identify(path, title, modes.ProfilesFor(profiles), modes.ZeroSetup) != null;
+
+    /// <summary>
+    /// A saved pause blocks background replay while a consent still covers it.
+    /// Pauses carry no window title, so a title-gated host (javaw, Discovery)
+    /// counts: it was only paused because its title matched at Stop time.
+    /// </summary>
+    public static bool HasBlockingGamePause(GameDetectionModes modes, IReadOnlyList<ApprovedGameProfile> profiles,
+        IReadOnlyList<GameProcessIdentity> paused) => modes.Any &&
+        paused.Any(identity => IsRecognized(modes, profiles, identity.ExecutablePath, null) ||
+            (modes.ZeroSetup && GameDetectionPolicy.TryNormalizePath(identity.ExecutablePath, out string path) && !IsExcludedPath(path) &&
+             GameNameResolver.IsTitleGatedHost(path[(path.LastIndexOf('\\') + 1)..])));
 
     private static bool IsSelf(GameWindowObservation window, uint selfPid, string selfExecutablePath) =>
         window.Process.Pid == selfPid || (!string.IsNullOrEmpty(selfExecutablePath) &&
@@ -159,7 +201,11 @@ public static class AutoGameRecognizer
 
     private static bool IsExcludedExecutable(string exeName) =>
         ExcludedExecutables.Contains(exeName) ||
+        exeName.Contains(LauncherInfix, StringComparison.OrdinalIgnoreCase) ||
         ExcludedPrefixes.Any(prefix => exeName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsExcludedPath(string path) =>
+        ExcludedPathSegments.Any(segment => path.Contains(segment, StringComparison.OrdinalIgnoreCase));
 
     private static string? LibraryFolder(string path)
     {

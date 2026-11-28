@@ -171,8 +171,7 @@ public partial class SettingsWindow
             JsonSerializer.Serialize(_stagedGameProfiles) != JsonSerializer.Serialize(_settings.ApprovedGameProfiles);
         if (!changed || (!enabled && !_settings.GameDetectionEnabled)) return true;
         string summary = enabled
-            ? "Automatic replay will record the game in the foreground when Flick recognises it: a known game, a game in a " +
-              "Steam, Epic, Riot, Battle.net, EA, Ubisoft, Xbox or GOG library, or an approved game below. " +
+            ? "Automatic replay will record only these approved executable paths when exactly one eligible game window is open. " +
               "It may start while Flick is in the tray. Stop Replay pauses the current game session; it stays paused after Flick restarts. " +
               "Changing active game settings stops automatic replay and discards its unsaved buffer. Saved clips are retained.\n\n" +
               string.Join("\n\n", _stagedGameProfiles.Where(game => game.Enabled).Select(game =>

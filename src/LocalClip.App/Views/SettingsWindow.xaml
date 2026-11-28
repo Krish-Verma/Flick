@@ -106,10 +106,10 @@
                 <!-- Approved game automation: all edits stay staged until Save. -->
                 <StackPanel x:Name="PanelGames" Visibility="Collapsed">
                     <TextBlock Text="Games" Style="{StaticResource Flick.Text.PageTitle}" Margin="0,0,0,24"/>
-                    <CheckBox x:Name="ChkGameDetectionEnabled" Content="Start replay for detected games"
+                    <CheckBox x:Name="ChkGameDetectionEnabled" Content="Start replay for approved games"
                               Style="{StaticResource Flick.Toggle}" AutomationProperties.Name="Enable automatic game replay"
-                              ToolTip="Replay starts when a recognised game is in the foreground and stops when it closes; desktop capture is never a fallback. Stop replay pauses the game session, including after restarting Flick."/>
-                    <TextBlock Text="Recognises known games and launcher libraries. Off by default."
+                              ToolTip="Only approved games can start replay automatically; desktop capture is never a fallback. Stop replay pauses the game session, including after restarting Flick."/>
+                    <TextBlock Text="Only approved games. Off by default."
                                Style="{StaticResource Flick.Text.Muted}" TextWrapping="Wrap" Margin="0,8,0,16"/>
                     <TextBlock Text="{Binding GameDetectionStatus, StringFormat='Current status: {0}'}" Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,16"/>
                     <Button x:Name="BtnRefreshRunningGames" Content="Find running games" HorizontalAlignment="Left"

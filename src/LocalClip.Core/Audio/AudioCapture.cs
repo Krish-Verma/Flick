@@ -48,27 +48,46 @@ public static class AudioCapturePolicy
 
     /// <summary>
     /// Automatic game audio for one replay session. Changes only the given
-    /// transient settings copy, never persisted preferences. Applies only when the
-    /// user has not chosen a Game source: System Audio, or Separated with an
-    /// empty Game role. An explicit Game source always wins. Returns true when
-    /// the copy now records the recognised process on the Game track.
+    /// transient settings copy, never persisted preferences. Applies when the user
+    /// has not chosen a different Game source: System Audio, Separated with an
+    /// empty Game role, or a Game source that is already this exact process.
+    /// A different explicit Game source wins (returns false). Switching from
+    /// System Audio, <paramref name="voice"/> (a running voice-chat app) keeps
+    /// voice chat on its own track; without one, a stale Voice identity is cleared.
+    /// Returns true when the copy records the recognised process on the Game track.
     /// </summary>
-    public static bool TryApplyAutomaticGameAudio(AppSettings transient, AudioProcessIdentity? game, bool separateAutomatically)
+    public static bool TryApplyAutomaticGameAudio(AppSettings transient, AudioProcessIdentity? game, bool separateAutomatically,
+        AudioProcessIdentity? voice = null)
     {
         if (!separateAutomatically || game is not { IsComplete: true }) return false;
         bool separated = IsSeparated(transient);
-        if (separated && transient.GameAudioSource != null) return false;
-        if (separated && transient.VoiceAudioSource?.ProcessId == game.ProcessId) return false;
-        if (!separated)
-        {
-            // A Voice identity left over from an earlier Separated setup was
-            // never chosen for System Audio recordings; do not revive it.
-            transient.VoiceAudioSource = null;
-            transient.AudioMode = "Separated";
-        }
+        if (separated && transient.GameAudioSource is { } chosen && !SameProcess(chosen, game)) return false;
+        if (voice is { IsComplete: true } && voice.ProcessId != game.ProcessId) transient.VoiceAudioSource = voice;
+        else if (!separated) transient.VoiceAudioSource = null;
+        if (transient.VoiceAudioSource?.ProcessId == game.ProcessId) return false;
+        transient.AudioMode = "Separated";
         transient.GameAudioSource = game;
         return true;
     }
+
+    private static bool SameProcess(AudioProcessIdentity a, AudioProcessIdentity b) =>
+        a.ProcessId == b.ProcessId && a.CreationTime == b.CreationTime &&
+        string.Equals(a.ExecutablePath, b.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// True when a start failure came from per-process audio (unsupported, a
+    /// source that failed to attach, overlapping or incomplete identities), so an
+    /// automatic session may retry with the user's own audio configuration.
+    /// </summary>
+    public static bool IsAudioStartFailure(string? message) =>
+        !string.IsNullOrWhiteSpace(message) && AudioFailureMarkers.Any(marker => message.Contains(marker, StringComparison.OrdinalIgnoreCase));
+
+    private static readonly string[] AudioFailureMarkers =
+    [
+        "app audio", "Game Audio could not attach", "Voice Audio could not attach", "audio process trees overlap",
+        "different app process trees", "app audio source", "available app audio source",
+    ];
+
     public static void Validate(AppSettings settings)
     {
         if (!IsSeparated(settings) && !string.Equals(settings.AudioMode, "SystemFallback", StringComparison.OrdinalIgnoreCase))
