@@ -24,6 +24,16 @@ public class GameNameResolverTests
     [InlineData("a.exe", "Cool Game | Main Menu", "Cool Game")]
     [InlineData("a.exe", "Cool Game (DX12)", "Cool Game")]
     [InlineData("a.exe", "  Cool   Game  v1.2.3 ", "Cool Game")]
+    [InlineData("a.exe", "Cool Game version 2.0", "Cool Game")]
+    [InlineData("a.exe", "Cool Game ver 3", "Cool Game")]
+    [InlineData("a.exe", "Counter-Strike 1.6", "Counter-Strike 1.6")]
+    [InlineData("a.exe", "Cool Game (2023)", "Cool Game (2023)")]
+    [InlineData("a.exe", "Cool Game (2)", "Cool Game (2)")]
+    [InlineData("a.exe", "Cool Game (Vulkan)", "Cool Game")]
+    [InlineData("a.exe", "Cool Game (Beta)", "Cool Game")]
+    [InlineData("a.exe", "Cool Game (64-bit)", "Cool Game")]
+    [InlineData("a.exe", "Cool Game \u2013 Level 3", "Cool Game")]
+    [InlineData("a.exe", "Cool Game \u2014 Level 3", "Cool Game")]
     public void Resolve_CleansTitle(string exe, string title, string expected)
         => Assert.Equal(expected, GameNameResolver.Resolve(exe, title));
 
@@ -42,6 +52,16 @@ public class GameNameResolverTests
         Assert.Equal("Minecraft", GameNameResolver.Resolve("javaw.exe", "Minecraft 1.21"));
         Assert.Equal("Some Launcher", GameNameResolver.Resolve("javaw.exe", "Some Launcher"));
         Assert.Equal("javaw", GameNameResolver.Resolve("javaw.exe", ""));
+    }
+
+    [Fact]
+    public void Resolve_LauncherAndAmbiguousExes()
+    {
+        Assert.Equal("League of Legends", GameNameResolver.Resolve("League of Legends.exe", ""));
+        Assert.Equal("Launcher", GameNameResolver.Resolve("LeagueClient.exe", "Launcher"));
+        Assert.Equal("The Finals", GameNameResolver.Resolve("Discovery.exe", "THE FINALS"));
+        Assert.Equal("Discovery", GameNameResolver.Resolve("Discovery.exe", ""));
+        Assert.Equal("Other App", GameNameResolver.Resolve("Discovery.exe", "Other App"));
     }
 
     [Fact]

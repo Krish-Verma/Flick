@@ -21,7 +21,6 @@ public static class GameNameResolver
         ["r5apex_dx12.exe"] = "Apex Legends",
         ["FortniteClient-Win64-Shipping.exe"] = "Fortnite",
         ["League of Legends.exe"] = "League of Legends",
-        ["LeagueClient.exe"] = "League of Legends",
         ["Overwatch.exe"] = "Overwatch 2",
         ["RocketLeague.exe"] = "Rocket League",
         ["cod.exe"] = "Call of Duty",
@@ -37,7 +36,6 @@ public static class GameNameResolver
         ["Marvel-Win64-Shipping.exe"] = "Marvel Rivals",
         ["project8.exe"] = "Deadlock",
         ["helldivers2.exe"] = "Helldivers 2",
-        ["Discovery.exe"] = "The Finals",
         ["EscapeFromTarkov.exe"] = "Escape from Tarkov",
         ["Cyberpunk2077.exe"] = "Cyberpunk 2077",
         ["witcher3.exe"] = "The Witcher 3",
@@ -89,10 +87,9 @@ public static class GameNameResolver
         "Windows Default Lock Screen", "Windows Shell Experience Host", "Untitled",
     };
 
-    private static readonly Regex VersionSuffix = new(@"[\s\-]+v?\d+(\.\d+)+\w*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-    private static readonly Regex VPrefixedVersion = new(@"\s+v\d+\w*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex VersionSuffix = new(@"\s+(v|ver\.?|version)\s*\d+(\.\d+)*\w*$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex ParenTag = new(
-        @"\s*[\(\[]\s*(DX\s?\d+\w*|DirectX\s?\d*\w*|Vulkan|OpenGL|x64|x86|64-?bit|32-?bit|Build\s?\d+|v?\d+(\.\d+)*\w*)\s*[\)\]]\s*$",
+        @"\s*[\(\[]\s*(DX\s?\d+|DirectX\s?\d*|Vulkan|OpenGL|x64|x86|64-?bit|32-?bit|Beta)\s*[\)\]]\s*$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex Spaces = new(@"\s+", RegexOptions.Compiled);
 
@@ -106,6 +103,10 @@ public static class GameNameResolver
             if (JavaHosts.Contains(exeName))
             {
                 if (title.Contains("Minecraft", StringComparison.OrdinalIgnoreCase)) return "Minecraft";
+            }
+            else if (exeName.Equals("Discovery.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                if (title.Contains("FINALS", StringComparison.OrdinalIgnoreCase)) return "The Finals";
             }
             else if (Known.TryGetValue(exeName, out var friendly))
             {
@@ -130,8 +131,13 @@ public static class GameNameResolver
         string t = Spaces.Replace(title.Trim(), " ");
         if (t.Length == 0) return "";
 
-        int cut = t.IndexOf(" - ", StringComparison.Ordinal);
-        if (cut >= 0) t = t[..cut];
+        int cut;
+        // Dashes only separate when surrounded by spaces.
+        foreach (var sep in new[] { " - ", " \u2013 ", " \u2014 " })
+        {
+            cut = t.IndexOf(sep, StringComparison.Ordinal);
+            if (cut >= 0) t = t[..cut];
+        }
         cut = t.IndexOf('|');
         if (cut >= 0) t = t[..cut];
         t = t.Trim();
@@ -142,7 +148,6 @@ public static class GameNameResolver
             prev = t;
             t = ParenTag.Replace(t, "").Trim();
             t = VersionSuffix.Replace(t, "").Trim();
-            t = VPrefixedVersion.Replace(t, "").Trim();
         } while (t != prev);
 
         if (t.Length == 0 || GenericTitles.Contains(t)) return "";

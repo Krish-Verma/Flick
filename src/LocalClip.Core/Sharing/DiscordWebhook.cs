@@ -146,7 +146,7 @@ public class DiscordWebhookClient
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeoutFor(new FileInfo(filePath).Length));
-            var response = await _httpClient.PostAsync(uploadUrl, form, timeoutCts.Token);
+            using var response = await _httpClient.PostAsync(uploadUrl, form, timeoutCts.Token);
             int statusCode = (int)response.StatusCode;
             string responseText = await response.Content.ReadAsStringAsync(timeoutCts.Token);
 
