@@ -78,7 +78,9 @@ public static class AutoGameRecognizer
     private const string LauncherInfix = "Launcher";
 
     // Downloaded or unpacked executables are never recognised automatically.
-    private static readonly string[] ExcludedPathSegments = [@"\Downloads", @"\Temp", @"\AppData\Local\Temp"];
+    // Whole folder names only (trailing separator): "Tempest Rising" or
+    // "Templates" must not match "\Temp".
+    private static readonly string[] ExcludedPathSegments = [@"\Downloads\", @"\Temp\", @"\AppData\Local\Temp\"];
 
     /// <summary>
     /// The foreground probe runs only while a consent can act: zero-setup is on

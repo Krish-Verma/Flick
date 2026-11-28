@@ -129,6 +129,22 @@ public sealed class AutoGameRecognizerTests
     public void RecognizeExcludesToolsOverlaysAndDownloadedExecutables(string path) =>
         Assert.Null(AutoGameRecognizer.Recognize(path, "Game", 1920, 1080, false, false));
 
+    [Theory]
+    [InlineData(@"D:\SteamLibrary\steamapps\common\Tempest Rising\TempestRising.exe", "Tempest Rising")]
+    [InlineData(@"D:\SteamLibrary\steamapps\common\Temple Run\TempleRun.exe", "Temple Run")]
+    [InlineData(@"D:\Templates\steamapps\common\Some Game\game.exe", "Some Game")]
+    [InlineData(@"D:\Downloadsville\steamapps\common\Some Game\game.exe", "Some Game")]
+    public void Recognize_DoesNotRejectGameFoldersStartingWithTemp(string path, string expected) =>
+        Assert.Equal(expected, AutoGameRecognizer.Recognize(path, "Game", 1920, 1080, false, false)?.Name);
+
+    [Theory]
+    [InlineData(@"C:\Users\x\Downloads\Game\game.exe")]
+    [InlineData(@"C:\Users\x\Downloads\steamapps\common\Game\game.exe")]
+    [InlineData(@"C:\Users\x\AppData\Local\Temp\steamapps\common\Game\game.exe")]
+    [InlineData(@"D:\Temp\steamapps\common\Game\game.exe")]
+    public void Recognize_StillRejectsDownloadsAndTempFolders(string path) =>
+        Assert.Null(AutoGameRecognizer.Recognize(path, "Game", 1920, 1080, false, false));
+
     [Fact]
     public void ApprovedProfileStillAppliesInADownloadsFolder()
     {
