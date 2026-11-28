@@ -239,10 +239,10 @@ internal static class LibraryMutationAssertions
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // The held step is the re-encode; the stream-copy fast path would bypass it.
         public HeldExporter() => AllowStreamCopy = false;
-        protected override async Task<bool> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
+        protected override async Task<FfmpegRunResult> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
         {
             Started.TrySetResult(); await Release.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
-            await File.WriteAllBytesAsync(job.OutputPath, new byte[1024], ct); return true;
+            await File.WriteAllBytesAsync(job.OutputPath, new byte[1024], ct); return new FfmpegRunResult(true, "");
         }
         protected override Task<ProbeResult> ProbeExportAsync(string path, CancellationToken ct) => Task.FromResult(new ProbeResult
         { IsValid = true, VideoCodec = "h264", DurationSeconds = 10, Width = 1920, Height = 1080,

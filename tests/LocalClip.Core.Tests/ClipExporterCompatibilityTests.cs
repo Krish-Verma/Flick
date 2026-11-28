@@ -9,17 +9,25 @@ public class ClipExporterCompatibilityTests
     private const string Nvenc = ExportStrategy.Nvenc, Amf = ExportStrategy.Amf,
         Qsv = ExportStrategy.Qsv, X264 = ExportStrategy.X264;
 
+    // Encoder-init stderr, as FFmpeg prints it when the GPU or its runtime is missing.
+    private static EncodeOutcome InitFail => new(false, 128, "[h264 @ 0x1] Cannot load runtime DLL");
+    // A failure that says nothing about the encoder (input or filter problem).
+    private static EncodeOutcome PlainFail => new(false, 128, "Invalid data found when processing input");
+    private static EncodeOutcome Ok(int bytes = 100_000) => new(true, bytes);
+
     [Fact]
-    public async Task FailedNvencFallsThroughAndPromotesOnlyAValidatedShareFile()
+    public async Task FailedNvencRetriesWithoutGpuDecodeThenFallsThrough()
     {
         using var fixture = new ExportFixture();
         Assert.False(fixture.Settings.UseTwoPassSoftwareIfHardwareOvershoots);
         fixture.Settings.AllowSoftwareFallback = false; // This preference controls recording, not explicit exports.
-        var exporter = new FixtureExporter([new(false, 128), new(true, 100_000)]);
+        var exporter = new FixtureExporter([InitFail, InitFail, Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(new[] { Nvenc, Amf }, exporter.Encoders);
-        Assert.Equal(2, result.AttemptsUsed);
+        Assert.Equal(new[] { Nvenc, Nvenc, Amf }, exporter.Encoders);
+        Assert.Equal(new[] { true, false, true }, exporter.HwDecode);
+        Assert.Equal(3, result.AttemptsUsed);
+        Assert.Equal(new[] { Nvenc }, exporter.Failures.Snapshot());
         Assert.Equal(1, exporter.ProbeCalls);
         Assert.Equal(1, exporter.DecodeCalls);
         Assert.Equal(100_000, new FileInfo(result.ExportFilePath).Length);
@@ -28,26 +36,56 @@ public class ClipExporterCompatibilityTests
     }
 
     [Fact]
+    public async Task GpuDecodeFailureKeepsTheEncoderAndDropsDecodeForRetries()
+    {
+        using var fixture = new ExportFixture();
+        var exporter = new FixtureExporter([InitFail, Ok(3_000_000), Ok()]);
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(new[] { Nvenc, Nvenc, Nvenc }, exporter.Encoders);
+        Assert.Equal(new[] { true, false, false }, exporter.HwDecode);
+        Assert.Empty(exporter.Failures.Snapshot());
+    }
+
+    [Fact]
+    public async Task UnrecognisedHardwareFailureMovesOnWithoutASessionMark()
+    {
+        using var fixture = new ExportFixture();
+        var exporter = new FixtureExporter([PlainFail, PlainFail, Ok()]);
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(new[] { Nvenc, Nvenc, Amf }, exporter.Encoders);
+        Assert.Empty(exporter.Failures.Snapshot());
+    }
+
+    [Fact]
     public async Task NoHardwareEncoderEndsOnCpu()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([new(false, 128), new(false, 128), new(false, 128), new(true, 100_000)]);
+        var exporter = new FixtureExporter([InitFail, InitFail, InitFail, InitFail, InitFail, InitFail, Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(new[] { Nvenc, Amf, Qsv, X264 }, exporter.Encoders);
-        Assert.Equal(4, result.AttemptsUsed);
+        Assert.Equal(new[] { Nvenc, Nvenc, Amf, Amf, Qsv, Qsv, X264 }, exporter.Encoders);
+        Assert.Equal(7, result.AttemptsUsed);
+        Assert.Equal(3, exporter.Failures.Snapshot().Count);
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder, ".flick-export-*"));
+
+        // The next export in this session goes straight to libx264.
+        fixture.Clip.TrimStartSeconds = 1;
+        var next = new FixtureExporter([Ok()], failures: exporter.Failures);
+        Assert.True((await next.ExportForDiscordAsync(fixture.Clip, fixture.Settings)).Success);
+        Assert.Equal(new[] { X264 }, next.Encoders);
     }
 
     [Fact]
     public async Task FallbackEncoderStaysSelectedWhenItsOutputNeedsASmallerBitrate()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([new(false, 64), new(true, 3_000_000), new(true, 100_000)]);
+        var exporter = new FixtureExporter([InitFail, InitFail, Ok(3_000_000), Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(new[] { Nvenc, Amf, Amf }, exporter.Encoders);
-        Assert.True(exporter.Plans[2].VideoBps <= exporter.Plans[1].VideoBps * 0.9);
+        Assert.Equal(new[] { Nvenc, Nvenc, Amf, Amf }, exporter.Encoders);
+        Assert.True(exporter.Plans[3].VideoBps <= exporter.Plans[2].VideoBps * 0.9);
         Assert.InRange(result.FileSizeBytes, 1, 2_000_000);
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder, ".flick-export-*"));
     }
@@ -59,7 +97,7 @@ public class ClipExporterCompatibilityTests
     {
         using var fixture = new ExportFixture();
         fixture.Settings.UseTwoPassSoftwareIfHardwareOvershoots = useSoftwareForOvershoot;
-        var exporter = new FixtureExporter([new(true, 3_000_000), new(true, 3_000_000), new(true, 100_000)]);
+        var exporter = new FixtureExporter([Ok(3_000_000), Ok(3_000_000), Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Equal(new[] { Nvenc, Nvenc, useSoftwareForOvershoot ? X264 : Nvenc }, exporter.Encoders);
@@ -69,14 +107,16 @@ public class ClipExporterCompatibilityTests
     }
 
     [Fact]
-    public async Task AllEncoderFailuresTryEachEncoderOnceAndRemovePartialOutputs()
+    public async Task CpuFailureMeansBadInputAndClearsThisExportsHardwareMarks()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([new(false, 128), new(false, 128), new(false, 128), new(false, 128)]);
+        var exporter = new FixtureExporter([InitFail, InitFail, InitFail, InitFail, InitFail, InitFail, PlainFail]);
+        exporter.Failures.Add("h264_vaapi"); // a mark from an earlier export survives
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.False(result.Success);
-        Assert.Equal(4, result.AttemptsUsed);
-        Assert.Equal(new[] { Nvenc, Amf, Qsv, X264 }, exporter.Encoders);
+        Assert.Equal(7, result.AttemptsUsed);
+        Assert.Equal(new[] { Nvenc, Nvenc, Amf, Amf, Qsv, Qsv, X264 }, exporter.Encoders);
+        Assert.Equal(new[] { "h264_vaapi" }, exporter.Failures.Snapshot());
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder));
         Assert.Equal(fixture.OriginalBytes, File.ReadAllBytes(fixture.Clip.OriginalFilePath));
     }
@@ -86,7 +126,7 @@ public class ClipExporterCompatibilityTests
     {
         using var fixture = new ExportFixture();
         using var cancellation = new CancellationTokenSource();
-        var exporter = new FixtureExporter([new(false, 128)], cancellation);
+        var exporter = new FixtureExporter([InitFail], cancellation);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings, ct: cancellation.Token));
         Assert.Equal(new[] { Nvenc }, exporter.Encoders);
@@ -97,23 +137,27 @@ public class ClipExporterCompatibilityTests
     public async Task FallbackFileThatFailsDecodeIsNeverPromotedForSharing()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([new(false, 128), new(true, 100_000)]) { DecodeClean = false };
+        var exporter = new FixtureExporter([InitFail, InitFail, Ok()]) { DecodeClean = false };
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.False(result.Success);
-        Assert.Equal(new[] { Nvenc, Amf }, exporter.Encoders);
+        Assert.Equal(new[] { Nvenc, Nvenc, Amf }, exporter.Encoders);
         Assert.Equal(1, exporter.DecodeCalls);
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder));
     }
 
-    private sealed record EncodeOutcome(bool Success, int Bytes);
+    private sealed record EncodeOutcome(bool Success, int Bytes, string Stderr = "");
 
     // Run the real export retry/budget/verification/promotion flow, replacing
     // only native media operations. These bytes are test fixtures, never video.
     // Each exporter gets its own encoder-failure set so tests never share session state.
     private sealed class FixtureExporter(IReadOnlyList<EncodeOutcome> outcomes,
-        CancellationTokenSource? cancelAfterEncode = null) : ClipExporter(encoderFailures: new EncoderFailureSet())
+        CancellationTokenSource? cancelAfterEncode = null, EncoderFailureSet? failures = null)
+        : ClipExporter(encoderFailures: failures)
     {
+        // Instance initializers run before the base constructor call, so the base gets this set.
+        public EncoderFailureSet Failures { get; } = failures ??= new EncoderFailureSet();
         public List<string> Encoders { get; } = [];
+        public List<bool> HwDecode { get; } = [];
         public List<ExportPlan> Plans { get; } = [];
         public int ProbeCalls { get; private set; }
         public int DecodeCalls { get; private set; }
@@ -123,14 +167,15 @@ public class ClipExporterCompatibilityTests
         protected override Task<ProbeResult> ProbeSourceAsync(string filePath, CancellationToken ct) =>
             Task.FromResult(new ProbeResult { IsValid = false, ErrorMessage = "fixture" });
 
-        protected override Task<bool> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
+        protected override Task<FfmpegRunResult> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
         {
             var outcome = outcomes[Encoders.Count];
             Encoders.Add(job.Encoder);
+            HwDecode.Add(job.HwDecode && ExportStrategy.HwDecodeArgs(job.Encoder) != "");
             Plans.Add(job.Plan);
             File.WriteAllBytes(job.OutputPath, new byte[outcome.Bytes]);
             cancelAfterEncode?.Cancel();
-            return Task.FromResult(outcome.Success);
+            return Task.FromResult(new FfmpegRunResult(outcome.Success, outcome.Stderr));
         }
 
         protected override Task<ProbeResult> ProbeExportAsync(string filePath, CancellationToken ct)

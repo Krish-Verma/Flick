@@ -28,7 +28,39 @@ public class ExportPlanningTests
         Assert.True(plan.Height <= 540, $"Height {plan.Height}");
         Assert.Equal(30, plan.Fps);
         Assert.Equal(64_000, plan.AudioBps);
-        Assert.True(plan.VideoBps >= 250_000);
+        // ~443 kbps video is just under 540's 450 kbps quality threshold.
+        Assert.Equal(360, plan.Height);
+    }
+
+    [Fact]
+    public void PlanForTarget_PrefersLowerRungForQuality()
+    {
+        // 10 MB over 60 s: ~1.14 Mbps video. That clears 1080's 500 kbps floor
+        // but not its 1.8 Mbps quality threshold; 720 needs 0.9 Mbps.
+        var plan = BitrateBudgetCalculator.PlanForTarget(60, 10, 1920, 1080, 60);
+        Assert.True(plan.Feasible, plan.Reason);
+        Assert.True(plan.Height <= 720, $"Height {plan.Height}");
+        Assert.Equal((1280, 720), (plan.Width, plan.Height));
+    }
+
+    [Theory]
+    [InlineData(1920, 1080, 1_800_000)]
+    [InlineData(1280, 720, 900_000)]
+    [InlineData(960, 540, 450_000)]
+    [InlineData(640, 360, 150_000)]
+    public void QualityThreshold_MatchesTheRuling(int w, int h, int expected)
+    {
+        Assert.Equal(expected, BitrateBudgetCalculator.QualityThresholdFor(w, h));
+    }
+
+    [Fact]
+    public void QualityThreshold_AboveTenEightyScalesByPixels()
+    {
+        Assert.InRange(BitrateBudgetCalculator.QualityThresholdFor(2560, 1440), 3_150_000, 3_250_000);
+        Assert.InRange(BitrateBudgetCalculator.QualityThresholdFor(3840, 2160), 7_150_000, 7_250_000);
+        // A source at 1440 with 3.5 Mbps video stays at source.
+        var qhd = BitrateBudgetCalculator.PlanForTarget(20, 10, 2560, 1440, 60);
+        Assert.Equal((2560, 1440), (qhd.Width, qhd.Height));
     }
 
     [Fact]
@@ -54,15 +86,16 @@ public class ExportPlanningTests
         var small = BitrateBudgetCalculator.PlanForTarget(10, 50, 1280, 720, 30);
         Assert.Equal((1280, 720, 30), (small.Width, small.Height, small.Fps));
 
-        // 2560x1440 at ~1 Mbps: source and 1080 need 500 kbps, which fits.
+        // 2560x1440 at ~0.89 Mbps: under 1440's 3.2, 1080's 1.8 and 720's 0.9 Mbps quality
+        // thresholds, so it lands at 540 even though every floor fits.
         var qhd = BitrateBudgetCalculator.PlanForTarget(60, 8, 2560, 1440, 60);
         Assert.True(qhd.Feasible);
-        Assert.Equal((2560, 1440), (qhd.Width, qhd.Height));
+        Assert.Equal((960, 540), (qhd.Width, qhd.Height));
 
         // Portrait: the ladder applies to the short side.
         var portrait = BitrateBudgetCalculator.PlanForTarget(150, 10, 1080, 1920, 60);
         Assert.True(portrait.Feasible);
-        Assert.True(portrait.Width <= 540, $"Width {portrait.Width}");
+        Assert.Equal((360, 640), (portrait.Width, portrait.Height));
         Assert.True(portrait.Height > portrait.Width);
         Assert.Equal(0, portrait.Width % 2);
         Assert.Equal(0, portrait.Height % 2);
@@ -71,7 +104,7 @@ public class ExportPlanningTests
     [Fact]
     public void PlanForTarget_DropsFpsOnlyUnderTwoPointFiveMbps()
     {
-        Assert.Equal(60, BitrateBudgetCalculator.PlanForTarget(20, 10, 1920, 1080, 60).Fps);  // 3.8 Mbps
+        Assert.Equal(60, BitrateBudgetCalculator.PlanForTarget(20, 10, 1920, 1080, 60).Fps);  // 3.7 Mbps
         Assert.Equal(30, BitrateBudgetCalculator.PlanForTarget(40, 10, 1920, 1080, 60).Fps);  // 1.9 Mbps
         Assert.Equal(24, BitrateBudgetCalculator.PlanForTarget(40, 10, 1920, 1080, 24).Fps);  // never raises
     }
@@ -99,12 +132,16 @@ public class ExportPlanningTests
     }
 
     [Fact]
-    public void StepDownAfterOvershoot_StepsDownTheLadderAtTheFloor()
+    public void StepDownAfterOvershoot_StepsDownTheLadderForQuality()
     {
-        var plan = new ExportPlan(true, 1920, 1080, 30, 520_000, 64_000, "");
+        var plan = new ExportPlan(true, 1280, 720, 30, 1_000_000, 64_000, "");
+        // ~864 kbps after the overshoot: under 720's 0.9 Mbps quality threshold, so 540.
         var next = BitrateBudgetCalculator.StepDownAfterOvershoot(plan, 11_000_000, 10_000_000, 1920, 1080);
         Assert.True(next.Feasible);
         Assert.Equal(540, next.Height);
+        // Never steps back up, even when the bitrate would allow 1080.
+        var low = new ExportPlan(true, 960, 540, 30, 9_000_000, 128_000, "");
+        Assert.Equal(540, BitrateBudgetCalculator.StepDownAfterOvershoot(low, 11_000_000, 10_000_000, 1920, 1080).Height);
         var last = new ExportPlan(true, 640, 360, 30, 155_000, 64_000, "");
         var none = BitrateBudgetCalculator.StepDownAfterOvershoot(last, 11_000_000, 10_000_000, 1920, 1080);
         Assert.False(none.Feasible);
@@ -176,6 +213,31 @@ public class ExportPlanningTests
     }
 
     [Theory]
+    [InlineData("[h264_nvenc @ 000001] Cannot load nvEncodeAPI64.dll")]
+    [InlineData("[h264_nvenc @ 0x1] OpenEncodeSessionEx failed: unsupported device (2): (no details)")]
+    [InlineData("[h264_nvenc @ 0x1] No capable devices found")]
+    [InlineData("[h264_nvenc @ 0x1] No NVENC capable devices found")]
+    [InlineData("[h264_amf @ 0x1] DLL amfrt64.dll failed to open")]
+    [InlineData("Error while opening encoder for output stream #0:0 - maybe incorrect parameters such as bit_rate, rate, width or height")]
+    [InlineData("[vost#0:0/h264_qsv @ 0x1] Could not open encoder before EOF")]
+    [InlineData("[h264_qsv @ 0x1] Selected ratecontrol mode is not supported by the QSV runtime.")]
+    [InlineData("ERROR WHILE OPENING ENCODER")]
+    public void IsEncoderInitFailure_RecognisesEncoderSetupErrors(string stderr)
+    {
+        Assert.True(ExportStrategy.IsEncoderInitFailure(stderr));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("[matroska,webm @ 0x1] Invalid EBML header\nsource.mkv: Invalid data found when processing input")]
+    [InlineData("[aac @ 0x1] Channel layout not supported for this filter graph")]
+    [InlineData("Stream specifier ':a:3' in filtergraph description matches no streams.")]
+    public void IsEncoderInitFailure_IgnoresInputAndFilterErrors(string stderr)
+    {
+        Assert.False(ExportStrategy.IsEncoderInitFailure(stderr.Replace("\\n", "\n")));
+    }
+
+    [Theory]
     [InlineData("h264_nvenc", "-hwaccel cuda")]
     [InlineData("h264_amf", "-hwaccel d3d11va")]
     [InlineData("h264_qsv", "-hwaccel d3d11va")]
@@ -192,6 +254,9 @@ public class ExportPlanningTests
         set.Add("h264_nvenc");
         Assert.True(set.Contains("h264_nvenc"));
         Assert.Contains("h264_nvenc", set.Snapshot());
+        set.Add("h264_amf");
+        set.Remove("h264_nvenc");
+        Assert.Equal(new[] { "h264_amf" }, set.Snapshot());
         set.Clear();
         Assert.Empty(set.Snapshot());
     }
@@ -229,6 +294,16 @@ public class ExportPlanningTests
         Assert.DoesNotContain("-hwaccel", args);
         Assert.Equal("libx264", args[args.IndexOf("-c:v") + 1]);
         Assert.DoesNotContain("fps=", args[args.IndexOf("-filter_complex") + 1]);
+    }
+
+    [Fact]
+    public void BuildEncodeArguments_RetryWithoutHardwareDecodeDropsHwaccel()
+    {
+        var plan = new ExportPlan(true, 1280, 720, 30, 2_000_000, 128_000, "");
+        var args = ClipExporter.BuildEncodeArguments(new EncodeJob("in.mkv", "out.mp4", 0, 10, plan,
+            "anullsrc=r=48000:cl=stereo[outa]", "h264_nvenc", LimitFps: false, HwDecode: false));
+        Assert.DoesNotContain("-hwaccel", args);
+        Assert.Contains("h264_nvenc", args);
     }
 
     [Fact]
@@ -352,6 +427,28 @@ public class ExportPlanningTests
     }
 
     [Fact]
+    public async Task Export_StreamCopyTimeoutFallsBackToReencode()
+    {
+        using var fixture = new PlanFixture(durationSeconds: 10, capMb: 10);
+        var exporter = new PlanExporter { SourceCodec = "h264", CopyTimesOut = true };
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(1, exporter.CopyCalls);
+        Assert.Equal(new[] { "h264_nvenc" }, exporter.Encoders);
+        Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder, ".flick-export-*"));
+    }
+
+    [Fact]
+    public async Task Export_CopyVerifyTimeoutFallsBackToReencode()
+    {
+        using var fixture = new PlanFixture(durationSeconds: 10, capMb: 10);
+        var exporter = new PlanExporter { SourceCodec = "h264", CopyVerifyTimesOut = true };
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(new[] { "h264_nvenc" }, exporter.Encoders);
+    }
+
+    [Fact]
     public async Task Export_StreamCopyDisabledAlwaysReencodes()
     {
         using var fixture = new PlanFixture(durationSeconds: 10, capMb: 10);
@@ -370,7 +467,9 @@ public class ExportPlanningTests
         var first = new PlanExporter(failures) { PreferredCaptureEncoderId = "h264_texture_amf", FailEncoders = ["h264_amf"] };
         var result = await first.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(new[] { "h264_amf", "h264_nvenc" }, first.Encoders);
+        // AMF fails with GPU decode, again without it (an init error), then NVENC runs.
+        Assert.Equal(new[] { "h264_amf", "h264_amf", "h264_nvenc" }, first.Encoders);
+        Assert.Equal(new[] { true, false, true }, first.Jobs.Select(job => job.HwDecode));
         Assert.True(failures.Contains("h264_amf"));
 
         fixture.Clip.TrimStartSeconds = 1; // new fingerprint, so no cache reuse
@@ -440,6 +539,8 @@ public class ExportPlanningTests
     {
         public string SourceCodec { get; init; } = "";
         public bool CopySucceeds { get; init; } = true;
+        public bool CopyTimesOut { get; init; }
+        public bool CopyVerifyTimesOut { get; init; }
         public int CopyBytes { get; init; } = 100_000;
         public double CopyDurationError { get; init; }
         public IReadOnlyCollection<string> FailEncoders { get; init; } = [];
@@ -465,12 +566,13 @@ public class ExportPlanningTests
         {
             CopyCalls++;
             _requested = job.DurationSec;
+            if (CopyTimesOut) throw new TimeoutException("The export timed out before FFmpeg finished copying.");
             File.WriteAllBytes(job.OutputPath, new byte[CopyBytes]);
             _copied.Add(job.OutputPath);
             return Task.FromResult(CopySucceeds);
         }
 
-        protected override Task<bool> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
+        protected override Task<FfmpegRunResult> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
         {
             Encoders.Add(job.Encoder);
             Jobs.Add(job);
@@ -478,7 +580,7 @@ public class ExportPlanningTests
             _copied.Remove(job.OutputPath);
             bool ok = !FailEncoders.Contains(job.Encoder);
             File.WriteAllBytes(job.OutputPath, new byte[ok ? 100_000 : 64]);
-            return Task.FromResult(ok);
+            return Task.FromResult(new FfmpegRunResult(ok, ok ? "" : $"[{job.Encoder} @ 0x1] Cannot load runtime DLL"));
         }
 
         protected override Task<ProbeResult> ProbeExportAsync(string filePath, CancellationToken ct)
@@ -496,7 +598,12 @@ public class ExportPlanningTests
         }
 
         protected override Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct, double mediaSeconds = 0)
-        { DecodeCalls++; return Task.FromResult(true); }
+        {
+            DecodeCalls++;
+            if (CopyVerifyTimesOut && _copied.Contains(filePath))
+                throw new TimeoutException("The export timed out while checking the finished file.");
+            return Task.FromResult(true);
+        }
     }
 
     private sealed class PlanFixture : IDisposable

@@ -40,8 +40,8 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
 
         Assert.Contains(exporter.Encodes, attempt => !attempt.Software && !attempt.Success);
         Assert.Contains(exporter.Encodes, attempt => attempt.Software && attempt.Success);
-        // No GPU on CI: NVENC, AMF and QSV each fail once, then libx264 succeeds.
-        Assert.InRange(result.AttemptsUsed, 2, 4);
+        // No GPU on CI: NVENC, AMF and QSV each fail with and without GPU decode, then libx264.
+        Assert.InRange(result.AttemptsUsed, 2, 7);
         Assert.Equal("aac", Assert.Single(exported.AudioTracks).Codec);
         // The corner changes from red to blue at t=4 in the source. Duration
         // alone cannot catch an export that ignored the nonzero trim start.
@@ -65,8 +65,8 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         var result = await new ClipExporter(fixture.Ffmpeg, fixture.Prober) { AllowStreamCopy = false }
             .ExportForDiscordAsync(clip, fixture.Settings(1));
         var exported = await fixture.AssertShareAsync(result, 8, 1);
-        // 1 MB over 8 s plans ~822 kbps video, above the 500 kbps floor: source 720p is kept.
-        Assert.Equal((1280, 720), (exported.Width, exported.Height));
+        // 1 MB over 8 s plans ~822 kbps video: under 720's 0.9 Mbps quality threshold, so 540.
+        Assert.Equal((960, 540), (exported.Width, exported.Height));
         float[] samples = await fixture.ReadAudioAsync(result.ExportFilePath);
         double rms = Math.Sqrt(samples.Average(sample => (double)sample * sample));
         output.WriteLine($"All-muted decoded AAC RMS={rms:E4}");
@@ -103,13 +103,13 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         await File.WriteAllBytesAsync(reused.ExportFilePath, [0, 1, 2, 3]);
         var repaired = await exporter.ExportForDiscordAsync(clip, settings);
         await fixture.AssertShareAsync(repaired, 2, 2);
-        Assert.InRange(repaired.AttemptsUsed, 1, 4);
+        Assert.InRange(repaired.AttemptsUsed, 1, 7);
 
         clip.TrimStartSeconds = 5;
         clip.TrimEndSeconds = 7;
         var changed = await exporter.ExportForDiscordAsync(clip, settings);
         await fixture.AssertShareAsync(changed, 2, 2);
-        Assert.InRange(changed.AttemptsUsed, 1, 4);
+        Assert.InRange(changed.AttemptsUsed, 1, 7);
         Assert.NotEqual(first.Fingerprint, changed.Fingerprint);
         byte[] changedHash = await HashAsync(changed.ExportFilePath);
         Assert.False(firstHash.SequenceEqual(changedHash));
@@ -237,13 +237,14 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         public int ProbeCalls { get; private set; }
         public int DecodeCalls { get; private set; }
         public Action<string>? AfterSoftwareEncode { get; init; }
-        protected override async Task<bool> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
+        protected override async Task<FfmpegRunResult> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
         {
-            bool success = await base.RunFfmpegEncodeAsync(job, ct);
+            var run = await base.RunFfmpegEncodeAsync(job, ct);
+            bool success = run.Success;
             bool software = job.Encoder == ExportStrategy.X264;
             Encodes.Add(new(software, success));
             if (software && success) AfterSoftwareEncode?.Invoke(job.OutputPath);
-            return success;
+            return run;
         }
         protected override Task<ProbeResult> ProbeExportAsync(string path, CancellationToken ct)
         { ProbeCalls++; return base.ProbeExportAsync(path, ct); }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,10 +31,17 @@ public class ExportResult
     public string ErrorMessage { get; set; } = "";
 }
 
-/// <summary>One re-encode attempt. <see cref="LimitFps"/> adds an fps filter at <c>Plan.Fps</c>.</summary>
+/// <summary>
+/// One re-encode attempt. <see cref="LimitFps"/> adds an fps filter at <c>Plan.Fps</c>;
+/// <see cref="HwDecode"/> adds the GPU decode arguments that pair with a hardware encoder;
+/// <see cref="AspectPreset"/> fits the planned frame into that preset's padded canvas.
+/// </summary>
 public sealed record EncodeJob(string InputPath, string OutputPath, double StartSec, double DurationSec,
-    ExportPlan Plan, string AudioFilter, string Encoder, bool LimitFps,
+    ExportPlan Plan, string AudioFilter, string Encoder, bool LimitFps, bool HwDecode = true,
     string AspectPreset = ExportAspectPresets.Original);
+
+/// <summary>Outcome of one FFmpeg run; <see cref="Stderr"/> is used to classify encoder failures.</summary>
+public sealed record FfmpegRunResult(bool Success, string Stderr);
 
 /// <summary>Video stream copy of the trim with only the audio mix re-encoded.</summary>
 public sealed record StreamCopyJob(string InputPath, string OutputPath, double StartSec, double DurationSec,
@@ -49,7 +57,8 @@ public class ClipExporter
     // Size-driven retries (overshoot safety net). Encoder failures don't consume these:
     // they walk the encoder ladder, which always ends at libx264.
     private const int MAX_SIZE_ATTEMPTS = 3;
-    private const int MAX_FFMPEG_RUNS = 8;
+    // Copy + (with and without GPU decode) x 3 hardware encoders + libx264 + size retries.
+    private const int MAX_FFMPEG_RUNS = 12;
 
     public ClipExporter(string? ffmpegPath = null, MediaProber? prober = null,
         EncoderFailureSet? encoderFailures = null)
@@ -218,7 +227,14 @@ public class ClipExporter
         string tempExportPath = Path.Combine(exportsDir, $".flick-export-{Guid.NewGuid():N}.tmp.mp4");
         temporaryFiles.Add(tempExportPath);
 
-        string encoder = ExportStrategy.ChooseEncoder(PreferredCaptureEncoderId, _encoderFailures.Snapshot());
+        // Session marks added by this export (undone if libx264 also fails: bad input, not bad
+        // encoders) and encoders skipped for this export only after an unclassified failure.
+        var sessionMarksThisExport = new List<string>();
+        var skippedThisExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string NextEncoder() => ExportStrategy.ChooseEncoder(PreferredCaptureEncoderId,
+            _encoderFailures.Snapshot().Concat(skippedThisExport).ToArray());
+        string encoder = NextEncoder();
+        bool decodeOnGpu = true; // per encoder; turned off after a failure with GPU decode
         int sizeAttempts = 0;
 
         while (ffmpegRuns < MAX_FFMPEG_RUNS)
@@ -240,7 +256,8 @@ public class ClipExporter
                 Attempt = ffmpegRuns
             });
 
-            bool encodeSuccess = await RunFfmpegEncodeAsync(new EncodeJob(
+            bool usedGpuDecode = decodeOnGpu && ExportStrategy.HwDecodeArgs(attemptEncoder) != "";
+            var run = await RunFfmpegEncodeAsync(new EncodeJob(
                 clip.OriginalFilePath,
                 tempExportPath,
                 startSec,
@@ -249,20 +266,40 @@ public class ClipExporter
                 audioFilter,
                 attemptEncoder,
                 limitFps,
+                decodeOnGpu,
                 clip.ExportAspectPreset), ct);
             ct.ThrowIfCancellationRequested();
 
-            if (!encodeSuccess || !File.Exists(tempExportPath))
+            if (!run.Success || !File.Exists(tempExportPath))
             {
                 try { File.Delete(tempExportPath); } catch { }
-                // A hardware encoder may be registered in FFmpeg on a PC without that GPU.
-                // Remember it for the session and walk the ladder; libx264 is the last resort.
                 if (attemptEncoder != ExportStrategy.X264)
                 {
-                    _encoderFailures.Add(attemptEncoder);
-                    encoder = ExportStrategy.ChooseEncoder(PreferredCaptureEncoderId, _encoderFailures.Snapshot());
+                    // GPU decode can fail where the encoder works: retry once without it.
+                    if (usedGpuDecode)
+                    {
+                        decodeOnGpu = false;
+                        continue;
+                    }
+                    // A hardware encoder may be registered in FFmpeg on a PC without that GPU.
+                    // Only an encoder-init error marks it for the session; anything else just
+                    // skips it for this export. Either way, walk the ladder to libx264.
+                    if (ExportStrategy.IsEncoderInitFailure(run.Stderr))
+                    {
+                        _encoderFailures.Add(attemptEncoder);
+                        sessionMarksThisExport.Add(attemptEncoder);
+                    }
+                    else
+                    {
+                        skippedThisExport.Add(attemptEncoder);
+                    }
+                    encoder = NextEncoder();
+                    decodeOnGpu = true;
                     continue;
                 }
+                // libx264 failed on the same input: the input is the problem, so this export's
+                // hardware failures say nothing about the encoders.
+                foreach (string marked in sessionMarksThisExport) _encoderFailures.Remove(marked);
                 return new ExportResult
                 {
                     Success = false,
@@ -398,26 +435,33 @@ public class ClipExporter
                 new StreamCopyJob(clip.OriginalFilePath, copyPath, startSec, duration, audioFilter, audioBps), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (TimeoutException) { throw; }
-        catch (Exception) { copied = false; }
+        catch (Exception) { copied = false; } // includes TimeoutException: re-encode instead
         ct.ThrowIfCancellationRequested();
 
         bool accepted = copied && File.Exists(copyPath) && new FileInfo(copyPath).Length <= targetCapBytes;
-        if (accepted)
+        try
         {
-            var probe = await ProbeExportAsync(copyPath, ct);
-            accepted = IsValidShareMedia(probe, duration, ExportAspectPresets.Original) &&
-                Math.Abs(probe.DurationSeconds - duration) <= ExportStrategy.StreamCopyDurationToleranceSeconds;
-        }
-        if (accepted)
-        {
-            progress?.Report(new ExportProgress
+            if (accepted)
             {
-                Percent = 92.0,
-                Stage = "Running full decode corruption check...",
-                Attempt = run
-            });
-            accepted = await VerifyFullDecodeAsync(copyPath, ct, duration);
+                var probe = await ProbeExportAsync(copyPath, ct);
+                accepted = IsValidShareMedia(probe, duration, ExportAspectPresets.Original) &&
+                    Math.Abs(probe.DurationSeconds - duration) <= ExportStrategy.StreamCopyDurationToleranceSeconds;
+            }
+            if (accepted)
+            {
+                progress?.Report(new ExportProgress
+                {
+                    Percent = 92.0,
+                    Stage = "Running full decode corruption check...",
+                    Attempt = run
+                });
+                accepted = await VerifyFullDecodeAsync(copyPath, ct, duration);
+            }
+        }
+        catch (TimeoutException)
+        {
+            // A timeout anywhere on the copy path falls back to a re-encode, not an abort.
+            accepted = false;
         }
         if (!accepted)
         {
@@ -494,8 +538,9 @@ public class ClipExporter
         var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostats", "-y" };
         // GPU decode pairs with hardware encode; frames come back to system memory for the
         // software scale/fps filters, and FFmpeg falls back to CPU decode if it is unsupported.
-        args.AddRange(ExportStrategy.HwDecodeArgs(job.Encoder)
-            .Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (job.HwDecode)
+            args.AddRange(ExportStrategy.HwDecodeArgs(job.Encoder)
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries));
         args.AddRange(new[] { "-ss", startStr, "-t", durStr, "-i", job.InputPath });
         args.AddRange(new[] { "-filter_complex", filterComplex });
         args.AddRange(new[] { "-map", "[outv]", "-map", "[outa]" });
@@ -545,13 +590,13 @@ public class ClipExporter
 
     private static string Seconds(double value) => value.ToString("F3", CultureInfo.InvariantCulture);
 
-    protected virtual async Task<bool> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
+    protected virtual async Task<FfmpegRunResult> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
     {
-        var (exitCode, _) = await RunConfinedFfmpegAsync(BuildEncodeArguments(job), ct,
+        var (exitCode, stderr) = await RunConfinedFfmpegAsync(BuildEncodeArguments(job), ct,
             ProcessTimeout.ForMedia(job.DurationSec, TimeSpan.FromMinutes(10), 6, TimeSpan.FromMinutes(60)),
             "Failed to confine FFmpeg encode worker",
             "The export timed out before FFmpeg finished encoding.");
-        return exitCode == 0;
+        return new FfmpegRunResult(exitCode == 0, stderr);
     }
 
     protected virtual async Task<bool> RunFfmpegStreamCopyAsync(StreamCopyJob job, CancellationToken ct)

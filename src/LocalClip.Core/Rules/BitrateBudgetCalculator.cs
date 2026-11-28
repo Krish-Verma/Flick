@@ -129,13 +129,30 @@ public static class BitrateBudgetCalculator
     public static int VideoFloorFor(int shortSide) =>
         shortSide >= 720 ? 500_000 : shortSide >= 540 ? 250_000 : 150_000;
 
+    /// <summary>
+    /// Video bitrate a rung needs to look good: 1.8 Mbps at 1080 (scaled by pixel count above
+    /// 1080, so 1440p needs ~3.2 Mbps), 0.9 at 720, 0.45 at 540, and the floor at 360.
+    /// Floors decide feasibility; these thresholds decide which feasible rung to prefer.
+    /// </summary>
+    public static int QualityThresholdFor(int width, int height)
+    {
+        int shortSide = Math.Min(width, height);
+        if (shortSide > 1080)
+            return (int)Math.Round(1_800_000.0 * ((double)width * height) / (1920.0 * 1080.0));
+        if (shortSide >= 1080) return 1_800_000;
+        if (shortSide >= 720) return 900_000;
+        if (shortSide >= 540) return 450_000;
+        return VideoFloorFor(shortSide);
+    }
+
     public static string TooLongReason(int targetMb) =>
         $"Too long for {targetMb} MB. Trim it or pick a bigger size.";
 
     /// <summary>
     /// Chooses resolution, FPS and bitrates that fit <paramref name="targetMb"/> before any
-    /// encoding starts. Ladder: source, 1080, 720, 540, 360 (short side, never upscaling); the
-    /// first rung whose floor the video bitrate meets wins. Infeasible when even 360 cannot fit.
+    /// encoding starts. Ladder: source, 1080, 720, 540, 360 (short side, never upscaling). The
+    /// highest rung whose quality threshold the video bitrate meets wins; failing that, the lowest
+    /// rung that clears its feasibility floor. Infeasible when no rung clears its floor.
     /// </summary>
     public static ExportPlan PlanForTarget(double durationSec, int targetMb, int srcW, int srcH, int srcFps)
     {
@@ -151,8 +168,8 @@ public static class BitrateBudgetCalculator
 
     /// <summary>
     /// Safety net after an encoder overshoots the cap: lowers the video bitrate by at least
-    /// 10% (proportionally more for a large overshoot) and steps down the ladder when the
-    /// new bitrate falls under the current rung's floor. Never steps back up.
+    /// 10% (proportionally more for a large overshoot) and re-runs the rung selection on the
+    /// current rung and those below it, so it steps down for quality or feasibility. Never steps up.
     /// </summary>
     public static ExportPlan StepDownAfterOvershoot(ExportPlan current, long outputBytes, long capBytes,
         int srcW, int srcH)
@@ -173,8 +190,16 @@ public static class BitrateBudgetCalculator
         int audioBps, int srcFps, int targetMb)
     {
         int fps = videoBps < PLAN_FPS_DROP_BELOW_BPS ? Math.Min(srcFps, PLAN_REDUCED_FPS) : srcFps;
+        // Highest rung that looks good at this bitrate.
         foreach (var (w, h) in rungs)
         {
+            if (videoBps >= QualityThresholdFor(w, h))
+                return new ExportPlan(true, w, h, fps, videoBps, audioBps, "");
+        }
+        // Otherwise the lowest rung that is still feasible.
+        for (int i = rungs.Count - 1; i >= 0; i--)
+        {
+            var (w, h) = rungs[i];
             if (videoBps >= VideoFloorFor(Math.Min(w, h)))
                 return new ExportPlan(true, w, h, fps, videoBps, audioBps, "");
         }

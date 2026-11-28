@@ -83,6 +83,33 @@ public static class ExportStrategy
 
     public static bool IsHardware(string encoder) => HardwareOrder.Contains(encoder);
 
+    private static readonly string[] EncoderInitMarkers =
+    {
+        "Cannot load", "No capable devices", "OpenEncodeSessionEx", "Error while opening encoder",
+        "Could not open encoder", "No NVENC capable", "DLL"
+    };
+
+    private static readonly string[] EncoderLineMarkers = { Nvenc, Amf, Qsv, "encoder" };
+
+    /// <summary>
+    /// True when FFmpeg's stderr shows the encoder itself could not start (missing GPU, driver
+    /// or runtime), as opposed to a problem with the input or filters. Only such failures mark
+    /// an encoder failed for the session. "not supported" counts only on an encoder's line.
+    /// </summary>
+    public static bool IsEncoderInitFailure(string? stderr)
+    {
+        if (string.IsNullOrWhiteSpace(stderr)) return false;
+        foreach (string marker in EncoderInitMarkers)
+            if (stderr.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;
+        foreach (string line in stderr.Split('\n'))
+        {
+            if (line.Contains("not supported", StringComparison.OrdinalIgnoreCase) &&
+                EncoderLineMarkers.Any(m => line.Contains(m, StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>Encoder-specific FFmpeg options (rate control and speed).</summary>
     public static string[] EncoderOptions(string encoder) => encoder switch
     {
@@ -117,6 +144,7 @@ public sealed class EncoderFailureSet
 
     public void Add(string encoder) { lock (_gate) _failed.Add(encoder); }
     public bool Contains(string encoder) { lock (_gate) return _failed.Contains(encoder); }
+    public void Remove(string encoder) { lock (_gate) _failed.Remove(encoder); }
     public IReadOnlyCollection<string> Snapshot() { lock (_gate) return _failed.ToArray(); }
     public void Clear() { lock (_gate) _failed.Clear(); }
 }
