@@ -15,6 +15,9 @@ public static class FlickBackdropService
     private const int DwmwaSystemBackdropType = 38;
     private const int DwmSystemBackdropAuto = 0;
     private const int DwmSystemBackdropMica = 2;
+    private const int DwmSystemBackdropTransient = 3; // DWMSBT_TRANSIENTWINDOW (Acrylic)
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmCornerRound = 2; // DWMWCP_ROUND
     // Windows 11 DWM attributes allow native caption theming while retaining
     // genuine Windows min/max/close, keyboard access, Snap and resize.
     private const int DwmwaUseImmersiveDarkMode = 20;
@@ -81,6 +84,33 @@ public static class FlickBackdropService
             // HRESULT >= 0 means accepted, not proof of visible translucency.
             return DwmSetWindowAttribute(
                 hwnd, DwmwaSystemBackdropType, ref desired, sizeof(int)) >= 0;
+        }
+        catch (DllNotFoundException) { return false; }
+        catch (EntryPointNotFoundException) { return false; }
+    }
+
+    /// <summary>Windows 11 22H2+ with transparency effects on: the transient Acrylic backdrop is available.</summary>
+    public static bool CanUseAcrylic =>
+        FlickVisualPreferences.CanUseTransparency && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
+
+    /// <summary>
+    /// Acrylic for transient surfaces (the toast, spec 4: DWMSBT_TRANSIENTWINDOW). The window must
+    /// be non-layered with its DWM frame extended over the client area (WindowChrome glass -1) and
+    /// a transparent background. Also asks for dark mode, so the tint is dark, and rounded corners.
+    /// Returns false (the caller keeps its solid tint) when Windows refuses or is too old.
+    /// </summary>
+    public static bool TryApplyAcrylic(Window window)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        if (!CanUseAcrylic) return false;
+        IntPtr hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == IntPtr.Zero) return false;
+        try
+        {
+            int dark = 1, round = DwmCornerRound, transient = DwmSystemBackdropTransient;
+            _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+            _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref round, sizeof(int));
+            return DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref transient, sizeof(int)) >= 0;
         }
         catch (DllNotFoundException) { return false; }
         catch (EntryPointNotFoundException) { return false; }

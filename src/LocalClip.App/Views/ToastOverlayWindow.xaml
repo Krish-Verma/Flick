@@ -3,16 +3,17 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:components="clr-namespace:LocalClip.App.Views.Components"
         Style="{StaticResource Flick.Window}"
-        Title="Flick Notification" Width="294" Height="80"
+        Title="Flick notification"
+        SizeToContent="WidthAndHeight"
         WindowStyle="None" ResizeMode="NoResize"
-        AllowsTransparency="True" Background="Transparent"
+        Background="Transparent"
         Topmost="True" ShowActivated="False"
         ShowInTaskbar="False" Focusable="False"
-        IsHitTestVisible="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
-    <!-- Briefly shown after a save; click-through unless it carries an action ("Rewind ready" · Open). -->
-    <Grid x:Name="ToastRoot" Margin="8" IsHitTestVisible="False" Background="Transparent">
-        <components:FlickClipToast x:Name="NotificationBody"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+    <!-- Created lazily for one burst of notifications and closed after it (spec 5.5).
+         Acrylic (DWMSBT_TRANSIENTWINDOW) where Windows offers it, the Toast tint otherwise.
+         Never activates (WS_EX_NOACTIVATE); hovering pauses the timer. -->
+    <Grid x:Name="ToastRoot" Background="Transparent">
+        <components:FlickClipToast x:Name="NotificationBody"/>
     </Grid>
 </Window>

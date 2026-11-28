@@ -511,7 +511,7 @@
                                    Foreground="{DynamicResource Flick.Brush.Text1}"/>
                     </Border>
                     <TextBlock Text="Flick.Toast" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
-                    <components:FlickClipToast HorizontalAlignment="Left" Heading="Clip saved" Detail="30 sec · Valorant"/>
+                    <components:FlickClipToast HorizontalAlignment="Left" Heading="Clip saved" Detail="Valorant · 0:30"/>
                 </StackPanel>
             </WrapPanel>
 
