@@ -143,30 +143,9 @@ jobs:
       - name: Validate reusable GUI tokens and logo chrome
         shell: pwsh
         run: ./scripts/check_gui_design.ps1
-      - name: Validate Slice 2 shell and notification contract
+      - name: Validate Flick 1.1 shell, shelf, editor, Settings and carried GUI invariants
         shell: pwsh
-        run: ./scripts/check_gui_slice2.ps1
-      - name: Validate Slice 3 library and import contracts
-        shell: pwsh
-        run: ./scripts/check_gui_slice3.ps1
-      - name: Validate Slice 4 player/trim/audio contracts
-        shell: pwsh
-        run: ./scripts/check_gui_slice4.ps1
-      - name: Validate Slice 5 sharing and grouped settings contract
-        shell: pwsh
-        run: ./scripts/check_gui_slice5.ps1
-      - name: Validate Slice 6 adaptive layout and contrast
-        shell: pwsh
-        run: ./scripts/check_gui_slice6.ps1
-      - name: Validate GUI Refresh R1 single-window navigation
-        shell: pwsh
-        run: ./scripts/check_gui_refresh_r1.ps1
-      - name: Validate GUI Refresh R2 native title bar, logo and themed menus
-        shell: pwsh
-        run: ./scripts/check_gui_refresh_r2.ps1
-      - name: Validate complete R3-R8 workspace and banner privacy
-        shell: pwsh
-        run: ./scripts/check_gui_refresh_final.ps1
+        run: ./scripts/check_gui_flick11.ps1
       - name: Verify release packaging and memory source contracts
         shell: pwsh
         run: |

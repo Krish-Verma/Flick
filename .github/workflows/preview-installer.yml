@@ -138,7 +138,7 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/check_gui_design.ps1
-          ./scripts/check_gui_slice6.ps1
+          ./scripts/check_gui_flick11.ps1
           ./scripts/check_flick_release_source.ps1
           ./scripts/test_shipping_safety.ps1
           ./scripts/test_obs_runtime_integrity.ps1
