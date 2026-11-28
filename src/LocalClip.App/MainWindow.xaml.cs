@@ -981,6 +981,8 @@ public partial class MainWindow : Window
     private void ShowEditor(ShelfOpenTarget target = ShelfOpenTarget.Editor)
     {
         if (_vm.SelectedClip == null) return;
+        // From Settings (the toast's Open, a banner): close Settings properly first.
+        if (_content == ShellContent.Settings) ReturnToClipWorkspace();
         _shelf.CommitAndCloseUndo();
         ShowContent(ShellContent.Editor);
         if (target == ShelfOpenTarget.Details) EditorPanel.OpenClipDetails();
@@ -1318,8 +1320,11 @@ public partial class MainWindow : Window
         ClearCache = async () =>
         {
             _sprites.ClearCache();
-            return await _vm.StorageService.ClearPreviewCacheAsync();
+            return await _vm.StorageService.ClearCacheAsync();
         },
+        CapProtectedClipIds = () => _vm.CapProtectedClipIds(),
+        ApplyCapNow = () => _vm.ApplyStorageCapNowAsync(),
+        ActiveGameSession = () => _vm.AutomaticGameSession,
     };
 
     /// <summary>
@@ -1355,8 +1360,9 @@ public partial class MainWindow : Window
         {
             try
             {
+                // Never a resource retry from an edit: only an explicit "Try again" passes that.
                 if (effects.HasFlag(SettingsEffects.GameDetection))
-                    await _vm.ApplyGameDetectionPreferencesAsync(allowResourceRetry: true);
+                    await _vm.ApplyGameDetectionPreferencesAsync();
                 await ApplyBackgroundReplayIntentAsync();
             }
             catch (Exception) { _vm.StatusDetails = "Check recording health to resume replay."; }

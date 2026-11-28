@@ -18,15 +18,19 @@ namespace LocalClip.App.Views.Settings;
 /// <summary>One row of "Detected games": the game and its Ignore toggle.</summary>
 public sealed class DetectedGameItem
 {
-    public DetectedGameItem(DetectedGameRow row, bool showDivider)
+    public DetectedGameItem(DetectedGameRow row, bool showDivider, string? note = null)
     {
         Row = row;
         ShowDivider = showDivider;
+        Note = note;
     }
+
+    /// <summary>"Applies after this game" while the edit waits for the live session.</summary>
+    public string? Note { get; }
 
     public DetectedGameRow Row { get; }
     public string Name => Row.Name;
-    public string Help => Row.HasOverride ? Row.ExecutableName + " · has its own settings" : Row.ExecutableName;
+    public string Help => Note ?? (Row.HasOverride ? Row.ExecutableName + " · has its own settings" : Row.ExecutableName);
     public bool Ignored => Row.Ignored;
     public bool ShowDivider { get; }
     public string IgnoreLabel => "Ignore " + Row.Name;
@@ -38,12 +42,16 @@ public sealed class GameProfileItem : INotifyPropertyChanged
     private bool _isEditing;
     private string _nameError = "", _durationError = "";
 
-    public GameProfileItem(ApprovedGameProfile profile, bool showDivider, bool isEditing)
+    public GameProfileItem(ApprovedGameProfile profile, bool showDivider, bool isEditing, string? note = null)
     {
         Profile = profile;
         ShowDivider = showDivider;
         _isEditing = isEditing;
+        Note = note;
     }
+
+    /// <summary>"Applies after this game" while the edit waits for the live session.</summary>
+    public string? Note { get; }
 
     public ApprovedGameProfile Profile { get; }
     public Guid Id => Profile.Id;
@@ -56,7 +64,7 @@ public sealed class GameProfileItem : INotifyPropertyChanged
     public int QualityIndex => Profile.QualityPreset switch { RecordingProfiles.Light => 0, RecordingProfiles.Smooth => 2, _ => 1 };
 
     /// <summary>"Smooth · 1080p 60 · 60 s · microphone on", or "Not used" when switched off.</summary>
-    public string Summary => (Profile.Enabled ? "" : "Not used · ") +
+    public string Summary => Note ?? (Profile.Enabled ? "" : "Not used · ") +
         SettingsPresentation.QualityLabel(Profile.QualityPreset) + " · " + Profile.ReplayDurationSeconds + " s · microphone " +
         (Profile.AllowMicrophone ? "on" : "off");
 
@@ -88,6 +96,9 @@ public partial class GamesPage : SettingsPage
 
     public override string PageKey => SettingsPageDefaults.Games;
 
+    private const string AutoStartHelp = "Recognises games from Steam, Epic, Riot, Battle.net, EA, Ubisoft and Xbox.";
+    private const string ApprovedOnlyHelp = "Replay starts only for the games under Per-game settings.";
+
     protected override string RestoreDefaultsMessage =>
         "Turn automatic game replay off and stop ignoring games? Your per-game settings are kept.";
 
@@ -101,15 +112,29 @@ public partial class GamesPage : SettingsPage
         RowApprovedOnly.Error = "";
         RefreshStatus();
 
+        // Edits that touch the game recording right now wait for it to end (controller ruling).
+        var session = Context.ActiveGameSession();
+        var impact = session is { PreferencesDeferred: true }
+            ? GameSessionRules.Impact(session.Applied, GamePreferences.From(S), session.ExecutablePath, session.ProfileId)
+            : GameSessionImpact.None;
+        const string waits = GameSessionRules.AppliesAfterThisGame;
+        RowAutoStart.Help = impact.HasFlag(GameSessionImpact.Consent) ? waits : AutoStartHelp;
+        RowApprovedOnly.Help = impact.HasFlag(GameSessionImpact.Consent) ? waits : ApprovedOnlyHelp;
+        string activeExe = DetectedGames.ExecutableName(session?.ExecutablePath);
+        bool IsActive(string exe) => activeExe.Length > 0 && string.Equals(exe, activeExe, StringComparison.OrdinalIgnoreCase);
+
         var rows = DetectedGames.Rows(S.DetectedGames, Context.LibraryGames(), S.IgnoredGameExes, S.ApprovedGameProfiles);
-        DetectedGamesList.ItemsSource = rows.Select((row, index) => new DetectedGameItem(row, index > 0)).ToList();
+        DetectedGamesList.ItemsSource = rows.Select((row, index) => new DetectedGameItem(row, index > 0,
+            impact.HasFlag(GameSessionImpact.ActiveIgnore) && IsActive(row.ExecutableName) ? waits : null)).ToList();
         DetectedGamesList.Visibility = rows.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         RowNoDetectedGames.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         var profiles = S.ApprovedGameProfiles ?? new List<ApprovedGameProfile>();
         _editing.IntersectWith(profiles.Select(profile => profile.Id));
         GameProfilesList.ItemsSource = profiles.Select((profile, index) =>
-            new GameProfileItem(profile, index > 0, _editing.Contains(profile.Id))).ToList();
+            new GameProfileItem(profile, index > 0, _editing.Contains(profile.Id),
+                impact.HasFlag(GameSessionImpact.ActiveProfile) &&
+                (profile.Id == session?.ProfileId || IsActive(DetectedGames.ExecutableName(profile.ExecutablePath))) ? waits : null)).ToList();
         GameProfilesList.Visibility = profiles.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         RowNoProfiles.Visibility = profiles.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         BtnAddGame.IsEnabled = profiles.Count < GameDetectionPolicy.MaximumProfiles;
@@ -214,7 +239,8 @@ public partial class GamesPage : SettingsPage
             QualityPreset = RecordingProfiles.Identify(S), ReplayDurationSeconds = S.ReplayDurationSeconds
         };
         bool autoStart = S.AutoStartReplayForGames, detection = S.GameDetectionEnabled;
-        var modes = GameAutomationChoice.AfterProfilesChanged(detection, autoStart, hasEnabledProfiles: true);
+        // Adding a game is the explicit consent that may turn approved-game replay on.
+        var modes = GameAutomationChoice.AfterProfilesChanged(detection, autoStart, hasEnabledProfiles: true, adding: true);
         bool applied = Apply(settings =>
         {
             settings.ApprovedGameProfiles = (settings.ApprovedGameProfiles ?? new()).Append(profile).ToList();

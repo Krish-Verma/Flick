@@ -53,6 +53,11 @@ internal static class SettingsInstantApplyAssertions
         StorageAndSharingApplyAndValidate();
         EveryPageFollowsTheHierarchy();
         ClipSavedToastOffersCopyAndOpen();
+        StorageLimitAsksBeforeMovingClipsAndAppliesAtOnce();
+        OpeningEveryPageWithLegacySettingsWritesNothing();
+        AudioPicksSurviveAPendingRefreshAndNeverEnableTheMicrophone();
+        UnreadableWebhookIsKeptUntilReplaced();
+        GameEditsDuringALiveSessionWaitForTheGame();
     }
 
     internal sealed class Fixture : IDisposable
@@ -506,7 +511,7 @@ internal static class SettingsInstantApplyAssertions
         Find<CheckBox>(storage, "ChkStorageCap").IsChecked = true;
         Assert.True(fixture.Settings.StorageCapEnabled);
         Find<Slider>(storage, "SldCapGb").Value = 247;
-        Assert.True(storage.CommitCap());
+        Assert.True(Wait(storage.CommitCapAsync()));
         Assert.Equal(250, fixture.Settings.StorageCapGb);
         string newClips = Path.Combine(fixture.Directory, "NewClips");
         Assert.True(storage.ChangeFolder(originals: true, newClips));
@@ -608,6 +613,214 @@ internal static class SettingsInstantApplyAssertions
             Assert.Equal(Visibility.Visible, primary.Visibility);
         }
         finally { toast.Close(); }
+    }
+
+    /// <summary>Review R1: turning the limit on or lowering it applies now, after one confirmation when clips would go.</summary>
+    private static void StorageLimitAsksBeforeMovingClipsAndAppliesAtOnce()
+    {
+        using var fixture = new Fixture();
+        const long gb = 1024L * 1024 * 1024;
+        var doomed = new List<ClipMetadata> { new() { FileSizeBytes = 3 * gb }, new() { FileSizeBytes = gb, ExportedFileSizeBytes = gb / 5 } };
+        var prompts = new List<string>();
+        bool confirm = false;
+        int applied = 0;
+        var plannedSizes = new List<int>();
+        fixture.Context = new SettingsContext(fixture.Service)
+        {
+            LoadAudioEndpoints = _ => [],
+            PlanCap = capGb => { plannedSizes.Add(capGb); return Task.FromResult<IReadOnlyList<ClipMetadata>>(capGb < 300 ? doomed : []); },
+            ConfirmCapRemoval = message => { prompts.Add(message); return confirm; },
+            ApplyCapNow = () => { applied++; return Task.FromResult(StorageCapResult.None); },
+        };
+        var view = fixture.View();
+        view.ShowCategory("Storage");
+        var storage = view.Page<StoragePage>("Storage");
+        var toggle = Find<CheckBox>(storage, "ChkStorageCap");
+        // Cancel puts the switch back and moves nothing.
+        toggle.IsChecked = true;
+        PumpUntil(() => prompts.Count == 1);
+        Assert.Equal("Move 2 clips · 4.2 GB to the Recycle Bin?", prompts[0]);
+        PumpUntil(() => toggle.IsChecked == false);
+        Assert.False(fixture.Settings.StorageCapEnabled);
+        Assert.Equal(0, applied);
+        // Confirming applies the limit and runs the cap at once.
+        confirm = true;
+        toggle.IsChecked = true;
+        PumpUntil(() => applied == 1);
+        Assert.True(fixture.Settings.StorageCapEnabled);
+        Assert.Equal(200, fixture.Settings.StorageCapGb);
+        // Raising the limit removes nothing: no question, it just applies.
+        Find<Slider>(storage, "SldCapGb").Value = 400;
+        Assert.True(Wait(storage.CommitCapAsync()));
+        Assert.Equal(400, fixture.Settings.StorageCapGb);
+        Assert.Equal(2, prompts.Count);
+        // Lowering asks once (pointer release), and Cancel restores the slider and the setting.
+        confirm = false;
+        Find<Slider>(storage, "SldCapGb").Value = 250;
+        Assert.False(Wait(storage.CommitCapAsync()));
+        Assert.Equal(3, prompts.Count);
+        Assert.Equal(400, fixture.Settings.StorageCapGb);
+        Assert.Equal(400, Find<Slider>(storage, "SldCapGb").Value);
+        Assert.Equal(TimeSpan.FromMilliseconds(600), StoragePage.CapKeyboardSettle);
+        view.LeavePage();
+    }
+
+    /// <summary>Review fold-in: opening every page with old or unusual settings never writes or changes them.</summary>
+    private static void OpeningEveryPageWithLegacySettingsWritesNothing()
+    {
+        using var fixture = new Fixture(settings =>
+        {
+            settings.AudioMode = "Separated";
+            settings.GameAudioSource = new AudioProcessIdentity(42, 123, @"C:\Synthetic\game.exe", "Generated game");
+            settings.SystemAudioDeviceId = "unplugged-output";
+            settings.MicrophoneDeviceId = "unplugged-mic";
+            settings.DiscordTargetSizeMb = 37;                   // Custom size.
+            settings.ClipSavedSoundTone = "Custom";
+            settings.ClipSavedSoundPath = @"Z:\missing.wav";    // Missing file.
+            settings.MaskedWebhookUrl = "not-dpapi";             // Unreadable here.
+            settings.StorageCapGb = 205;                         // Off the slider's steps.
+            settings.ReplayDurationSeconds = 47;                 // Off the slider's ticks.
+            settings.ExtraSaveHotkeys = [new() { Chord = "", Seconds = 33 }];
+            settings.GameDetectionEnabled = true;
+            settings.ApprovedGameProfiles = [new ApprovedGameProfile { Id = Guid.NewGuid(), Enabled = true, Name = "Old game",
+                ExecutablePath = @"C:\Games\Old\old.exe", QualityPreset = "Light", ReplayDurationSeconds = 90 }];
+            settings.IgnoredGameExes = ["cs2.exe"];
+            RecordingProfiles.TryApply(RecordingProfiles.Light, settings);
+        });
+        fixture.Context = new SettingsContext(fixture.Service)
+        {
+            LoadAudioEndpoints = _ => [],
+            ReadWindowsStartupStatus = _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Owned fixture"),
+            ApplyWindowsStartup = (_, _) => throw new InvalidOperationException("Opening a page must not touch startup."),
+        };
+        string before = JsonSerializer.Serialize(fixture.Settings);
+        var view = fixture.View();
+        foreach (string category in SettingsView.Categories)
+        {
+            view.ShowCategory(category);
+            if (category == "Audio") PumpUntil(() => Find<Button>(view.CurrentPage!, "BtnRefreshAudioDevices").IsEnabled);
+            Assert.False(fixture.Service.HasPendingSave, category + " scheduled a save just by opening.");
+            Assert.Equal(before, JsonSerializer.Serialize(fixture.Settings));
+        }
+        Assert.Equal(SharingPage.UnreadableWebhook, Find<SettingRow>(view.Page<SharingPage>("Sharing"), "RowWebhookUrl").Error);
+        view.LeavePage();
+        fixture.Flush();
+        Assert.Equal(0, fixture.Writes);
+    }
+
+    /// <summary>Main's audio persistence intents: picks made during a pending refresh stay; a device pick never records.</summary>
+    private static void AudioPicksSurviveAPendingRefreshAndNeverEnableTheMicrophone()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var fixture = new Fixture(settings => { settings.MicrophoneDeviceId = "remembered-mic"; settings.SystemAudioDeviceId = "remembered-output"; });
+        fixture.Context = new SettingsContext(fixture.Service)
+        {
+            LoadAudioEndpoints = flow =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(5));
+                return flow == AudioEndpointFlow.Output
+                    ? [new AudioEndpoint("speakers", "Speakers", false), new AudioEndpoint("headphones", "Headphones", false)]
+                    : [new AudioEndpoint("usb-mic", "USB microphone", false)];
+            },
+        };
+        var view = fixture.View();
+        try
+        {
+            view.ShowCategory("Audio");
+            var audio = view.Page<AudioPage>("Audio");
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
+            var output = Find<ComboBox>(audio, "CmbSystemAudioDevice");
+            var mic = Find<ComboBox>(audio, "CmbMicrophoneDevice");
+            // Before discovery the remembered microphone is listed but unavailable: turning it on is refused.
+            Assert.False(audio.SetMicrophone(true));
+            Assert.Equal("Choose an available microphone first.", Find<SettingRow>(audio, "RowMicrophone").Error);
+            Assert.False(fixture.Settings.EnableMicrophone);
+            // The default device is a valid pick while the read is pending; it applies at once.
+            output.SelectedItem = output.Items.OfType<AudioEndpointChoice>().First(choice => choice.Id == "default");
+            release.Set();
+            PumpUntil(() => Find<Button>(audio, "BtnRefreshAudioDevices").IsEnabled);
+            // The refresh shows the newer pick, not the value from before it started.
+            Assert.Equal("default", Assert.IsType<AudioEndpointChoice>(output.SelectedItem).Id);
+            Assert.Equal("default", fixture.Settings.SystemAudioDeviceId);
+            Assert.Equal("remembered-mic", Assert.IsType<AudioEndpointChoice>(mic.SelectedItem).Id); // Kept, not replaced.
+            // Choosing a microphone device alone never turns recording on.
+            mic.SelectedItem = mic.Items.OfType<AudioEndpointChoice>().First(choice => choice.Id == "usb-mic");
+            Assert.Equal("usb-mic", fixture.Settings.MicrophoneDeviceId);
+            Assert.False(fixture.Settings.EnableMicrophone);
+            Assert.True(audio.SetMicrophone(true)); // Now available: the explicit switch records.
+            Assert.True(fixture.Settings.EnableMicrophone);
+        }
+        finally { release.Set(); view.LeavePage(); }
+    }
+
+    /// <summary>A webhook protected on another PC can't be read here: say so, and never clear it unless the box is edited.</summary>
+    private static void UnreadableWebhookIsKeptUntilReplaced()
+    {
+        using var fixture = new Fixture(settings => { settings.MaskedWebhookUrl = "other-pc-secret"; settings.EnableDiscordWebhook = true; });
+        var view = fixture.View();
+        view.ShowCategory("Sharing");
+        var sharing = view.Page<SharingPage>("Sharing");
+        sharing.UnprotectSecret = _ => throw new System.Security.Cryptography.CryptographicException("Not this user.");
+        sharing.ProtectSecret = plain => "protected:" + plain;
+        sharing.Reload();
+        var row = Find<SettingRow>(sharing, "RowWebhookUrl");
+        Assert.Equal("Saved webhook can't be read on this PC. Paste it again.", row.Error);
+        var box = Find<PasswordBox>(sharing, "TxtWebhookUrl");
+        Assert.Equal("", box.Password);
+        box.RaiseEvent(new RoutedEventArgs(UIElement.LostKeyboardFocusEvent)); // Leaving the empty box.
+        Assert.Equal("other-pc-secret", fixture.Settings.MaskedWebhookUrl);
+        Assert.True(fixture.Settings.EnableDiscordWebhook);
+        Assert.False(fixture.Service.HasPendingSave);
+        const string webhook = "https://discord.com/api/webhooks/123456789012345678/replacement-token";
+        Assert.True(sharing.SetWebhookUrl(webhook));
+        Assert.Equal("protected:" + webhook, fixture.Settings.MaskedWebhookUrl);
+        view.LeavePage();
+    }
+
+    /// <summary>Ruling: edits that touch the game recording now show "Applies after this game"; others apply normally.</summary>
+    private static void GameEditsDuringALiveSessionWaitForTheGame()
+    {
+        var live = new ApprovedGameProfile { Id = Guid.NewGuid(), Enabled = true, Name = "Live game", ExecutablePath = @"C:\Games\Live\live.exe" };
+        var other = new ApprovedGameProfile { Id = Guid.NewGuid(), Enabled = true, Name = "Other game", ExecutablePath = @"C:\Games\Other\other.exe" };
+        using var fixture = new Fixture(settings =>
+        {
+            settings.AutoStartReplayForGames = true;
+            settings.GameDetectionEnabled = true;
+            settings.ApprovedGameProfiles = [live, other];
+            settings.DetectedGames = [new DetectedGame { Name = "Live game", ExecutableName = "live.exe", ExecutablePath = live.ExecutablePath, LastSeenUtc = DateTime.UtcNow }];
+        });
+        var applied = GamePreferences.From(fixture.Settings);
+        fixture.Context = new SettingsContext(fixture.Service)
+        {
+            LoadAudioEndpoints = _ => [],
+            // The view model defers what touches the session (GameSessionRules); this fake mirrors it.
+            ActiveGameSession = () => new LocalClip.App.ViewModels.AutomaticGameSessionInfo(live.ExecutablePath, live.Id, applied,
+                GameSessionRules.Impact(applied, GamePreferences.From(fixture.Settings), live.ExecutablePath, live.Id) != GameSessionImpact.None),
+        };
+        var view = fixture.View();
+        view.ShowCategory("Games");
+        var games = view.Page<GamesPage>("Games");
+        GameProfileItem Item(Guid id) => Find<ItemsControl>(games, "GameProfilesList").ItemsSource!.Cast<GameProfileItem>().Single(item => item.Id == id);
+        Assert.True(games.UpdateProfile(Item(other.Id), profile => profile with { AllowMicrophone = true }, _ => { }));
+        Assert.DoesNotContain("Applies after this game", Item(other.Id).Summary);
+        Assert.NotEqual(GameSessionRules.AppliesAfterThisGame, Find<SettingRow>(games, "RowAutoStart").Help);
+        Assert.True(games.UpdateProfile(Item(live.Id), profile => profile with { QualityPreset = "Smooth" }, _ => { }));
+        Assert.Equal("Applies after this game", Item(live.Id).Summary);
+        Assert.True(games.SetIgnored("live.exe", true));
+        Assert.Equal("Applies after this game",
+            Find<ItemsControl>(games, "DetectedGamesList").ItemsSource!.Cast<DetectedGameItem>().Single().Help);
+        // An edit is never a consent widening: switching a game off and on keeps approved-game replay as it was.
+        Assert.True(games.UpdateProfile(Item(other.Id), profile => profile with { Enabled = false }, _ => { }));
+        Assert.True(fixture.Settings.GameDetectionEnabled);
+        view.LeavePage();
+    }
+
+    private static bool Wait(Task<bool> task)
+    {
+        PumpUntil(() => task.IsCompleted);
+        return task.GetAwaiter().GetResult();
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject

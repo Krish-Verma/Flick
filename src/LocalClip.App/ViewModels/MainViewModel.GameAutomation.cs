@@ -28,6 +28,10 @@ public partial class MainViewModel
     private GameWindowObservation? _automaticGame;
     private ApprovedGameProfile? _automaticGameProfile; // Only when an approved profile matched.
     private RecognizedGame? _automaticRecognition;
+    // The game preferences the live automatic session started under. Its continuation is
+    // decided against these, so a Games-page edit to this game waits until the game ends.
+    private GamePreferences? _sessionGamePreferences;
+    private bool _gamePreferencesDeferred;
     private string? _appliedGamePreferences;
     private int _gamePreferencesRevision;
     private string _gameDetectionStatus = "Automatic game replay is off.";
@@ -48,6 +52,10 @@ public partial class MainViewModel
         PublishDiagnosticTest();
     }
 
+    /// <summary>The live automatic session (for Settings → Games' "Applies after this game"), or null.</summary>
+    public AutomaticGameSessionInfo? AutomaticGameSession => _automaticGame is { } game && _sessionGamePreferences is { } applied
+        ? new(game.Process.ExecutablePath, _automaticGameProfile?.Id, applied, _gamePreferencesDeferred) : null;
+
     public async Task ApplyGameDetectionPreferencesAsync(bool allowResourceRetry = false)
     {
         if (_settings.RequiresExplicitSettingsSave)
@@ -55,6 +63,18 @@ public partial class MainViewModel
             _gameTimer?.Stop();
             PublishGameAutomation("Review Settings before starting automatic replay.");
             return;
+        }
+        // Controller ruling (Task 12 review): while a game records automatically, an edit that
+        // affects that game (its entry, Ignore on it, the master switch) applies when the game
+        // ends. Other edits apply now without touching the session. No restart, no buffer loss.
+        if (_automaticGame != null && _sessionGamePreferences != null && !allowResourceRetry)
+        {
+            var current = GamePreferences.From(_settings);
+            var impact = GameSessionRules.Impact(_sessionGamePreferences, current, _automaticGame.Process.ExecutablePath,
+                _automaticGameProfile?.Id);
+            _gamePreferencesDeferred = impact != GameSessionImpact.None;
+            PublishGameAutomation();
+            return; // New detections read the live settings; the session keeps its own.
         }
         // Only explicit reviewed Settings Save may clear a resource cutoff;
         // initialization and ordinary activation must retain that suspension.
@@ -189,10 +209,12 @@ public partial class MainViewModel
             var active = _automaticGame;
             var recognized = _automaticRecognition;
             bool fromProfile = recognized?.Source == GameRecognitionSource.ApprovedProfile;
+            // Decided against the preferences the session started under (see _sessionGamePreferences).
+            var applied = _sessionGamePreferences ?? GamePreferences.From(_settings);
             bool configured = recognized != null && (fromProfile
-                ? _settings.GameDetectionEnabled && _settings.ApprovedGameProfiles.Any(profile =>
+                ? applied.GameDetectionEnabled && applied.Profiles.Any(profile =>
                     profile.Enabled && profile.Id == _automaticGameProfile?.Id && profile == _automaticGameProfile)
-                : _settings.AutoStartReplayForGames);
+                : applied.AutoStartReplayForGames);
             // Approved-profile sessions re-read only the armed window (main's
             // rule). Zero-setup sessions follow the process: minimised, alt-tabbed
             // or cloaked games keep recording until the process exits.
@@ -286,6 +308,8 @@ public partial class MainViewModel
         }
         token.ThrowIfCancellationRequested();
         _automaticGame = candidate; _automaticGameProfile = decision.Profile; _automaticRecognition = game;
+        _sessionGamePreferences = GamePreferences.From(_settings);
+        _gamePreferencesDeferred = false;
         PublishGameAutomation("Starting replay · " + game.Name);
         var settings = plan.Settings;
         _importCancellation?.Cancel(); _thumbnailCancellation?.Cancel();
@@ -397,7 +421,12 @@ public partial class MainViewModel
     private void ClearAutomaticGame()
     {
         _automaticGame = null; _automaticGameProfile = null; _automaticRecognition = null;
+        _sessionGamePreferences = null;
+        bool deferred = _gamePreferencesDeferred;
+        _gamePreferencesDeferred = false;
         PublishGameAutomation();
+        // The game ended: edits that waited for it apply now (after the current operation).
+        if (deferred) PostToUi(() => _ = ApplyGameDetectionPreferencesAsync());
     }
 
     private async Task QuiesceGameAutomationAsync()
@@ -413,3 +442,6 @@ public partial class MainViewModel
         _gameOperationCancellation?.Cancel();
     }
 }
+
+/// <summary>The automatic session recording now, and whether Games-page edits wait for it to end.</summary>
+public sealed record AutomaticGameSessionInfo(string ExecutablePath, Guid? ProfileId, GamePreferences Applied, bool PreferencesDeferred);

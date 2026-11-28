@@ -61,6 +61,10 @@ public sealed class LinkedFolderItem
 public partial class StoragePage : SettingsPage
 {
     private CancellationTokenSource? _measure;
+    private System.Windows.Threading.DispatcherTimer? _capKeyTimer;
+    private bool _capBusy;
+    /// <summary>Keyboard steps on the cap slider settle for this long before one confirmation.</summary>
+    public static readonly TimeSpan CapKeyboardSettle = TimeSpan.FromMilliseconds(600);
     private StorageBreakdown? _breakdown;
 
     public StoragePage() => InitializeComponent();
@@ -120,6 +124,7 @@ public partial class StoragePage : SettingsPage
 
     protected override void OnHidden()
     {
+        _capKeyTimer?.Stop();
         _measure?.Cancel();
         _measure = null;
     }
@@ -127,6 +132,7 @@ public partial class StoragePage : SettingsPage
     public override void Leave()
     {
         base.Leave();
+        _capKeyTimer?.Stop();
         if (Context.ViewModel is { } vm)
         {
             vm.PropertyChanged -= ViewModel_PropertyChanged;
@@ -186,32 +192,102 @@ public partial class StoragePage : SettingsPage
         TxtCapWarning.Text = warn ? StoragePresentation.CapWarning(StoragePresentation.MinimumReachableBytes(clips, used)) : "";
     }
 
-    private void StorageCap_Changed(object sender, RoutedEventArgs e)
+    private async void StorageCap_Changed(object sender, RoutedEventArgs e)
     {
+        if (Loading) return;
         bool enabled = ChkStorageCap.IsChecked == true;
         if (enabled == S.StorageCapEnabled) return;
-        Apply(settings => settings.StorageCapEnabled = enabled, RowStorageCap);
-        RowCapSize.IsEnabled = S.StorageCapEnabled;
-        PresentCap();
+        if (enabled) await ProposeCapAsync(true, S.StorageCapGb, RowStorageCap);
+        else
+        {
+            Apply(settings => settings.StorageCapEnabled = false, RowStorageCap);
+            RowCapSize.IsEnabled = false;
+            PresentCap();
+        }
     }
 
     private void CapSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (Loading || TxtCapGb == null) return;
         TxtCapGb.Text = StoragePresentation.FormatBytes(StorageAlerts.CapBytes(StoragePresentation.SnapCapGb(e.NewValue)));
-        if (SldCapGb.IsKeyboardFocusWithin && Mouse.LeftButton != MouseButtonState.Pressed) CommitCap();
+        // Keyboard steps confirm once, 600 ms after the last one; never one dialog per tick.
+        if (SldCapGb.IsKeyboardFocusWithin && Mouse.LeftButton != MouseButtonState.Pressed)
+        {
+            _capKeyTimer ??= new System.Windows.Threading.DispatcherTimer(CapKeyboardSettle,
+                System.Windows.Threading.DispatcherPriority.Input, (_, _) => { _capKeyTimer!.Stop(); _ = CommitCapAsync(); }, Dispatcher);
+            _capKeyTimer.Stop();
+            _capKeyTimer.Start();
+        }
     }
 
-    private void CapSlider_Commit(object sender, RoutedEventArgs e) => CommitCap();
+    /// <summary>Pointer released on the slider: confirm the size once.</summary>
+    private void CapSlider_Commit(object sender, RoutedEventArgs e)
+    {
+        _capKeyTimer?.Stop();
+        _ = CommitCapAsync();
+    }
 
-    public bool CommitCap()
+    /// <summary>The slider's size: applies at once, or asks first when it would remove clips now.</summary>
+    public async Task<bool> CommitCapAsync()
     {
         if (Loading) return false;
         int gb = StoragePresentation.SnapCapGb(SldCapGb.Value);
         if (gb == S.StorageCapGb) return true;
-        bool applied = Apply(settings => settings.StorageCapGb = gb, RowCapSize);
-        PresentCap();
-        return applied;
+        if (!S.StorageCapEnabled)
+        {
+            bool applied = Apply(settings => settings.StorageCapGb = gb, RowCapSize);
+            PresentCap();
+            return applied;
+        }
+        return await ProposeCapAsync(true, gb, RowCapSize);
+    }
+
+    /// <summary>
+    /// Task 12 review R1: turning the limit on or lowering it applies now. A dry run with the same
+    /// planner and protected clips finds what would go; if anything would, "Move {N} clips · {X} GB
+    /// to the Recycle Bin?" asks first. Confirming moves them at once; Cancel puts the switch or
+    /// slider back. When nothing would be removed the change just applies.
+    /// </summary>
+    public async Task<bool> ProposeCapAsync(bool enabled, int gb, SettingRow row)
+    {
+        if (_capBusy) { Reload(); return false; }
+        _capBusy = true;
+        try
+        {
+            row.Error = "";
+            IReadOnlyList<ClipMetadata> plan;
+            try { plan = await Context.PlanCapAsync(gb); }
+            catch (Exception error)
+            {
+                Reload();
+                row.Error = "Couldn't check what the limit would remove. " + error.Message;
+                return false;
+            }
+            if (plan.Count > 0 && !Context.ConfirmCapRemoval(
+                    StoragePresentation.CapRemovalPrompt(plan.Count, StoragePresentation.RemovalBytes(plan))))
+            {
+                Reload(); // Cancel: the switch or slider goes back.
+                return false;
+            }
+            if (!Apply(settings => { settings.StorageCapEnabled = enabled; settings.StorageCapGb = gb; }, row))
+            {
+                string error = row.Error;
+                Reload();
+                row.Error = error;
+                return false;
+            }
+            if (plan.Count > 0)
+            {
+                try { await Context.ApplyCapNowAsync(); }
+                catch (Exception error) { row.Error = "Some clips couldn't be moved. " + error.Message; }
+            }
+            string kept = row.Error;
+            Reload();
+            row.Error = kept;
+            if (IsShown) _ = MeasureAsync();
+            return true;
+        }
+        finally { _capBusy = false; }
     }
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
@@ -327,7 +403,7 @@ public partial class StoragePage : SettingsPage
         try
         {
             long freed = await Context.ClearCache();
-            RowClearCache.Help = freed > 0 ? $"Cleared {StoragePresentation.FormatBytes(freed)}. Previews come back while Flick is idle."
+            RowClearCache.Help = freed > 0 ? $"Cleared {StoragePresentation.FormatBytes(freed)}. Rebuilt when needed."
                 : "Nothing to clear right now.";
         }
         catch (Exception error) { RowClearCache.Error = "Couldn't clear the cache. " + error.Message; }

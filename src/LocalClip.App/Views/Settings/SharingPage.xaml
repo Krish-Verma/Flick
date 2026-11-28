@@ -55,7 +55,7 @@
                         <components:SettingRow x:Name="RowWebhookUrl" Title="Webhook URL"
                                                Help="Stored securely for this Windows user with DPAPI.">
                             <PasswordBox x:Name="TxtWebhookUrl" Style="{StaticResource Flick.Input.Password}" Width="240"
-                                         LostKeyboardFocus="WebhookUrl_Commit"/>
+                                         LostKeyboardFocus="WebhookUrl_Commit" PasswordChanged="WebhookUrl_Changed"/>
                         </components:SettingRow>
                     </StackPanel>
                 </Expander>

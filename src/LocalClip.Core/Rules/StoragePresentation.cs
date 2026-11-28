@@ -116,6 +116,20 @@ public static class StoragePresentation
     public static int SnapCapGb(double value) =>
         (int)Math.Clamp(Math.Round(value / CapStepGb) * CapStepGb, CapMinimumGb, StorageAlerts.MaxCapGb);
 
+    /// <summary>"Move 3 clips · 4.2 GB to the Recycle Bin?" for a cap that removes clips now.</summary>
+    public static string CapRemovalPrompt(int clips, long bytes) =>
+        $"Move {(clips == 1 ? "1 clip" : $"{Math.Max(0, clips)} clips")} · {FormatBytes(bytes)} to the Recycle Bin?";
+
+    public const string CapRemovalConfirm = "Move to Recycle Bin";
+    public const string CapRemovalCancel = "Cancel";
+
+    /// <summary>The bytes a cap pass frees: each selected clip with its export.</summary>
+    public static long RemovalBytes(IEnumerable<ClipMetadata> clips)
+    {
+        ArgumentNullException.ThrowIfNull(clips);
+        return clips.Sum(Size);
+    }
+
     /// <summary>"2 folders · 46 clips, indexed without copying".</summary>
     public static string LinkedFoldersSummary(int folders, int clips) => folders switch
     {

@@ -211,6 +211,25 @@ public partial class MainViewModel
         }
     }
 
+    /// <summary>Clips the storage cap must never remove right now: the open clip and any clip being exported.</summary>
+    public IReadOnlyList<string> CapProtectedClipIds() => new[] { SelectedClip?.Id, ExportingClipId }
+        .Concat(_shareService.ActiveExportClipIds)
+        .Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).Distinct().ToArray();
+
+    /// <summary>Settings → Storage confirmed a lower or new cap: apply it now (Task 12 review R1).</summary>
+    public async Task<StorageCapResult> ApplyStorageCapNowAsync()
+    {
+        var result = await _storageService.ApplyCapAsync(CapProtectedClipIds());
+        if (result.Removed.Count > 0)
+        {
+            ReloadClips();
+            StatusDetails = result.Removed.Count == 1
+                ? "Storage limit: moved 1 old clip to the Recycle Bin."
+                : $"Storage limit: moved {result.Removed.Count} old clips to the Recycle Bin.";
+        }
+        return result;
+    }
+
     private void OnSharePrepared(ClipMetadata clip)
     {
         RefreshRecentExports();

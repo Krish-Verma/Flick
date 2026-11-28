@@ -1294,8 +1294,10 @@
                             <StackPanel x:Name="Labels" VerticalAlignment="Center" Margin="0,0,16,0">
                                 <TextBlock x:Name="TitleText" Text="{TemplateBinding Title}"
                                            Style="{StaticResource Flick.Text.BodyStrong}" TextWrapping="Wrap"/>
+                                <!-- One help line: trimmed with an ellipsis, the full text in a tooltip. -->
                                 <TextBlock x:Name="HelpText" Text="{TemplateBinding Help}" Margin="0,2,0,0"
-                                           Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap"/>
+                                           Style="{StaticResource Flick.Text.Caption}" TextWrapping="NoWrap"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{TemplateBinding Help}"/>
                                 <TextBlock x:Name="ErrorText" Text="{TemplateBinding Error}" Margin="0,2,0,0" Visibility="Collapsed"
                                            Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap"
                                            Foreground="{DynamicResource Flick.Brush.Danger}"

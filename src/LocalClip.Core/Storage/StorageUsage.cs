@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 
 namespace LocalClip.Core.Storage;
 
@@ -9,7 +10,12 @@ public readonly record struct StorageBreakdown(
 
 public static class StorageUsage
 {
-    public static StorageBreakdown Measure(string originalsDir, string exportsDir, string cacheDir)
+    /// <summary>
+    /// Flick originals, exports and cache (<see cref="CacheLocations"/> under <paramref name="dataRoot"/>)
+    /// plus the clips drive. The rest of the data root is not cache; it is part of the drive's
+    /// other used space.
+    /// </summary>
+    public static StorageBreakdown Measure(string originalsDir, string exportsDir, string dataRoot)
     {
         long total = 0, free = 0;
         string name = "";
@@ -26,7 +32,8 @@ public static class StorageUsage
         }
         catch { total = 0; free = 0; name = ""; }
 
-        return new StorageBreakdown(DirSize(originalsDir), DirSize(exportsDir), DirSize(cacheDir), total, free, name);
+        long cache = CacheLocations.Under(dataRoot).Sum(DirSize);
+        return new StorageBreakdown(DirSize(originalsDir), DirSize(exportsDir), cache, total, free, name);
     }
 
     private static long DirSize(string? path)

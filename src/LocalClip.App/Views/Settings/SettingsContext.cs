@@ -59,6 +59,29 @@ public sealed class SettingsContext
             System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes;
     /// <summary>Clears the hover-preview cache; returns the bytes freed. Null hides the row's action.</summary>
     public Func<Task<long>>? ClearCache { get; init; }
+    /// <summary>Clips the storage cap must never remove now (the open clip, exports in progress).</summary>
+    public Func<IEnumerable<string>> CapProtectedClipIds { get; init; } = () => [];
+    /// <summary>
+    /// Dry run of the storage cap at a size in GB: what a pass would move to the Recycle Bin now.
+    /// Defaults to <see cref="StorageService.PlanCapAsync"/> with <see cref="CapProtectedClipIds"/>.
+    /// </summary>
+    public Func<int, Task<IReadOnlyList<ClipMetadata>>>? PlanCap { get; init; }
+    /// <summary>Applies the cap now (after the confirmation). Defaults to the storage service.</summary>
+    public Func<Task<StorageCapResult>>? ApplyCapNow { get; init; }
+    /// <summary>"Move {N} clips · {X} GB to the Recycle Bin?" with Move to Recycle Bin / Cancel. Tests answer it.</summary>
+    public Func<string, bool> ConfirmCapRemoval { get; init; } = message =>
+        FlickDialog.Confirm(message, "Storage limit", LocalClip.Core.Rules.StoragePresentation.CapRemovalConfirm,
+            LocalClip.Core.Rules.StoragePresentation.CapRemovalCancel);
+    /// <summary>The automatic game session recording now, if any (Games: "Applies after this game").</summary>
+    public Func<AutomaticGameSessionInfo?> ActiveGameSession { get; init; } = () => null;
+
+    public Task<IReadOnlyList<ClipMetadata>> PlanCapAsync(int capGb) =>
+        PlanCap?.Invoke(capGb) ?? Storage?.PlanCapAsync(capGb, CapProtectedClipIds())
+        ?? Task.FromResult<IReadOnlyList<ClipMetadata>>(Array.Empty<ClipMetadata>());
+
+    public Task<StorageCapResult> ApplyCapNowAsync() =>
+        ApplyCapNow?.Invoke() ?? Storage?.ApplyCapAsync(CapProtectedClipIds()) ?? Task.FromResult(StorageCapResult.None);
+
     /// <summary>Picks an .exe for "Add a game Flick missed". Tests return a path.</summary>
     public Func<string?> PickGameExecutable { get; init; } = () =>
     {

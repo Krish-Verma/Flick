@@ -142,11 +142,71 @@ public static class GameAutomationChoice
         return (hasEnabledProfiles, true);
     }
 
-    /// <summary>After the per-game list changed: keep the current choice, or drop profiles when none is enabled.</summary>
+    /// <summary>
+    /// After the per-game list changed. Only adding a game (<paramref name="adding"/>, an explicit
+    /// consent for that game) may turn approved-game replay on; edits, switching a game off or
+    /// removing one never widen consent, and drop approved-game replay once no game is enabled.
+    /// </summary>
     public static (bool GameDetectionEnabled, bool AutoStartReplayForGames) AfterProfilesChanged(bool gameDetectionEnabled,
-        bool autoStart, bool hasEnabledProfiles)
+        bool autoStart, bool hasEnabledProfiles, bool adding = false)
     {
-        if (autoStart) return (hasEnabledProfiles, true);
-        return (gameDetectionEnabled && hasEnabledProfiles, false);
+        bool detection = hasEnabledProfiles && (gameDetectionEnabled || (adding && autoStart));
+        return (detection, autoStart);
     }
+}
+
+/// <summary>The game-replay preferences an automatic session started under (spec 12).</summary>
+public sealed record GamePreferences(bool GameDetectionEnabled, bool AutoStartReplayForGames,
+    IReadOnlyList<ApprovedGameProfile> Profiles, IReadOnlyList<string> Ignored)
+{
+    public static GamePreferences From(Models.AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        return new(settings.GameDetectionEnabled, settings.AutoStartReplayForGames,
+            (settings.ApprovedGameProfiles ?? new()).ToArray(), (settings.IgnoredGameExes ?? new()).ToArray());
+    }
+}
+
+/// <summary>Which parts of a Games-page edit touch the automatic session that is recording now.</summary>
+[Flags]
+public enum GameSessionImpact
+{
+    None = 0,
+    /// <summary>The master switch or approved-only mode changed.</summary>
+    Consent = 1,
+    /// <summary>The active game's own entry changed, was removed, or was added.</summary>
+    ActiveProfile = 2,
+    /// <summary>The active game was ignored or un-ignored.</summary>
+    ActiveIgnore = 4,
+}
+
+/// <summary>
+/// Controller ruling (Task 12 review): a Games-page edit that affects the live automatic session
+/// applies when that game ends ("Applies after this game"), so the replay keeps running and no
+/// buffer is lost. Edits that don't touch it apply at once without disturbing it.
+/// </summary>
+public static class GameSessionRules
+{
+    public const string AppliesAfterThisGame = "Applies after this game";
+
+    public static GameSessionImpact Impact(GamePreferences applied, GamePreferences current, string activeExecutablePath,
+        Guid? activeProfileId)
+    {
+        ArgumentNullException.ThrowIfNull(applied);
+        ArgumentNullException.ThrowIfNull(current);
+        var impact = GameSessionImpact.None;
+        if (applied.GameDetectionEnabled != current.GameDetectionEnabled || applied.AutoStartReplayForGames != current.AutoStartReplayForGames)
+            impact |= GameSessionImpact.Consent;
+        if (ProfileFor(applied, activeExecutablePath, activeProfileId) != ProfileFor(current, activeExecutablePath, activeProfileId))
+            impact |= GameSessionImpact.ActiveProfile;
+        if (DetectedGames.IsIgnored(activeExecutablePath, applied.Ignored) != DetectedGames.IsIgnored(activeExecutablePath, current.Ignored))
+            impact |= GameSessionImpact.ActiveIgnore;
+        return impact;
+    }
+
+    /// <summary>The entry that governs the active game: its own profile by id, else any entry for its executable.</summary>
+    private static ApprovedGameProfile? ProfileFor(GamePreferences preferences, string path, Guid? id) =>
+        preferences.Profiles.FirstOrDefault(profile => id != null && profile.Id == id) ??
+        preferences.Profiles.FirstOrDefault(profile => !string.IsNullOrEmpty(path) &&
+            string.Equals(profile.ExecutablePath.Replace('/', '\\'), path, StringComparison.OrdinalIgnoreCase));
 }

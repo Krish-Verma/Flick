@@ -25,6 +25,11 @@ public partial class SharingPage : SettingsPage
     public Func<string, string> ProtectSecret { get; set; } = DiscordWebhookClient.ProtectSecret;
     public Func<string, string> UnprotectSecret { get; set; } = DiscordWebhookClient.UnprotectSecret;
 
+    public const string UnreadableWebhook = "Saved webhook can't be read on this PC. Paste it again.";
+    // The stored webhook couldn't be decrypted (another PC or user). It is kept until the box is edited.
+    private bool _webhookUnreadable;
+    private bool _webhookEdited;
+
     protected override void Populate()
     {
         int size = ShareExportTargets.IsValid(S.DiscordTargetSizeMb) ? S.DiscordTargetSizeMb : ShareExportTargets.DefaultMb;
@@ -36,11 +41,14 @@ public partial class SharingPage : SettingsPage
         ChkEnableWebhook.IsChecked = S.EnableDiscordWebhook;
         TxtWebhookChannel.Text = S.DiscordWebhookChannelName;
         string url = "";
+        _webhookUnreadable = false;
         try { url = string.IsNullOrEmpty(S.MaskedWebhookUrl) ? "" : UnprotectSecret(S.MaskedWebhookUrl); }
-        catch (Exception) { url = ""; }
+        catch (Exception) { url = ""; _webhookUnreadable = true; }
         if (TxtWebhookUrl.Password != url) TxtWebhookUrl.Password = url;
+        _webhookEdited = false;
         foreach (var row in new[] { RowShareSize, RowAutoPrepare, RowEnableWebhook, RowWebhookUrl, RowWebhookChannel })
             row.Error = "";
+        if (_webhookUnreadable) RowWebhookUrl.Error = UnreadableWebhook;
     }
 
     private void ShareSize_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -109,7 +117,17 @@ public partial class SharingPage : SettingsPage
         if (channel != S.DiscordWebhookChannelName) Apply(settings => settings.DiscordWebhookChannelName = channel, RowWebhookChannel);
     }
 
-    private void WebhookUrl_Commit(object sender, RoutedEventArgs e) => SetWebhookUrl(TxtWebhookUrl.Password);
+    private void WebhookUrl_Commit(object sender, RoutedEventArgs e)
+    {
+        // An unreadable saved webhook is never cleared just because the box was left empty.
+        if (_webhookUnreadable && !_webhookEdited) return;
+        SetWebhookUrl(TxtWebhookUrl.Password);
+    }
+
+    private void WebhookUrl_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!Loading) _webhookEdited = true;
+    }
 
     /// <summary>
     /// A valid webhook is protected once (outside the change, which runs twice) and saved.
@@ -131,12 +149,14 @@ public partial class SharingPage : SettingsPage
             return false;
         }
         string current = "";
-        try { current = string.IsNullOrEmpty(S.MaskedWebhookUrl) ? "" : UnprotectSecret(S.MaskedWebhookUrl); } catch (Exception) { }
+        try { current = string.IsNullOrEmpty(S.MaskedWebhookUrl) ? "" : UnprotectSecret(S.MaskedWebhookUrl); } catch (Exception) { current = "\0"; }
         if (current == url) return true;
         string protectedUrl;
         try { protectedUrl = ProtectSecret(url); }
         catch (Exception error) { RowWebhookUrl.Error = "Couldn't store the webhook securely. " + error.Message; return false; }
-        return Apply(settings => settings.MaskedWebhookUrl = protectedUrl, RowWebhookUrl);
+        bool applied = Apply(settings => settings.MaskedWebhookUrl = protectedUrl, RowWebhookUrl);
+        if (applied) { _webhookUnreadable = false; _webhookEdited = false; }
+        return applied;
     }
 
     private bool Refresh()

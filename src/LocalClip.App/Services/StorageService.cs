@@ -145,30 +145,25 @@ public sealed class StorageService
     }
 
     /// <summary>
-    /// Settings → Storage "Clear cache": deletes the hover-preview strips (rebuilt while idle),
-    /// off the UI thread. Clip thumbnails, the library index and settings are never touched.
-    /// Returns the bytes freed.
+    /// Settings → Storage "Clear cache": deletes the files in <see cref="CacheLocations"/>
+    /// (thumbnails, hover previews, playback previews; all rebuilt when needed) off the UI thread.
+    /// The same list is what the legend's Cache figure measures. Returns the bytes freed.
     /// </summary>
-    public Task<long> ClearPreviewCacheAsync() => Task.Run(() =>
+    public Task<long> ClearCacheAsync() => Task.Run(() => CacheLocations.ClearUnder(_dataRoot));
+
+    /// <summary>
+    /// A dry run of the storage cap at <paramref name="capGb"/>: the clips a pass would send to the
+    /// Recycle Bin now, with the same protected ids and planner as <see cref="ApplyCapAsync"/>.
+    /// Nothing is deleted. Measures off the UI thread.
+    /// </summary>
+    public async Task<IReadOnlyList<ClipMetadata>> PlanCapAsync(int capGb, IEnumerable<string>? protectedClipIds = null,
+        CancellationToken cancellationToken = default)
     {
-        long freed = 0;
-        string sprites = Path.Combine(_dataRoot, "sprites");
-        try
-        {
-            if (!Directory.Exists(sprites)) return 0L;
-            foreach (var file in new DirectoryInfo(sprites).EnumerateFiles("*.jpg"))
-            {
-                try
-                {
-                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
-                    long length = file.Length;
-                    file.Delete();
-                    freed += length;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* In use: kept. */ }
-            }
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
-        return freed;
-    });
+        var usage = await MeasureAsync(cancellationToken);
+        long used = usage.OriginalsBytes + usage.ExportsBytes, cap = StorageAlerts.CapBytes(capGb);
+        if (used <= cap) return Array.Empty<ClipMetadata>();
+        var excluded = new HashSet<string>(protectedClipIds ?? Array.Empty<string>(), StringComparer.Ordinal);
+        var candidates = _storage().GetAllClips().Where(clip => !excluded.Contains(clip.Id)).ToList();
+        return StorageCapPlanner.SelectForRemoval(candidates, used, cap);
+    }
 }

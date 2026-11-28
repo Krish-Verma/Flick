@@ -135,12 +135,12 @@
                         <Slider x:Name="SldCapGb" Style="{StaticResource Flick.Slider}" Width="200" VerticalAlignment="Center"
                                 Minimum="10" Maximum="1000" SmallChange="10" LargeChange="50" TickFrequency="10" IsSnapToTickEnabled="True"
                                 AutomationProperties.Name="Maximum size in gigabytes"
-                                ValueChanged="CapSlider_ValueChanged" PreviewMouseUp="CapSlider_Commit" KeyUp="CapSlider_Commit"/>
+                                ValueChanged="CapSlider_ValueChanged" PreviewMouseUp="CapSlider_Commit"/>
                         <TextBlock x:Name="TxtCapGb" Style="{StaticResource Flick.Text.NumericStrong}" FontSize="14" Width="72"
                                    TextAlignment="Right" VerticalAlignment="Center"/>
                     </StackPanel>
                 </components:SettingRow>
-                <components:SettingRow x:Name="RowClearCache" Title="Clear cache" Help="Hover previews. Rebuilt while Flick is idle.">
+                <components:SettingRow x:Name="RowClearCache" Title="Clear cache" Help="Thumbnails and previews. Rebuilt when needed.">
                     <Button x:Name="BtnClearCache" Content="Clear cache" Click="ClearCache_Click"/>
                 </components:SettingRow>
             </components:SettingsCardPanel>

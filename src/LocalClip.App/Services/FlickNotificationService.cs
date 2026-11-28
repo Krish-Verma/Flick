@@ -67,6 +67,7 @@ public sealed class FlickNotificationService : IDisposable
     {
         var window = _window;
         if (window == null) return;
+        int generation = _generation; // A newer toast replaces this one; its result is then dropped.
         _dismissTimer?.Stop();
         _copyInProgress = true;
         window.Body.Heading = ToastText.Preparing;
@@ -75,8 +76,8 @@ public sealed class FlickNotificationService : IDisposable
         string failure = "";
         try { copied = await copy(); }
         catch (Exception error) { copied = false; failure = ToastText.FailureDetail(error.Message); }
-        finally { _copyInProgress = false; }
-        if (_disposed || !ReferenceEquals(_window, window)) return;
+        finally { if (generation == _generation) _copyInProgress = false; }
+        if (_disposed || generation != _generation || !ReferenceEquals(_window, window)) return;
         window.SetContent(copied ? ToastText.Copied : ToastText.CopyFailed,
             copied ? detail : (failure.Length > 0 ? failure : "Open the clip in Flick to see why."), !copied, "", "", false);
         RestartTimer(copied ? ToastText.SavedDuration : ToastText.LongDuration);
@@ -194,6 +195,7 @@ public sealed class FlickNotificationService : IDisposable
 
         // Never stack notifications or leave a topmost surface running.
         _generation++;
+        _copyInProgress = false; // A copy still running belongs to the replaced toast.
         _dismissTimer?.Stop();
         if (_window is null)
         {

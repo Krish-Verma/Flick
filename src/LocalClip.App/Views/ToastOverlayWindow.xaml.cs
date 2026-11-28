@@ -37,6 +37,17 @@ public partial class ToastOverlayWindow : Window
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr monitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    private const uint MonitorDefaultToNearest = 2;
+    private const int MdtEffectiveDpi = 0;
+    private const int WmNcHitTest = 0x0084;
+    private const int HtTransparent = -1;
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
@@ -73,6 +84,9 @@ public partial class ToastOverlayWindow : Window
             if (_wantsAcrylic && !UsesAcrylic) Background = (Brush)FindResource("Flick.Brush.Toast");
             NotificationBody.UseAcrylicSurface(UsesAcrylic);
             ApplyExtendedStyle();
+            // A non-layered (Acrylic) window ignores WS_EX_TRANSPARENT; answering HTTRANSPARENT to
+            // hit tests makes a toast without actions click-through on that path too.
+            HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(HitTestHook);
         };
     }
 
@@ -118,6 +132,27 @@ public partial class ToastOverlayWindow : Window
         ApplyExtendedStyle();
     }
 
+    private IntPtr HitTestHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message != WmNcHitTest || _interactive) return IntPtr.Zero;
+        handled = true;
+        return new IntPtr(HtTransparent);
+    }
+
+    /// <summary>The effective DPI scale of the monitor a window is on (the game's monitor), or null.</summary>
+    private static (double X, double Y)? MonitorScale(IntPtr windowOnMonitor)
+    {
+        try
+        {
+            IntPtr monitor = MonitorFromWindow(windowOnMonitor, MonitorDefaultToNearest);
+            if (monitor == IntPtr.Zero || GetDpiForMonitor(monitor, MdtEffectiveDpi, out uint x, out uint y) != 0 || x == 0 || y == 0)
+                return null;
+            return (x / 96d, y / 96d);
+        }
+        catch (DllNotFoundException) { return null; }
+        catch (EntryPointNotFoundException) { return null; }
+    }
+
     private void ApplyExtendedStyle()
     {
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
@@ -125,6 +160,7 @@ public partial class ToastOverlayWindow : Window
         int exstyle = GetWindowLong(hwnd, GwlExstyle) | WsExNoactivate | WsExToolwindow;
         // WS_EX_TRANSPARENT only makes a layered window click-through; an Acrylic toast keeps hit testing.
         exstyle = _interactive || UsesAcrylic ? exstyle & ~WsExTransparent : exstyle | WsExTransparent;
+        // (The Acrylic path is made click-through by HitTestHook instead.)
         _ = SetWindowLong(hwnd, GwlExstyle, exstyle);
     }
 
@@ -138,8 +174,10 @@ public partial class ToastOverlayWindow : Window
         // Position in the monitor's physical coordinates through Win32, so mixed scaling never
         // puts the toast on the wrong display.
         IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        // Size for the target monitor's DPI, not the monitor the toast happens to be on now.
         var dpi = VisualTreeHelper.GetDpi(this);
-        double scaleX = Math.Max(1d, dpi.DpiScaleX), scaleY = Math.Max(1d, dpi.DpiScaleY);
+        var target = foreground != IntPtr.Zero ? MonitorScale(foreground) : null;
+        double scaleX = Math.Max(1d, target?.X ?? dpi.DpiScaleX), scaleY = Math.Max(1d, target?.Y ?? dpi.DpiScaleY);
         int width = (int)Math.Ceiling(ActualWidth * scaleX);
         int height = (int)Math.Ceiling(ActualHeight * scaleY);
         int x = display.WorkingArea.Right - width - (int)Math.Round(EdgeMargin * scaleX);

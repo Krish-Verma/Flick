@@ -480,8 +480,71 @@ public class GameAutomationChoiceTests
     public void RemovingTheLastGameTurnsProfilesOffButKeepsZeroSetup()
     {
         Assert.Equal((false, true), GameAutomationChoice.AfterProfilesChanged(true, true, false));
-        Assert.Equal((true, true), GameAutomationChoice.AfterProfilesChanged(false, true, true));
         Assert.Equal((false, false), GameAutomationChoice.AfterProfilesChanged(true, false, false));
         Assert.Equal((false, false), GameAutomationChoice.AfterProfilesChanged(false, false, true)); // Off stays off.
+    }
+
+    [Fact]
+    public void OnlyAddingAGameMayWidenConsent()
+    {
+        Assert.Equal((true, true), GameAutomationChoice.AfterProfilesChanged(false, true, true, adding: true));
+        Assert.Equal((false, true), GameAutomationChoice.AfterProfilesChanged(false, true, true)); // An edit never does.
+        Assert.Equal((false, false), GameAutomationChoice.AfterProfilesChanged(false, false, true, adding: true)); // Master off.
+        Assert.Equal((true, true), GameAutomationChoice.AfterProfilesChanged(true, true, true));
+    }
+}
+
+public class GameSessionRulesTests
+{
+    private const string Active = @"C:\Games\Live\live.exe";
+    private static readonly ApprovedGameProfile LiveProfile = new()
+        { Id = Guid.NewGuid(), Name = "Live", ExecutablePath = Active, Enabled = true, QualityPreset = "Balanced" };
+    private static readonly ApprovedGameProfile Other = new()
+        { Id = Guid.NewGuid(), Name = "Other", ExecutablePath = @"C:\Games\Other\other.exe", Enabled = true };
+
+    private static GamePreferences Prefs(bool detection = true, bool auto = true, ApprovedGameProfile[]? profiles = null,
+        string[]? ignored = null) => new(detection, auto, profiles ?? [LiveProfile, Other], ignored ?? []);
+
+    [Fact]
+    public void EditsToTheLiveGameWaitForItToEnd()
+    {
+        var applied = Prefs();
+        Assert.Equal(GameSessionImpact.None, GameSessionRules.Impact(applied, Prefs(), Active, LiveProfile.Id));
+        Assert.Equal(GameSessionImpact.Consent, GameSessionRules.Impact(applied, Prefs(auto: false), Active, LiveProfile.Id));
+        Assert.Equal(GameSessionImpact.ActiveProfile, GameSessionRules.Impact(applied,
+            Prefs(profiles: [LiveProfile with { QualityPreset = "Smooth" }, Other]), Active, LiveProfile.Id));
+        Assert.Equal(GameSessionImpact.ActiveProfile, GameSessionRules.Impact(applied, Prefs(profiles: [Other]), Active, LiveProfile.Id));
+        Assert.Equal(GameSessionImpact.ActiveIgnore, GameSessionRules.Impact(applied, Prefs(ignored: ["LIVE.exe"]), Active, LiveProfile.Id));
+        Assert.Equal("Applies after this game", GameSessionRules.AppliesAfterThisGame);
+    }
+
+    [Fact]
+    public void EditsToOtherGamesApplyNow()
+    {
+        var applied = Prefs();
+        Assert.Equal(GameSessionImpact.None, GameSessionRules.Impact(applied,
+            Prefs(profiles: [LiveProfile, Other with { AllowMicrophone = true }], ignored: ["cs2.exe"]), Active, LiveProfile.Id));
+    }
+
+    [Fact]
+    public void AddingAnEntryForTheLiveZeroSetupGameWaits()
+    {
+        var applied = Prefs(profiles: [Other]);
+        var added = LiveProfile with { Id = Guid.NewGuid() };
+        Assert.Equal(GameSessionImpact.ActiveProfile, GameSessionRules.Impact(applied, Prefs(profiles: [Other, added]), Active, null));
+    }
+}
+
+public class StorageCapPromptTests
+{
+    [Fact]
+    public void PromptNamesTheClipsAndSize()
+    {
+        const long gb = 1024L * 1024 * 1024;
+        Assert.Equal("Move 3 clips · 4.2 GB to the Recycle Bin?", StoragePresentation.CapRemovalPrompt(3, (long)(4.2 * gb)));
+        Assert.Equal("Move 1 clip · 512 MB to the Recycle Bin?", StoragePresentation.CapRemovalPrompt(1, 512L * 1024 * 1024));
+        var clips = new[] { new ClipMetadata { FileSizeBytes = gb, ExportedFileSizeBytes = gb / 2 }, new ClipMetadata { FileSizeBytes = gb } };
+        Assert.Equal(gb * 5 / 2, StoragePresentation.RemovalBytes(clips));
+        Assert.Equal("Move to Recycle Bin", StoragePresentation.CapRemovalConfirm);
     }
 }

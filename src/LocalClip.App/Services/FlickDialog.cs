@@ -36,6 +36,10 @@ public static class FlickDialog
         MessageBoxResult defaultResult = MessageBoxResult.None) =>
         Show(message, caption, buttons, image, defaultResult);
 
+    /// <summary>A confirmation whose buttons name the action ("Move to Recycle Bin" / "Cancel"). True when confirmed.</summary>
+    public static bool Confirm(string message, string caption, string confirmLabel, string cancelLabel = "Cancel") =>
+        Display(message, caption, MessageBoxButton.OKCancel, null, confirmLabel, cancelLabel).Result == MessageBoxResult.OK;
+
     public static string? Prompt(string caption, string message, string initial)
     {
         var result = Display(message, caption, MessageBoxButton.OKCancel, initial);
@@ -43,7 +47,8 @@ public static class FlickDialog
     }
 
     private static (MessageBoxResult Result, string? Text) Display(
-        string message, string caption, MessageBoxButton buttons, string? initial)
+        string message, string caption, MessageBoxButton buttons, string? initial,
+        string? confirmLabel = null, string? cancelLabel = null)
     {
         if (System.Windows.Application.Current?.MainWindow is not MainWindow main ||
             main.Dispatcher.HasShutdownStarted || !main.Dispatcher.CheckAccess() || IsOpen)
@@ -88,9 +93,9 @@ public static class FlickDialog
         Button safe;
         if (confirmation)
         {
-            safe = Add(buttons == MessageBoxButton.YesNo ? "No" : "Cancel",
+            safe = Add(cancelLabel ?? (buttons == MessageBoxButton.YesNo ? "No" : "Cancel"),
                 buttons == MessageBoxButton.YesNo ? MessageBoxResult.No : MessageBoxResult.Cancel, false);
-            Add(buttons is MessageBoxButton.YesNo or MessageBoxButton.YesNoCancel ? "Yes" : "Save",
+            Add(confirmLabel ?? (buttons is MessageBoxButton.YesNo or MessageBoxButton.YesNoCancel ? "Yes" : "Save"),
                 buttons is MessageBoxButton.YesNo or MessageBoxButton.YesNoCancel ? MessageBoxResult.Yes : MessageBoxResult.OK, true);
         }
         else safe = Add("OK", MessageBoxResult.OK, true);
