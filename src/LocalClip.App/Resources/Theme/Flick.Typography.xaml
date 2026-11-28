@@ -62,16 +62,12 @@
         <Setter Property="LineHeight" Value="16"/>
         <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text3}"/>
     </Style>
-    <!-- Times, sizes and durations: tabular figures so digits do not jitter. -->
-    <Style x:Key="Flick.Text.Numeric" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
-        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
-        <Setter Property="TextWrapping" Value="NoWrap"/>
-    </Style>
-    <Style x:Key="Flick.Text.NumericStrong" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Numeric}">
-        <Setter Property="FontWeight" Value="SemiBold"/>
-    </Style>
+    <!-- Times, sizes and durations: tabular lining figures so digits do not jitter.
+         Numeric is status-sized (13, Text2) as main's views expect; NumericStrong
+         is the body-sized Text1 figure. Defined after Status (below). -->
     <Style x:Key="Flick.Text.NumericCaption" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}">
         <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+        <Setter Property="Typography.NumeralStyle" Value="Lining"/>
         <Setter Property="TextWrapping" Value="NoWrap"/>
     </Style>
 
@@ -88,7 +84,9 @@
     <!-- ===== Legacy aliases (pre-1.1 views) ===== -->
     <FontFamily x:Key="Flick.Font.UI">Segoe UI Variable Text, Segoe UI</FontFamily>
     <sys:Double x:Key="Flick.Font.Caption">12</sys:Double>
-    <sys:Double x:Key="Flick.Font.Control">13</sys:Double>
+    <!-- Control labels in main's views are 14 DIP; the new compact chip and
+         segment labels keep Flick.FontSize.Control (13). -->
+    <sys:Double x:Key="Flick.Font.Control">14</sys:Double>
     <sys:Double x:Key="Flick.Font.Body">14</sys:Double>
     <sys:Double x:Key="Flick.Font.Section">16</sys:Double>
     <sys:Double x:Key="Flick.Font.ClipTitle">20</sys:Double>
@@ -98,8 +96,8 @@
     <Style x:Key="Flick.Text.ClipTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Title}"/>
     <Style x:Key="Flick.Text.Section" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Subtitle}"/>
     <Style x:Key="Flick.Text.Control" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
-        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Control}"/>
-        <Setter Property="LineHeight" Value="18"/>
+        <Setter Property="FontSize" Value="{StaticResource Flick.Font.Control}"/>
+        <Setter Property="LineHeight" Value="20"/>
     </Style>
     <Style x:Key="Flick.Text.Muted" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}"/>
     <!-- Compact metadata stays opt-in; actionable status must not inherit 12-DIP captions. -->
@@ -112,6 +110,16 @@
     <Style x:Key="Flick.Text.Status" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Dense}">
         <Setter Property="FontSize" Value="{StaticResource Flick.Font.Status}"/>
         <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text2}"/>
+    </Style>
+    <Style x:Key="Flick.Text.Numeric" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Status}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+        <Setter Property="Typography.NumeralStyle" Value="Lining"/>
+        <Setter Property="TextWrapping" Value="NoWrap"/>
+    </Style>
+    <Style x:Key="Flick.Text.NumericStrong" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Numeric}">
+        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Body}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
 
     <!-- The approved 2026-10-30 artwork includes its own black canvas and glow.

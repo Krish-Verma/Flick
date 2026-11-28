@@ -42,8 +42,8 @@
     <Color x:Key="Flick.Color.AccentSoft">#29C77DFF</Color>      <!-- accent 16%: selected chip -->
     <Color x:Key="Flick.Color.AccentStroke">#6BC77DFF</Color>    <!-- accent 42%: selected chip edge -->
     <Color x:Key="Flick.Color.Selection">#59C77DFF</Color>       <!-- accent 35%: text selection -->
-    <!-- Dark ink on Accent fills (toggle knob). -->
-    <Color x:Key="Flick.Color.OnAccent">#FF1B0F29</Color>
+    <!-- Dark ink on Accent fills (toggle knob, checkmark). -->
+    <Color x:Key="Flick.Color.OnAccentFill">#FF1B0F29</Color>
 
     <Color x:Key="Flick.Color.Success">#FF7FD8A8</Color>
     <Color x:Key="Flick.Color.Warning">#FFF2BE6B</Color>
@@ -98,7 +98,10 @@
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.AccentSoft" Color="{StaticResource Flick.Color.AccentSoft}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.AccentStroke" Color="{StaticResource Flick.Color.AccentStroke}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Selection" Color="{StaticResource Flick.Color.Selection}"/>
-    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.OnAccent" Color="{StaticResource Flick.Color.OnAccent}"/>
+    <!-- Label on the primary gradient (white, 4.5:1 across every stop and the
+         hover surface). Ink on light Accent fills uses OnAccentFill instead. -->
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.OnAccent" Color="White"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.OnAccentFill" Color="{StaticResource Flick.Color.OnAccentFill}"/>
 
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Success" Color="{StaticResource Flick.Color.Success}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Warning" Color="{StaticResource Flick.Color.Warning}"/>
@@ -174,7 +177,9 @@
     <Color x:Key="Flick.Color.PrimaryWarm">#FFBE3A7F</Color>
     <Color x:Key="Flick.Color.PrimaryWarmHover">#FFB5377A</Color>
     <Color x:Key="Flick.Color.Border">#14FFFFFF</Color>
-    <Color x:Key="Flick.Color.BorderStrong">#38FFFFFF</Color>
+    <!-- Opaque control/selection boundary: 3:1 or better on Canvas, Surface,
+         Raised and Hover (a translucent stroke would not hold that contrast). -->
+    <Color x:Key="Flick.Color.BorderStrong">#FF857899</Color>
     <Color x:Key="Flick.Color.Focus">#FFC77DFF</Color>
     <Color x:Key="Flick.Color.Sunset">#FFF29A6B</Color>
     <Color x:Key="Flick.Color.Coral">#FFE8577F</Color>
@@ -187,7 +192,7 @@
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextSecondary" Color="{StaticResource Flick.Color.Text2}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextMuted" Color="{StaticResource Flick.Color.Text3}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Border" Color="{StaticResource Flick.Color.Stroke}"/>
-    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.BorderStrong" Color="{StaticResource Flick.Color.StrokeHover}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.BorderStrong" Color="{StaticResource Flick.Color.BorderStrong}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Focus" Color="{StaticResource Flick.Color.Accent}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.BrandAccent" Color="{StaticResource Flick.Color.Accent}"/>
     <LinearGradientBrush po:Freeze="True" x:Key="Flick.Brush.PrimaryGradient" StartPoint="0,0" EndPoint="1,1">
