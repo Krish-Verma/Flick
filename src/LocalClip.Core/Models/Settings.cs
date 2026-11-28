@@ -109,6 +109,12 @@ public class AppSettings
     public bool CopyAfterExport { get; set; } = true;
     public bool FailureSoundEnabled { get; set; } = true;
     public bool HasCompletedFirstRun { get; set; } = false;
+    // Settings → Games (zero-setup). Executable file names (e.g. "cs2.exe") the
+    // user chose to ignore; automatic recognition skips them. Approved profiles win.
+    public List<string> IgnoredGameExes { get; set; } = new();
+    // Games the recogniser has started replay for, newest first, bounded. Only
+    // feeds the "Detected games" list; never a consent.
+    public List<GameDetection.DetectedGame> DetectedGames { get; set; } = new();
 
     // Nonpersistent diagnostic: unreadable/invalid settings are not deleted or
     // silently overwritten. Display the warning after app initialization.
@@ -285,6 +291,9 @@ public class AppSettings
             // entries are dropped in memory; this is a clamp, not a repair.
             loaded.ExtraSaveHotkeys = (loaded.ExtraSaveHotkeys ?? new())
                 .Where(hotkey => hotkey != null).Take(MaxExtraSaveHotkeys).ToList();
+            // Same clamp for the Games page lists: drop empties and keep the bounds.
+            loaded.IgnoredGameExes = GameDetection.DetectedGames.CleanIgnored(loaded.IgnoredGameExes);
+            loaded.DetectedGames = GameDetection.DetectedGames.CleanHistory(loaded.DetectedGames);
 
             if (repaired)
             {

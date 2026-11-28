@@ -127,10 +127,12 @@ public static class AutoGameRecognizer
     /// Decides on the single foreground window. Several matching windows can
     /// never compete: only the window the player is actually using is observed.
     /// When the foreground window is not a recognised game, nothing happens.
+    /// A game the user ignored (Settings → Games, <paramref name="ignoredExecutables"/>)
+    /// counts as no game at all, unless an approved profile names it explicitly.
     /// </summary>
     public static GameDetectionDecision Evaluate(GameDetectionModes modes, IReadOnlyList<ApprovedGameProfile>? profiles,
         GameWindowObservation? foreground, uint selfPid, string selfExecutablePath,
-        IReadOnlyList<GameProcessIdentity>? suppressed = null)
+        IReadOnlyList<GameProcessIdentity>? suppressed = null, IReadOnlyCollection<string>? ignoredExecutables = null)
     {
         if (!modes.Any) return new(GameDetectionReason.Disabled);
         if (!GameDetectionPolicy.ValidateProfiles(profiles, out _)) return new(GameDetectionReason.InvalidProfiles);
@@ -140,6 +142,8 @@ public static class AutoGameRecognizer
         profiles = modes.ProfilesFor(profiles);
         var game = Identify(foreground.Process.ExecutablePath, foreground.Title, profiles, modes.ZeroSetup);
         if (game == null) return new(GameDetectionReason.NoMatch);
+        if (game.Source != GameRecognitionSource.ApprovedProfile && DetectedGames.IsIgnored(game.ExecutablePath, ignoredExecutables))
+            return new(GameDetectionReason.NoMatch);
         if (!foreground.Eligible || foreground.Width < MinimumWidth || foreground.Height < MinimumHeight)
             return new(GameDetectionReason.Ineligible);
         if (suppressed?.Any(process => process.Matches(foreground.Process)) == true)
