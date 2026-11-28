@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace LocalClip.Core.Rules;
 
@@ -14,6 +16,13 @@ public class BitrateBudget
     public int RetryCount { get; set; }
     public string AspectPreset { get; set; } = ExportAspectPresets.Original;
 }
+
+/// <summary>
+/// Up-front feasibility plan for a size-capped share export. Width/Height are
+/// the target frame (aspect preserved, never upscaled); Reason is empty when feasible.
+/// </summary>
+public sealed record ExportPlan(bool Feasible, int Width, int Height, int Fps, int VideoBps, int AudioBps,
+    string Reason);
 
 public static class BitrateBudgetCalculator
 {
@@ -106,5 +115,93 @@ public static class BitrateBudgetCalculator
             RecommendedHeight = recHeight,
             RetryCount = retryAttempt
         };
+    }
+
+    // ---- Feasibility planning (Flick 1.1) --------------------------------
+
+    public const int PLAN_BUDGET_PERCENT = 95;                // Budget 95% of the cap
+    public const int PLAN_FPS_DROP_BELOW_BPS = 2_500_000;     // Drop to 30 FPS under 2.5 Mbps video
+    public const int PLAN_LOW_AUDIO_BELOW_BPS = 800_000;      // 64 kbps audio under 800 kbps total
+    public const int PLAN_REDUCED_FPS = 30;
+    private static readonly int[] LadderShortSides = { 1080, 720, 540, 360 };
+
+    /// <summary>Lowest video bitrate a rung may use: 500 kbps at 720 and above, 250 at 540, 150 at 360.</summary>
+    public static int VideoFloorFor(int shortSide) =>
+        shortSide >= 720 ? 500_000 : shortSide >= 540 ? 250_000 : 150_000;
+
+    public static string TooLongReason(int targetMb) =>
+        $"Too long for {targetMb} MB. Trim it or pick a bigger size.";
+
+    /// <summary>
+    /// Chooses resolution, FPS and bitrates that fit <paramref name="targetMb"/> before any
+    /// encoding starts. Ladder: source, 1080, 720, 540, 360 (short side, never upscaling); the
+    /// first rung whose floor the video bitrate meets wins. Infeasible when even 360 cannot fit.
+    /// </summary>
+    public static ExportPlan PlanForTarget(double durationSec, int targetMb, int srcW, int srcH, int srcFps)
+    {
+        if (!double.IsFinite(durationSec) || durationSec <= 0.01) durationSec = 0.01;
+        (srcW, srcH, srcFps) = NormalizeSource(srcW, srcH, srcFps);
+
+        long budgetBytes = Math.Max(0, TargetMbToBytes(targetMb)) * PLAN_BUDGET_PERCENT / 100;
+        double totalBps = budgetBytes * 8.0 / durationSec;
+        int audioBps = totalBps < PLAN_LOW_AUDIO_BELOW_BPS ? AUDIO_RATE_FLOOR_BPS : AUDIO_RATE_DEFAULT_BPS;
+        int videoBps = (int)Math.Clamp(totalBps - audioBps, 0, VIDEO_RATE_CEILING_BPS);
+        return PlanOnLadder(Ladder(srcW, srcH), videoBps, audioBps, srcFps, targetMb);
+    }
+
+    /// <summary>
+    /// Safety net after an encoder overshoots the cap: lowers the video bitrate by at least
+    /// 10% (proportionally more for a large overshoot) and steps down the ladder when the
+    /// new bitrate falls under the current rung's floor. Never steps back up.
+    /// </summary>
+    public static ExportPlan StepDownAfterOvershoot(ExportPlan current, long outputBytes, long capBytes,
+        int srcW, int srcH)
+    {
+        (srcW, srcH, _) = NormalizeSource(srcW, srcH, current.Fps);
+        int targetMb = (int)Math.Max(0, capBytes / BYTES_PER_MB);
+        double factor = 0.9;
+        if (outputBytes > 0 && capBytes > 0)
+            factor = Math.Min(factor, capBytes * (PLAN_BUDGET_PERCENT / 100.0) / outputBytes);
+        int videoBps = (int)Math.Max(0, current.VideoBps * factor);
+        int currentShort = Math.Min(current.Width, current.Height);
+        var rungs = Ladder(srcW, srcH).Where(r => Math.Min(r.Width, r.Height) <= currentShort).ToList();
+        if (rungs.Count == 0) rungs = Ladder(srcW, srcH);
+        return PlanOnLadder(rungs, videoBps, current.AudioBps, current.Fps, targetMb);
+    }
+
+    private static ExportPlan PlanOnLadder(IReadOnlyList<(int Width, int Height)> rungs, int videoBps,
+        int audioBps, int srcFps, int targetMb)
+    {
+        int fps = videoBps < PLAN_FPS_DROP_BELOW_BPS ? Math.Min(srcFps, PLAN_REDUCED_FPS) : srcFps;
+        foreach (var (w, h) in rungs)
+        {
+            if (videoBps >= VideoFloorFor(Math.Min(w, h)))
+                return new ExportPlan(true, w, h, fps, videoBps, audioBps, "");
+        }
+        var lowest = rungs[^1];
+        return new ExportPlan(false, lowest.Width, lowest.Height, fps, videoBps, audioBps,
+            TooLongReason(targetMb));
+    }
+
+    private static (int W, int H, int Fps) NormalizeSource(int w, int h, int fps)
+    {
+        if (w <= 0 || h <= 0) { w = 1920; h = 1080; }
+        if (fps <= 0) fps = 60;
+        return (w, h, fps);
+    }
+
+    /// <summary>Source frame, then each standard rung below the source's short side.</summary>
+    private static List<(int Width, int Height)> Ladder(int srcW, int srcH)
+    {
+        int shortSide = Math.Min(srcW, srcH), longSide = Math.Max(srcW, srcH);
+        bool landscape = srcW >= srcH;
+        var rungs = new List<(int, int)> { (srcW, srcH) };
+        foreach (int rung in LadderShortSides)
+        {
+            if (rung >= shortSide) continue;
+            int scaledLong = (int)Math.Round(longSide * (double)rung / shortSide / 2.0) * 2;
+            rungs.Add(landscape ? (scaledLong, rung) : (rung, scaledLong));
+        }
+        return rungs;
     }
 }

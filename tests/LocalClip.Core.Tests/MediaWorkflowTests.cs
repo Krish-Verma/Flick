@@ -40,7 +40,8 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
 
         Assert.Contains(exporter.Encodes, attempt => !attempt.Software && !attempt.Success);
         Assert.Contains(exporter.Encodes, attempt => attempt.Software && attempt.Success);
-        Assert.InRange(result.AttemptsUsed, 2, 3);
+        // No GPU on CI: NVENC, AMF and QSV each fail once, then libx264 succeeds.
+        Assert.InRange(result.AttemptsUsed, 2, 4);
         Assert.Equal("aac", Assert.Single(exported.AudioTracks).Codec);
         // The corner changes from red to blue at t=4 in the source. Duration
         // alone cannot catch an export that ignored the nonzero trim start.
@@ -61,10 +62,11 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         var media = await fixture.Prober.ProbeFileAsync(fixture.Source);
         var clip = fixture.Clip(media, 0, 8);
         foreach (var track in clip.AudioTracks) track.IsMuted = true;
-        var result = await new ClipExporter(fixture.Ffmpeg, fixture.Prober)
+        var result = await new ClipExporter(fixture.Ffmpeg, fixture.Prober) { AllowStreamCopy = false }
             .ExportForDiscordAsync(clip, fixture.Settings(1));
         var exported = await fixture.AssertShareAsync(result, 8, 1);
-        Assert.Equal((854, 480), (exported.Width, exported.Height));
+        // 1 MB over 8 s plans ~822 kbps video, above the 500 kbps floor: source 720p is kept.
+        Assert.Equal((1280, 720), (exported.Width, exported.Height));
         float[] samples = await fixture.ReadAudioAsync(result.ExportFilePath);
         double rms = Math.Sqrt(samples.Average(sample => (double)sample * sample));
         output.WriteLine($"All-muted decoded AAC RMS={rms:E4}");
@@ -101,13 +103,13 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         await File.WriteAllBytesAsync(reused.ExportFilePath, [0, 1, 2, 3]);
         var repaired = await exporter.ExportForDiscordAsync(clip, settings);
         await fixture.AssertShareAsync(repaired, 2, 2);
-        Assert.InRange(repaired.AttemptsUsed, 1, 3);
+        Assert.InRange(repaired.AttemptsUsed, 1, 4);
 
         clip.TrimStartSeconds = 5;
         clip.TrimEndSeconds = 7;
         var changed = await exporter.ExportForDiscordAsync(clip, settings);
         await fixture.AssertShareAsync(changed, 2, 2);
-        Assert.InRange(changed.AttemptsUsed, 1, 3);
+        Assert.InRange(changed.AttemptsUsed, 1, 4);
         Assert.NotEqual(first.Fingerprint, changed.Fingerprint);
         byte[] changedHash = await HashAsync(changed.ExportFilePath);
         Assert.False(firstHash.SequenceEqual(changedHash));
@@ -140,7 +142,7 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
 
         // A leaked static export semaphore would hang the next real operation.
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-        var retry = await new ClipExporter(fixture.Ffmpeg, fixture.Prober)
+        var retry = await new ClipExporter(fixture.Ffmpeg, fixture.Prober) { AllowStreamCopy = false }
             .ExportForDiscordAsync(clip, settings, ct: deadline.Token);
         await fixture.AssertShareAsync(retry, 3, 2);
         fixture.AssertNoTemporaryExports();
@@ -180,7 +182,7 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         Assert.Equal((720, 1280), (portrait.Width, portrait.Height));
         var rotatedClip = landscape.Clip(portrait, 0, 2);
         rotatedClip.OriginalFilePath = rotatedPath;
-        var exportedPortrait = await new ClipExporter(landscape.Ffmpeg, landscape.Prober)
+        var exportedPortrait = await new ClipExporter(landscape.Ffmpeg, landscape.Prober) { AllowStreamCopy = false }
             .ExportForDiscordAsync(rotatedClip, landscape.Settings(2));
         var rotated = await landscape.AssertShareAsync(exportedPortrait, 2, 2);
         Assert.InRange((double)rotated.Width / rotated.Height, 0.55, 0.58);
@@ -191,24 +193,56 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         landscape.AssertNoTemporaryExports();
     }
 
+    [MediaFact]
+    public async Task KeyframeAlignedH264TrimIsStreamCopiedAndMisalignedTrimIsReencoded()
+    {
+        await using var fixture = await GeneratedMedia.CreateAsync(output);
+        var media = await fixture.Prober.ProbeFileAsync(fixture.Source);
+        Assert.Equal("yuv420p", media.PixelFormat);
+        var settings = fixture.Settings(2);
+
+        // The generated source has a single keyframe at t=0, so a trim from 0 copies cleanly.
+        var aligned = new ObservedExporter(fixture.Ffmpeg, fixture.Prober, allowStreamCopy: true);
+        var copied = await aligned.ExportForDiscordAsync(fixture.Clip(media, 0, 3), settings);
+        await fixture.AssertShareAsync(copied, 3, 2);
+        Assert.Empty(aligned.Encodes);
+        Assert.Equal(1, copied.AttemptsUsed);
+        await fixture.AssertCornerAsync(copied.ExportFilePath, 0.25, blue: false);
+
+        // A trim from 5 s is 5 s past the only keyframe: the copy runs long and is rejected.
+        var misaligned = new ObservedExporter(fixture.Ffmpeg, fixture.Prober, allowStreamCopy: true);
+        var reencoded = await misaligned.ExportForDiscordAsync(fixture.Clip(media, 5, 7), settings);
+        await fixture.AssertShareAsync(reencoded, 2, 2);
+        Assert.Contains(misaligned.Encodes, attempt => attempt.Success);
+        await fixture.AssertCornerAsync(reencoded.ExportFilePath, 0.25, blue: true);
+        await fixture.AssertOriginalUnchangedAsync();
+        fixture.AssertNoTemporaryExports();
+    }
+
     private sealed record EncodeAttempt(bool Software, bool Success);
 
     // Every media operation delegates to the production implementation. Only
     // observations and the deterministic cancellation hook are added here.
-    private sealed class ObservedExporter(string ffmpeg, MediaProber prober) : ClipExporter(ffmpeg, prober)
+    // Stream copy is off unless asked for, so these tests exercise the encoder path,
+    // and each instance has its own encoder-failure set (no shared session state).
+    private sealed class ObservedExporter : ClipExporter
     {
+        public ObservedExporter(string ffmpeg, MediaProber prober, bool allowStreamCopy = false)
+            : base(ffmpeg, prober, new EncoderFailureSet())
+        {
+            AllowStreamCopy = allowStreamCopy;
+        }
+
         public List<EncodeAttempt> Encodes { get; } = [];
         public int ProbeCalls { get; private set; }
         public int DecodeCalls { get; private set; }
         public Action<string>? AfterSoftwareEncode { get; init; }
-        protected override async Task<bool> RunFfmpegEncodeAsync(string inputPath, string outputPath,
-            double startSec, double durationSec, BitrateBudget budget, string audioFilter,
-            bool useSoftware, CancellationToken ct)
+        protected override async Task<bool> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
         {
-            bool success = await base.RunFfmpegEncodeAsync(inputPath, outputPath, startSec,
-                durationSec, budget, audioFilter, useSoftware, ct);
-            Encodes.Add(new(useSoftware, success));
-            if (useSoftware && success) AfterSoftwareEncode?.Invoke(outputPath);
+            bool success = await base.RunFfmpegEncodeAsync(job, ct);
+            bool software = job.Encoder == ExportStrategy.X264;
+            Encodes.Add(new(software, success));
+            if (software && success) AfterSoftwareEncode?.Invoke(job.OutputPath);
             return success;
         }
         protected override Task<ProbeResult> ProbeExportAsync(string path, CancellationToken ct)

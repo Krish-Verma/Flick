@@ -19,11 +19,11 @@ public static class ExportAspectPresets
         if (multiplier < 1) throw new ArgumentException("The source is too small for a bounded 9:16 export.");
         return (18 * multiplier, 32 * multiplier);
     }
-    public static string VideoFilter(string preset, int width, int height)
+    public static string VideoFilter(string preset, int width, int height, string pixelFormat = "yuv420p")
     {
         string fit = $"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1";
-        return preset == Original ? fit + ",setsar=1,format=yuv420p" :
-            fit + $",pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p";
+        return preset == Original ? fit + $",setsar=1,format={pixelFormat}" :
+            fit + $",pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format={pixelFormat}";
     }
     public static bool MatchesDimensions(string preset, int width, int height) => width > 0 && height > 0 &&
         width % 2 == 0 && height % 2 == 0 && (preset switch

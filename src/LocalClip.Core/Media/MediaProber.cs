@@ -29,6 +29,8 @@ public class ProbeResult
     public int Height { get; set; }
     public int Fps { get; set; }
     public string VideoCodec { get; set; } = "";
+    /// <summary>FFmpeg pix_fmt of the first video stream (e.g. yuv420p); empty when unknown.</summary>
+    public string PixelFormat { get; set; } = "";
     public List<AudioTrackInfo> AudioTracks { get; set; } = new();
     public bool IsValid { get; set; }
     public string ErrorMessage { get; set; } = "";
@@ -131,6 +133,7 @@ public class MediaProber
             int height = 0;
             int fps = 30;
             string videoCodec = "";
+            string pixelFormat = "";
             var audioTracks = new List<AudioTrackInfo>();
 
             if (root.TryGetProperty("format", out var fmt))
@@ -151,6 +154,8 @@ public class MediaProber
                     {
                         (width, height) = ReadDisplayDimensions(stream);
                         videoCodec = stream.TryGetProperty("codec_name", out var cn) ? cn.GetString() ?? "" : "";
+                        pixelFormat = stream.TryGetProperty("pix_fmt", out var pf) &&
+                            pf.ValueKind == JsonValueKind.String ? pf.GetString() ?? "" : "";
 
                         if (stream.TryGetProperty("r_frame_rate", out var rfr))
                         {
@@ -201,6 +206,7 @@ public class MediaProber
                 Height = height,
                 Fps = fps,
                 VideoCodec = videoCodec,
+                PixelFormat = pixelFormat,
                 AudioTracks = audioTracks
             };
         }

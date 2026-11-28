@@ -67,9 +67,8 @@ public sealed class AspectMediaWorkflowTests
 
     private sealed class CpuExporter(string ffmpeg, MediaProber prober) : ClipExporter(ffmpeg, prober)
     {
-        protected override Task<bool> RunFfmpegEncodeAsync(string input, string output, double start, double duration,
-            BitrateBudget budget, string audio, bool software, CancellationToken token) =>
-            base.RunFfmpegEncodeAsync(input, output, start, duration, budget, audio, true, token);
+        protected override Task<bool> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken token) =>
+            base.RunFfmpegEncodeAsync(job with { Encoder = ExportStrategy.X264 }, token);
     }
     private static async Task<byte[]> RunAsync(string executable, params string[] arguments)
     {
