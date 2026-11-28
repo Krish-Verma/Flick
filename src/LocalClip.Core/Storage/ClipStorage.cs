@@ -21,8 +21,12 @@ public sealed class ClipStorage
     private readonly string _metadataFile;
     private readonly string _sourcesFile;
     private readonly string _thumbnailsDir;
+    private readonly string _root;
     private readonly MediaProber _prober;
     private readonly List<ClipMetadata> _clips = new();
+    // Full normalized path -> clip, kept in step with _clips on every mutation.
+    private readonly Dictionary<string, ClipMetadata> _pathIndex = new(ClipLibraryPaths.FileComparer);
+    private readonly Dictionary<string, string> _pathKeyById = new();
     private readonly List<ConnectedClipFolder> _folders = new();
     private readonly HashSet<string> _ignoredImportedPaths = new(ClipLibraryPaths.FileComparer);
     private readonly object _lock = new();
@@ -40,6 +44,9 @@ public sealed class ClipStorage
     private const int FoDelete = 0x0003;
     private const int FofAllowUndo = 0x0040;
     private const int FofNoConfirmation = 0x0010;
+    private const int FofSilent = 0x0004;
+    private const int FofNoErrorUi = 0x0400;
+    private const int FofWantNukeWarning = 0x4000;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
     private struct SHFILEOPSTRUCT
@@ -71,6 +78,7 @@ public sealed class ClipStorage
         Directory.CreateDirectory(root);
         _metadataFile = Path.Combine(root, "clips_index.json");
         _sourcesFile = Path.Combine(root, "connected_sources.json");
+        _root = root;
         _thumbnailsDir = Path.Combine(root, "Thumbnails");
         Directory.CreateDirectory(_thumbnailsDir);
         _prober = prober ?? new MediaProber();
@@ -146,6 +154,7 @@ public sealed class ClipStorage
                 _ignoredImportedPaths.Clear();
                 foreach (var p in ignored) _ignoredImportedPaths.Add(p);
             });
+            RebuildIndexLocked();
             return true;
         }
     }
@@ -167,6 +176,7 @@ public sealed class ClipStorage
                 else _clips.Remove(clip);
                 throw;
             }
+            IndexSetLocked(clip);
         }
     }
 
@@ -311,6 +321,7 @@ public sealed class ClipStorage
                     SaveIndexLocked();
             }
             catch { _clips.Remove(clip); throw; }
+            IndexSetLocked(clip);
         }
         return clip;
     }
@@ -341,45 +352,56 @@ public sealed class ClipStorage
             var discovery = await Task.Run(() => ClipLibraryPaths.DiscoverVideosWithLimits(
                 source.Path, source.IncludeSubfolders, cancellationToken), cancellationToken);
             var media = discovery.Videos;
-            int imported = 0, already = 0, skipped = 0, failed = 0, examined = 0;
+            int imported = 0, already = 0, skipped = 0, failed = 0, processed = 0;
+            int thumbnailsStarted = 0;
+            var pending = new List<string>();
             foreach (var path in media)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                examined++;
                 if (ignored.Contains(path)) skipped++;
                 else if (!existing.Add(path)) already++;
-                else
+                else pending.Add(path);
+            }
+            int preExamined = skipped + already;
+
+            void ReportProgress(int examined) => progress?.Report(new ClipImportProgress
+            {
+                Examined = examined, TotalDiscovered = media.Count,
+                Imported = Volatile.Read(ref imported), AlreadyIndexed = already,
+                Ignored = skipped, Failed = Volatile.Read(ref failed)
+            });
+            if (preExamined > 0 || pending.Count == 0) ReportProgress(preExamined);
+
+            // Probing is the slow part; three ffprobe workers at most.
+            // Registration itself mutates the index under _lock.
+            await Parallel.ForEachAsync(pending,
+                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = cancellationToken },
+                async (path, ct) =>
                 {
                     try
                     {
                         await RegisterOriginalAsync(path, source.DisplayName, source,
-                            trackNames: null, thumbnail: imported < 16, cancellationToken);
-                        imported++;
+                            trackNames: null,
+                            thumbnail: Interlocked.Increment(ref thumbnailsStarted) <= 16, ct);
+                        Interlocked.Increment(ref imported);
                     }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    // An unconfirmed worker exit aborts the whole scan (and cancels the other workers).
                     catch (Exception error) when (error is MediaWorkerExitUnconfirmedException or LocalClip.Core.Audio.MediaWorkerCleanupException) { throw; }
                     catch (Exception)
                     {
-                        failed++;
-                        existing.Remove(path); // Later manual rescan may retry.
+                        Interlocked.Increment(ref failed); // Later manual rescan may retry.
                     }
-                }
-                if (examined % 25 == 0 || examined == media.Count)
-                {
-                    progress?.Report(new ClipImportProgress
-                    {
-                        Examined = examined, TotalDiscovered = media.Count,
-                        Imported = imported, AlreadyIndexed = already,
-                        Ignored = skipped, Failed = failed
-                    });
-                    if (examined % 100 == 0)
-                        await Task.Delay(25, cancellationToken);
-                }
-            }
+                    int done = Interlocked.Increment(ref processed);
+                    if (done % 25 == 0 || done == pending.Count)
+                        ReportProgress(preExamined + done);
+                    if (done % 100 == 0)
+                        await Task.Delay(25, ct);
+                });
             return new ClipImportSummary
             {
-                TotalDiscovered = media.Count, Imported = imported,
-                AlreadyIndexed = already, Ignored = skipped, Failed = failed,
+                TotalDiscovered = media.Count, Imported = Volatile.Read(ref imported),
+                AlreadyIndexed = already, Ignored = skipped, Failed = Volatile.Read(ref failed),
                 ScanLimitReached = discovery.ScanLimitReached,
                 ScanLimitDescription = discovery.LimitDescription
             };
@@ -466,6 +488,8 @@ public sealed class ClipStorage
                     _ignoredImportedPaths.Add(key);
                     _clips.Remove(clip);
                 });
+                IndexRemoveLocked(clip);
+                DeleteCacheFiles(clip);
                 return true;
             }
 
@@ -484,8 +508,12 @@ public sealed class ClipStorage
             {
                 try { File.Delete(clip.ExportedFilePath); } catch { }
             }
-            _clips.Remove(clip);
-            SaveIndexLocked();
+            int index = _clips.IndexOf(clip);
+            _clips.RemoveAt(index);
+            try { SaveIndexLocked(); }
+            catch { _clips.Insert(index, clip); throw; }
+            IndexRemoveLocked(clip);
+            DeleteCacheFiles(clip);
             return true;
         }
     }
@@ -498,7 +526,8 @@ public sealed class ClipStorage
             {
                 wFunc = FoDelete,
                 pFrom = path + '\0' + '\0',
-                fFlags = FofAllowUndo | FofNoConfirmation
+                fFlags = (short)(FofAllowUndo | FofNoConfirmation | FofNoErrorUi |
+                                 FofSilent | FofWantNukeWarning)
             };
             return SHFileOperation(ref shf) == 0 &&
                    !shf.fAnyOperationsAborted && !File.Exists(path);
@@ -507,8 +536,52 @@ public sealed class ClipStorage
     }
 
     private ClipMetadata? FindByPathLocked(string path) =>
-        _clips.FirstOrDefault(c => ClipLibraryPaths.FileComparer.Equals(
-            SafeNormalize(c.OriginalFilePath), path));
+        _pathIndex.TryGetValue(path, out var clip) ? clip : null;
+
+    /// <summary>Case-insensitive O(1) lookup by full original path.</summary>
+    public ClipMetadata? FindByPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        string key = SafeNormalize(path);
+        lock (_lock) return FindByPathLocked(key);
+    }
+
+    private void IndexSetLocked(ClipMetadata clip)
+    {
+        IndexRemoveLocked(clip);
+        string key = SafeNormalize(clip.OriginalFilePath);
+        _pathIndex[key] = clip;
+        _pathKeyById[clip.Id] = key;
+    }
+
+    private void IndexRemoveLocked(ClipMetadata clip)
+    {
+        if (!_pathKeyById.Remove(clip.Id, out var key)) return;
+        if (_pathIndex.TryGetValue(key, out var held) && held.Id == clip.Id)
+            _pathIndex.Remove(key);
+    }
+
+    private void RebuildIndexLocked()
+    {
+        _pathIndex.Clear();
+        _pathKeyById.Clear();
+        foreach (var c in _clips) IndexSetLocked(c);
+    }
+
+    private IEnumerable<string> CacheFilesFor(ClipMetadata clip)
+    {
+        yield return ClipLibraryPaths.ThumbnailPathFor(_root, clip.Id);
+        yield return ClipLibraryPaths.SpritePathFor(_root, clip.Id);
+        if (!string.IsNullOrWhiteSpace(clip.ThumbnailPath) && IsWithin(
+                SafeNormalize(clip.ThumbnailPath), SafeNormalize(_thumbnailsDir)))
+            yield return clip.ThumbnailPath;
+    }
+
+    private void DeleteCacheFiles(ClipMetadata clip)
+    {
+        foreach (var file in CacheFilesFor(clip))
+            try { if (File.Exists(file)) File.Delete(file); } catch { }
+    }
 
     private static string SafeNormalize(string path)
     {
@@ -574,6 +647,7 @@ public sealed class ClipStorage
                 // A later bad record cannot leave a partially loaded index that
                 // appears complete. Existing recovery guards preserve raw bytes.
                 _clips.AddRange(validated);
+                foreach (var c in validated) IndexSetLocked(c);
                 if (fromBackup)
                 {
                     // Only a fully validated backup replaces the damaged primary, so

@@ -40,10 +40,10 @@ public static class ReadyShareFile
                 ShareExportNaming.ForOriginal(selected.OriginalFilePath, targetMb, selected.ExportAspectPreset),
                 StringComparison.OrdinalIgnoreCase)) return false;
 
+            var trim = TrimValidator.Normalize(selected.TrimStartSeconds,
+                selected.TrimEndSeconds, selected.DurationSeconds);
             string fingerprint = ExportFingerprint.Compute(
-                selected.OriginalFilePath, selected.TrimStartSeconds,
-                selected.TrimEndSeconds > 0
-                    ? selected.TrimEndSeconds : selected.DurationSeconds,
+                selected.OriginalFilePath, trim.Start, trim.End,
                 selected.AudioTracks, targetMb, selected.ExportAspectPreset);
 
             if (!string.Equals(fingerprint, selected.LastExportFingerprint,

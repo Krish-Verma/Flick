@@ -15,6 +15,22 @@ public static class TrimValidator
 {
     public const double EPSILON_SECONDS = 0.05;
 
+    /// <summary>
+    /// The trim actually used for export and share-readiness: negative start
+    /// clamps to 0, a missing end means "to the end", and an end past the
+    /// duration clamps to it. Never throws; callers that need strict
+    /// rejection use <see cref="Validate"/>.
+    /// </summary>
+    public static (double Start, double End) Normalize(double start, double end, double duration)
+    {
+        var validated = Validate(start, end, duration);
+        if (validated.IsValid) return (validated.ValidatedStart, validated.ValidatedEnd);
+        if (!double.IsFinite(start) || start < 0.0) start = 0.0;
+        if (!double.IsFinite(end) || end <= 0.0 || (double.IsFinite(duration) && duration > 0.0 && end > duration))
+            end = double.IsFinite(duration) && duration > 0.0 ? duration : 0.0;
+        return (start, end);
+    }
+
     public static TrimValidationResult Validate(double startSec, double endSec, double originalDuration)
     {
         if (!double.IsFinite(startSec) || !double.IsFinite(endSec) ||

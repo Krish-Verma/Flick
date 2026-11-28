@@ -35,6 +35,7 @@ public class ClipExporter
     private readonly string _ffmpegPath;
     private readonly MediaProber _prober;
     private static readonly SemaphoreSlim ExportGate = new(1, 1);
+    private static double _verifyMediaSeconds; // media length of the export in flight
 
     public ClipExporter(string? ffmpegPath = null, MediaProber? prober = null)
     {
@@ -82,6 +83,7 @@ public class ClipExporter
         double startSec = trimRes.ValidatedStart;
         double endSec = trimRes.ValidatedEnd;
         double duration = trimRes.ValidatedDuration;
+        _verifyMediaSeconds = duration; // guarded by ExportGate
 
         string fingerprint = ExportFingerprint.Compute(
             clip.OriginalFilePath,
@@ -308,6 +310,10 @@ public class ClipExporter
             AttemptsUsed = attempt
         };
         }
+        catch (TimeoutException ex)
+        {
+            return new ExportResult { Success = false, ErrorMessage = ex.Message };
+        }
         finally
         {
             if (!string.IsNullOrEmpty(temporaryFileToDelete))
@@ -408,7 +414,8 @@ public class ClipExporter
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
             throw new InvalidOperationException("Failed to confine FFmpeg encode worker");
         }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        using var timeout = new CancellationTokenSource(ProcessTimeout.ForMedia(
+            durationSec, TimeSpan.FromMinutes(2), 6, TimeSpan.FromMinutes(60)));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         Task<string> stderr = proc.StandardError.ReadToEndAsync(linked.Token);
         using var registration = linked.Token.Register(() =>
@@ -422,11 +429,11 @@ public class ClipExporter
             await stderr;
             return proc.ExitCode == 0;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            ct.ThrowIfCancellationRequested();
-            return false;
+            if (ProcessTimeout.IsCallerCancellation(ex, ct)) throw;
+            throw new TimeoutException("The export timed out before FFmpeg finished encoding.");
         }
     }
 
@@ -449,7 +456,8 @@ public class ClipExporter
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
             throw new InvalidOperationException("Failed to confine FFmpeg validation worker");
         }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using var timeout = new CancellationTokenSource(ProcessTimeout.ForMedia(
+            _verifyMediaSeconds, TimeSpan.FromMinutes(1), 2, TimeSpan.FromMinutes(20)));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         using var registration = linked.Token.Register(() =>
         {
@@ -461,6 +469,11 @@ public class ClipExporter
             string err = await proc.StandardError.ReadToEndAsync(linked.Token);
             await proc.WaitForExitAsync(linked.Token);
             return proc.ExitCode == 0 && string.IsNullOrWhiteSpace(err);
+        }
+        catch (OperationCanceledException ex)
+        {
+            if (ProcessTimeout.IsCallerCancellation(ex, ct)) throw;
+            throw new TimeoutException("The export timed out while checking the finished file.");
         }
         catch
         {

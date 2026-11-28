@@ -100,6 +100,12 @@ public class MediaProber
             await proc.WaitForExitAsync(linked.Token);
             _ = await stderr;
         }
+        catch (OperationCanceledException ex) when (!ProcessTimeout.IsCallerCancellation(ex, cancellationToken))
+        {
+            // Internal timeout, not a user cancel: report an unusable probe so one
+            // slow file cannot abort a whole folder import. Cleanup still runs below.
+            return new ProbeResult { IsValid = false, ErrorMessage = "ffprobe timed out" };
+        }
         finally
         {
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
@@ -292,6 +298,8 @@ public class MediaProber
             using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             try { await proc.WaitForExitAsync(cleanup.Token); }
             catch (OperationCanceledException) { throw new MediaWorkerExitUnconfirmedException("Thumbnail worker exit could not be confirmed within five seconds."); }
+            // A killed worker may leave a partial JPEG behind; never cache it.
+            try { if (File.Exists(outputThumbnailPath)) File.Delete(outputThumbnailPath); } catch { }
             cancellationToken.ThrowIfCancellationRequested();
             throw new TimeoutException("Thumbnail generation reached its time limit.");
         }
