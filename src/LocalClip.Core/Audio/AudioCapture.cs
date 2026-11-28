@@ -45,6 +45,30 @@ public sealed record CaptureAudioStatus(string RequestedMode, string ActualMode,
 public static class AudioCapturePolicy
 {
     public static bool IsSeparated(AppSettings settings) => string.Equals(settings.AudioMode, "Separated", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Automatic game audio for one replay session. Changes only the given
+    /// transient settings copy, never persisted preferences. Applies only when the
+    /// user has not chosen a Game source: System Audio, or Separated with an
+    /// empty Game role. An explicit Game source always wins. Returns true when
+    /// the copy now records the recognised process on the Game track.
+    /// </summary>
+    public static bool TryApplyAutomaticGameAudio(AppSettings transient, AudioProcessIdentity? game, bool separateAutomatically)
+    {
+        if (!separateAutomatically || game is not { IsComplete: true }) return false;
+        bool separated = IsSeparated(transient);
+        if (separated && transient.GameAudioSource != null) return false;
+        if (separated && transient.VoiceAudioSource?.ProcessId == game.ProcessId) return false;
+        if (!separated)
+        {
+            // A Voice identity left over from an earlier Separated setup was
+            // never chosen for System Audio recordings; do not revive it.
+            transient.VoiceAudioSource = null;
+            transient.AudioMode = "Separated";
+        }
+        transient.GameAudioSource = game;
+        return true;
+    }
     public static void Validate(AppSettings settings)
     {
         if (!IsSeparated(settings) && !string.Equals(settings.AudioMode, "SystemFallback", StringComparison.OrdinalIgnoreCase))

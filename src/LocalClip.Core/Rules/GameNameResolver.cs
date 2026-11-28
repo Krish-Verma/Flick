@@ -98,21 +98,7 @@ public static class GameNameResolver
         string exeName = Path.GetFileName((exe ?? "").Trim().Replace('\\', '/'));
         string title = windowTitle ?? "";
 
-        if (exeName.Length > 0)
-        {
-            if (JavaHosts.Contains(exeName))
-            {
-                if (title.Contains("Minecraft", StringComparison.OrdinalIgnoreCase)) return "Minecraft";
-            }
-            else if (exeName.Equals("Discovery.exe", StringComparison.OrdinalIgnoreCase))
-            {
-                if (title.Contains("FINALS", StringComparison.OrdinalIgnoreCase)) return "The Finals";
-            }
-            else if (Known.TryGetValue(exeName, out var friendly))
-            {
-                return friendly;
-            }
-        }
+        if (TryGetKnownName(exeName, title, out var friendly)) return friendly;
 
         string stem = exeName.Length > 0 ? Path.GetFileNameWithoutExtension(exeName) : "";
         string cleaned = CleanTitle(title);
@@ -124,6 +110,31 @@ public static class GameNameResolver
         }
 
         return stem;
+    }
+
+    /// <summary>
+    /// True only for the built-in, certain exe map (plus the title-gated Java
+    /// and Discovery hosts). Title cleaning and exe-stem fallbacks never count.
+    /// </summary>
+    public static bool TryGetKnownName(string exe, string windowTitle, out string name)
+    {
+        name = "";
+        string exeName = Path.GetFileName((exe ?? "").Trim().Replace('\\', '/'));
+        string title = windowTitle ?? "";
+        if (exeName.Length == 0) return false;
+        if (JavaHosts.Contains(exeName))
+        {
+            if (title.Contains("Minecraft", StringComparison.OrdinalIgnoreCase)) name = "Minecraft";
+        }
+        else if (exeName.Equals("Discovery.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (title.Contains("FINALS", StringComparison.OrdinalIgnoreCase)) name = "The Finals";
+        }
+        else if (Known.TryGetValue(exeName, out var friendly))
+        {
+            name = friendly;
+        }
+        return name.Length > 0;
     }
 
     private static string CleanTitle(string title)

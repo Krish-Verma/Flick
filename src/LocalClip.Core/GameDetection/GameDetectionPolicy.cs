@@ -37,7 +37,7 @@ public enum GameScanStatus { Complete, Unavailable, Truncated }
 public sealed record GameWindowSnapshot(GameScanStatus Status, IReadOnlyList<GameWindowObservation> Windows);
 public enum GameDetectionReason { Disabled, NoProfiles, InvalidProfiles, Unavailable, NoMatch, Ineligible, Ambiguous, Suppressed, Eligible }
 public sealed record GameDetectionDecision(GameDetectionReason Reason, ApprovedGameProfile? Profile = null,
-    GameWindowObservation? Window = null)
+    GameWindowObservation? Window = null, RecognizedGame? Game = null)
 {
     public string StatusText => Reason switch
     {

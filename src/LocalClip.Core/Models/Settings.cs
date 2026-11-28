@@ -17,7 +17,12 @@ public record SaveLengthHotkey
 public class AppSettings
 {
     public int SchemaVersion { get; set; } = 4;
+    // Master switch for zero-setup game detection (Flick 1.1). No approved
+    // profile is required: the foreground game is recognised automatically.
     public bool GameDetectionEnabled { get; set; }
+    // Mirrors GameDetectionEnabled: one switch with two names, so they can
+    // never disagree. Turned on in first-run setup.
+    public bool AutoStartReplayForGames { get => GameDetectionEnabled; set => GameDetectionEnabled = value; }
     public System.Collections.Generic.List<ApprovedGameProfile> ApprovedGameProfiles { get; set; } = new();
 
     // Capture Target
@@ -46,6 +51,10 @@ public class AppSettings
     public string SystemAudioDeviceId { get; set; } = "default";
     public LocalClip.Core.Audio.AudioProcessIdentity? GameAudioSource { get; set; }
     public LocalClip.Core.Audio.AudioProcessIdentity? VoiceAudioSource { get; set; }
+    // "Record game audio separately": automatic replay for a recognised game
+    // uses that game's process for the Game role, for that session only, unless
+    // the user picked a Game source. Never written back to GameAudioSource.
+    public bool SeparateGameAudioAutomatically { get; set; } = true;
     // Legacy PID fields are retained for loading old files, never used as consent.
     public int GameProcessId { get; set; } = 0;
     public int DiscordProcessId { get; set; } = 0;
@@ -239,12 +248,19 @@ public class AppSettings
                 repaired = true;
             }
 
+            // Flick 1.1: AutoStartReplayForGames mirrors GameDetectionEnabled.
+            // If either is true in the file, both are on (subject to the checks below).
+            if (IsTrue(document.RootElement, "GameDetectionEnabled") || IsTrue(document.RootElement, "AutoStartReplayForGames"))
+                loaded.GameDetectionEnabled = true;
+
             bool validGameSchema = document.RootElement.TryGetProperty("SchemaVersion", out var gameSchema) &&
                 gameSchema.TryGetInt32(out int schema) && schema == 4;
             bool duplicateGameKeys = document.RootElement.EnumerateObject().Count(property => property.Name == "GameDetectionEnabled") > 1 ||
-                document.RootElement.EnumerateObject().Count(property => property.Name == "ApprovedGameProfiles") > 1;
-            if (!validGameSchema || duplicateGameKeys || !GameDetectionPolicy.ValidateProfiles(loaded.ApprovedGameProfiles, out _) ||
-                (loaded.GameDetectionEnabled && !loaded.ApprovedGameProfiles.Any(profile => profile.Enabled)))
+                document.RootElement.EnumerateObject().Count(property => property.Name == "ApprovedGameProfiles") > 1 ||
+                document.RootElement.EnumerateObject().Count(property => property.Name == "AutoStartReplayForGames") > 1;
+            // Zero-setup detection no longer needs an approved profile, so an
+            // enabled switch with no profiles is a valid configuration.
+            if (!validGameSchema || duplicateGameKeys || !GameDetectionPolicy.ValidateProfiles(loaded.ApprovedGameProfiles, out _))
             {
                 bool hadGameConfiguration = loaded.GameDetectionEnabled || loaded.ApprovedGameProfiles?.Count > 0;
                 loaded.GameDetectionEnabled = false;
@@ -278,6 +294,9 @@ public class AppSettings
             return fallback;
         }
     }
+
+    private static bool IsTrue(JsonElement root, string name) =>
+        root.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;
 
     public void Save() => SaveToFile(GetSettingsFilePath());
 
