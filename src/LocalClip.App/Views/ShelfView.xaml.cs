@@ -36,6 +36,7 @@ public partial class ShelfView : UserControl
     private ShelfCardItem? _quickLookItem;
     private ImageBrush? _quickLookBrush;
     private int _quickLookGeneration;
+    private ShelfCardItem? _collapseOnRelease;
 
     public ShelfView()
     {
@@ -93,8 +94,19 @@ public partial class ShelfView : UserControl
         bool ctrl = modifiers.HasFlag(ModifierKeys.Control), shift = modifiers.HasFlag(ModifierKeys.Shift);
         // A plain press on a card that is already part of a multi-selection keeps the
         // selection so the group can be acted on; anything else follows Explorer rules.
-        if (!ctrl && !shift && item.IsSelected && _shelf.HasMultiSelection) return;
+        if (!ctrl && !shift && item.IsSelected && _shelf.HasMultiSelection)
+        {
+            _collapseOnRelease = item; // Collapses to this card on release unless a drag starts.
+            return;
+        }
+        _collapseOnRelease = null;
         _shelf.Click(item, ctrl, shift);
+    }
+
+    internal void OnCardReleased(ShelfCardItem item)
+    {
+        if (ReferenceEquals(_collapseOnRelease, item)) _shelf?.SelectOnly(item);
+        _collapseOnRelease = null;
     }
 
     internal void OnCardContext(ClipCard card, ShelfCardItem item)
@@ -112,6 +124,7 @@ public partial class ShelfView : UserControl
     /// </summary>
     internal void OnCardDragged(ClipCard card, ShelfCardItem item)
     {
+        _collapseOnRelease = null;
         if (_shelf == null) return;
         if (!_shelf.TryGetReady(item, out string path))
         {
@@ -146,7 +159,7 @@ public partial class ShelfView : UserControl
         var targets = ActionTargets();
         switch (e.Key)
         {
-            case Key.C when modifiers == ModifierKeys.Control && targets.Count > 0:
+            case Key.C when modifiers == ModifierKeys.Control && onCard && targets.Count > 0:
                 _ = _shelf.CopyAsync(targets);
                 e.Handled = true;
                 return;
@@ -154,12 +167,12 @@ public partial class ShelfView : UserControl
                 _shelf.SelectAll();
                 e.Handled = true;
                 return;
-            case Key.Delete when modifiers == ModifierKeys.None && targets.Count > 0:
+            case Key.Delete when modifiers == ModifierKeys.None && onCard && targets.Count > 0:
                 _shelf.BeginDelete(targets);
                 FocusPrimarySoon();
                 e.Handled = true;
                 return;
-            case Key.F2 when modifiers == ModifierKeys.None && _shelf.PrimaryItem is { } renamed:
+            case Key.F2 when modifiers == ModifierKeys.None && onCard && _shelf.PrimaryItem is { } renamed:
                 Rename(renamed);
                 e.Handled = true;
                 return;

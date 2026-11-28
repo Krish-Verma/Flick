@@ -186,7 +186,13 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     public bool HasMultiSelection => SelectedCount > 1;
     public string SelectionSummary => $"{SelectedCount} selected";
     public string SortLabel => _vm.LibrarySort switch { "Recently Exported" => "Recently exported", var sort => sort };
-    public bool ShowFirstRun { get => _showFirstRun; private set { if (Set(ref _showFirstRun, value)) Raise(nameof(ShowEmptyState)); } }
+    public bool ShowFirstRun
+    {
+        get => _showFirstRun;
+        private set { if (Set(ref _showFirstRun, value)) { Raise(nameof(ShowEmptyState)); Raise(nameof(ShowToolbar)); } }
+    }
+    /// <summary>The toolbar and rows give way to the first-run card (prototype "First run").</summary>
+    public bool ShowToolbar => !_showFirstRun;
     public bool ShowEmptyState => _vm.LibraryIsEmpty && !_showFirstRun;
     public bool HasPendingDeletes => _pendingDelete.Count > 0;
     public string SnackbarText { get => _snackbarText; private set => Set(ref _snackbarText, value); }

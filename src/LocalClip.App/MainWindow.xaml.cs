@@ -141,6 +141,13 @@ public partial class MainWindow : Window
         ShelfPanel.ClearSearchRequested += () => ClearClipSearch_Click(this, new RoutedEventArgs());
         ShelfPanel.SettingsRequested += category => OpenSettings(category);
         ShelfPanel.FirstRunStartRequested += OnFirstRunStart;
+        _shelf.PropertyChanged += (_, args) =>
+        {
+            // First run has no search yet (prototype "First run").
+            if (args.PropertyName == nameof(ShelfViewModel.ShowFirstRun))
+                SearchHost.Visibility = _shelf.ShowFirstRun ? Visibility.Collapsed : Visibility.Visible;
+        };
+        SearchHost.Visibility = _shelf.ShowFirstRun ? Visibility.Collapsed : Visibility.Visible;
         EditorPanel.Initialize(_vm, () => _quitInProgress || _updateInstallInProgress);
         EditorPanel.BackRequested += ShowShelf;
         EditorPanel.ClipDeleted += () => { if (_vm.SelectedClip == null) ShowShelf(); };

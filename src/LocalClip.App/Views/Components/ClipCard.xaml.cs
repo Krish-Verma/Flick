@@ -43,6 +43,11 @@ public partial class ClipCard : UserControl
         MouseLeave += (_, _) => UpdateChrome();
         PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDown;
         PreviewMouseMove += OnPreviewMouseMove;
+        PreviewMouseLeftButtonUp += (_, e) =>
+        {
+            _pressPoint = null;
+            if (_item != null && !IsWithin(e.OriginalSource as DependencyObject, BtnStar)) Owner?.OnCardReleased(_item);
+        };
         PreviewMouseRightButtonDown += (_, _) => { if (_item != null) Owner?.OnCardContext(this, _item); };
         GotKeyboardFocus += (_, _) => UpdateChrome();
         LostKeyboardFocus += (_, _) => UpdateChrome();
