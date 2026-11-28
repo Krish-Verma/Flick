@@ -174,6 +174,7 @@ public partial class SettingsStagingTests
                     LibraryObservationAssertions.Settle(vm); // Constructor metadata is loaded; pump its read-only presentation work.
                     Assert.False(vm.DiagnosticsInitialized); // Unshown windows must not open a journal.
                     vm.Settings.ShowClipSavedOverlay = false; // No test desktop toast.
+                    vm.Settings.FailureSoundEnabled = false; // No failure sound from the synthetic failed save.
                     var saveButton = Assert.IsType<Button>(window.FindName("BtnSaveReplay"));
                     var updateCaptureUi = typeof(MainWindow).GetMethod(
                         "UpdateStatusBadgeColor", BindingFlags.NonPublic | BindingFlags.Instance)!;

@@ -1,9 +1,17 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
+using LocalClip.Core.Models;
 using System.Windows.Input;
 using System.Windows.Interop;
 
 namespace LocalClip.App.Hotkeys;
+
+public enum HotkeyFailureKind { InUse, Invalid, Duplicate }
+
+/// <summary>One shortcut Flick could not register, for the banner and the Shortcuts page.</summary>
+public sealed record HotkeyRegistrationFailure(string Action, string Chord, HotkeyFailureKind Kind, string Message);
 
 public class HotkeyManager : IDisposable
 {
@@ -30,6 +38,7 @@ public class HotkeyManager : IDisposable
                 // Dropping WM_HOTKEY is insufficient: Windows still consumes
                 // the registered chord before the shortcut field can see it.
                 ClearRegistrations(clearConfiguration: false);
+                ClearExtraRegistrations();
                 return;
             }
 
@@ -53,6 +62,27 @@ public class HotkeyManager : IDisposable
     public event Action? OnCaptureToggleHotkeyPressed;
     public event Action? OnSaveReplayHotkeyPressed;
     public event Action<string>? ShortcutRestoreFailed;
+    /// <summary>An extra save-length shortcut: save the whole buffer, then trim to the last N seconds.</summary>
+    public event Action<int>? OnSaveLengthHotkeyPressed;
+    public event Action? OnMarkMomentHotkeyPressed;
+    public event Action? OnRewindHotkeyPressed;
+
+    public const string ToggleAction = "Start/stop replay";
+    public const string SaveAction = "Save clip";
+    public const string MarkMomentAction = "Mark moment";
+    public const string RewindAction = "Rewind";
+    public static string SaveLengthAction(int seconds) => $"Save last {seconds} s";
+
+    private sealed class ExtraHotkey
+    {
+        public required string Action { get; init; }
+        public required string Chord { get; init; }
+        public required System.Action Handler { get; init; }
+        public int Id { get; set; }
+        public HotkeyRegistrationFailure? Failure { get; set; }
+    }
+
+    private readonly List<ExtraHotkey> _extras = new();
 
     private int _toggleId = 0;
     private int _saveId = 0;
@@ -149,7 +179,8 @@ public class HotkeyManager : IDisposable
         bool toggleRestored = toggle == null || RegisterToggleHotkey(toggle, out _);
         // Restore the other key even when one was claimed by another app.
         bool saveRestored = save == null || RegisterSaveHotkey(save, out _);
-        return toggleRestored && saveRestored;
+        bool extrasRestored = RegisterExtras();
+        return toggleRestored && saveRestored && extrasRestored;
     }
 
     private void ClearRegistrations(bool clearConfiguration = true)
@@ -158,6 +189,87 @@ public class HotkeyManager : IDisposable
         if (_saveId != 0) UnregisterHotKey(_hwnd, _saveId);
         _toggleId = _saveId = 0;
         if (clearConfiguration) _toggleHotkey = _saveHotkey = null;
+    }
+
+    /// <summary>
+    /// Registers the optional shortcuts: up to two save-length chords, Mark moment and
+    /// Rewind. Each registers independently, so one chord taken by another app never
+    /// blocks the others. Empty chords are skipped. Returns the per-chord failures.
+    /// </summary>
+    public IReadOnlyList<HotkeyRegistrationFailure> ConfigureExtras(
+        IReadOnlyList<SaveLengthHotkey>? saveLengths, string? markMoment, string? rewind)
+    {
+        if (_disposed) return Array.Empty<HotkeyRegistrationFailure>();
+        ClearExtraRegistrations();
+        _extras.Clear();
+        foreach (var hotkey in (saveLengths ?? Array.Empty<SaveLengthHotkey>()).Take(AppSettings.MaxExtraSaveHotkeys))
+        {
+            if (hotkey == null || string.IsNullOrWhiteSpace(hotkey.Chord)) continue;
+            int seconds = hotkey.Seconds;
+            _extras.Add(new ExtraHotkey { Action = SaveLengthAction(seconds), Chord = hotkey.Chord.Trim(),
+                Handler = () => OnSaveLengthHotkeyPressed?.Invoke(seconds) });
+        }
+        if (!string.IsNullOrWhiteSpace(markMoment))
+            _extras.Add(new ExtraHotkey { Action = MarkMomentAction, Chord = markMoment.Trim(),
+                Handler = () => OnMarkMomentHotkeyPressed?.Invoke() });
+        if (!string.IsNullOrWhiteSpace(rewind))
+            _extras.Add(new ExtraHotkey { Action = RewindAction, Chord = rewind.Trim(),
+                Handler = () => OnRewindHotkeyPressed?.Invoke() });
+        if (!_isShortcutEditing) RegisterExtras();
+        return ExtraFailures;
+    }
+
+    public IReadOnlyList<HotkeyRegistrationFailure> ExtraFailures =>
+        _extras.Where(extra => extra.Failure != null).Select(extra => extra.Failure!).ToArray();
+
+    /// <summary>The optional shortcuts that are currently registered with Windows.</summary>
+    public IReadOnlyList<string> RegisteredExtraHotkeys =>
+        _extras.Where(extra => extra.Id != 0).Select(extra => extra.Chord).ToArray();
+
+    private bool RegisterExtras()
+    {
+        if (_disposed || _isShortcutEditing) return true;
+        bool allRegistered = true;
+        for (int i = 0; i < _extras.Count; i++)
+        {
+            var extra = _extras[i];
+            if (extra.Id != 0) continue;
+            extra.Failure = null;
+            if (!ParseHotkey(extra.Chord, out uint modifiers, out uint vk))
+            {
+                extra.Failure = new(extra.Action, extra.Chord, HotkeyFailureKind.Invalid, $"{extra.Chord} can't be used as a shortcut.");
+                allRegistered = false;
+                continue;
+            }
+            bool duplicate = (_toggleHotkey != null && AreEquivalentHotkeys(extra.Chord, _toggleHotkey)) ||
+                (_saveHotkey != null && AreEquivalentHotkeys(extra.Chord, _saveHotkey)) ||
+                _extras.Take(i).Any(earlier => AreEquivalentHotkeys(earlier.Chord, extra.Chord));
+            if (duplicate)
+            {
+                extra.Failure = new(extra.Action, extra.Chord, HotkeyFailureKind.Duplicate,
+                    $"{extra.Chord} is already used by another Flick shortcut.");
+                allRegistered = false;
+                continue;
+            }
+            int candidate = ++_currentId;
+            if (!RegisterHotKey(_hwnd, candidate, modifiers | MOD_NOREPEAT, vk))
+            {
+                extra.Failure = new(extra.Action, extra.Chord, HotkeyFailureKind.InUse, $"{extra.Chord} is used by another app.");
+                allRegistered = false;
+                continue;
+            }
+            extra.Id = candidate;
+        }
+        return allRegistered;
+    }
+
+    private void ClearExtraRegistrations()
+    {
+        foreach (var extra in _extras)
+        {
+            if (extra.Id != 0) UnregisterHotKey(_hwnd, extra.Id);
+            extra.Id = 0;
+        }
     }
 
     public static bool AreEquivalentHotkeys(string left, string right) =>
@@ -224,6 +336,11 @@ public class HotkeyManager : IDisposable
                 OnSaveReplayHotkeyPressed?.Invoke();
                 handled = true;
             }
+            else if (_extras.FirstOrDefault(extra => extra.Id == id) is { } extra)
+            {
+                extra.Handler();
+                handled = true;
+            }
         }
         return IntPtr.Zero;
     }
@@ -234,6 +351,8 @@ public class HotkeyManager : IDisposable
         _disposed = true;
         _isShortcutEditing = false;
         ClearRegistrations();
+        ClearExtraRegistrations();
+        _extras.Clear();
         _source?.RemoveHook(HwndHook);
         _source = null;
         _hwnd = IntPtr.Zero;

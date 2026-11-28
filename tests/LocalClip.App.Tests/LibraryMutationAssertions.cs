@@ -57,7 +57,8 @@ internal static class LibraryMutationAssertions
         Set(vm, "_captureHost", fixture.Client);
         string saved = Path.Combine(fixture.Root, "settings.json");
         vm.Settings.SaveToFile(saved); byte[] before = File.ReadAllBytes(saved);
-        Set(vm, "_persistSourceSelection", (Action<AppSettings>)(_ => throw new IOException("Owned fixture disk failure")));
+        // Source changes commit through the settings service's reviewed-save path.
+        Set(Get(vm, "_settingsService"), "_reviewedSave", (Action<AppSettings>)(_ => throw new IOException("Owned fixture disk failure")));
         vm.ConfirmTargetReset = () => true;
         Pump(vm.StartCaptureAsync()); fixture.StopTimers();
         Assert.True(vm.IsCaptureActive);
@@ -282,7 +283,7 @@ internal static class LibraryMutationAssertions
         {
             var seed = new AppSettings { OriginalsFolder = Path.Combine(Root, "Originals"), ExportsFolder = Path.Combine(Root, "Exports"),
                 TempFolder = Path.Combine(Root, "Temp"), MonitorIndex = 7, MonitorDevice = "fixture-monitor-id", DiscordTargetSizeMb = 2,
-                ShowClipSavedOverlay = false, PlayClipSavedSound = false };
+                ShowClipSavedOverlay = false, PlayClipSavedSound = false, FailureSoundEnabled = false };
             foreach (string path in new[] { seed.OriginalsFolder, seed.ExportsFolder, seed.TempFolder }) Directory.CreateDirectory(path);
             var constructor = typeof(MainViewModel).GetConstructor(Hidden, null, [typeof(AppSettings), typeof(string)], null)
                 ?? throw new InvalidOperationException("Owned MainViewModel(AppSettings, metadataDirectory) constructor is missing.");

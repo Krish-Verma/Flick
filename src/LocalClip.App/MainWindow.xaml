@@ -31,13 +31,14 @@
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
             <RowDefinition Height="{StaticResource Flick.GridLength.CaptureBar}"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <!-- Single slim navigation rail; Settings opens existing preferences
              until the dedicated settings layout is implemented in Slice 5. -->
-        <Border Grid.Column="0" Grid.RowSpan="3" Background="{DynamicResource Flick.Brush.Surface}" BorderBrush="{DynamicResource Flick.Brush.Divider}" BorderThickness="0,0,1,0" Padding="11,14">
+        <Border Grid.Column="0" Grid.RowSpan="4" Background="{DynamicResource Flick.Brush.Surface}" BorderBrush="{DynamicResource Flick.Brush.Divider}" BorderThickness="0,0,1,0" Padding="11,14">
             <DockPanel LastChildFill="False">
                 <Image DockPanel.Dock="Top" Style="{StaticResource Flick.Image.BrandMark}" Width="38" Height="38" Margin="0,0,0,21" ToolTip="Flick — Your Clips"/>
                 <Button DockPanel.Dock="Top" x:Name="BtnNavClips" Style="{StaticResource Flick.Button.Icon}" Click="BtnNavClips_Click" AutomationProperties.Name="Your Clips" Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="Transparent" ToolTip="Your Clips">
@@ -97,7 +98,40 @@
         </Border>
 
         <!-- Main Body: Gallery & Editor -->
-        <Grid x:Name="WorkspaceContentGrid" Grid.Row="1" Grid.Column="1">
+        <!-- Interim banner strip (spec 5.6): shows the top BannerService item. Task 10 replaces it. -->
+        <Border x:Name="BannerStrip" Grid.Row="1" Grid.Column="1" DataContext="{Binding TopBanner}" Padding="14,6" BorderThickness="0,0,0,1"
+                BorderBrush="{DynamicResource Flick.Brush.Divider}" Background="{DynamicResource Flick.Brush.Raised}"
+                AutomationProperties.LiveSetting="Assertive" AutomationProperties.Name="{Binding Text}">
+            <Border.Style>
+                <Style TargetType="Border">
+                    <Style.Triggers>
+                        <DataTrigger Binding="{Binding}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                    </Style.Triggers>
+                </Style>
+            </Border.Style>
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Ellipse Width="8" Height="8" Margin="0,0,10,0" VerticalAlignment="Center">
+                    <Ellipse.Style>
+                        <Style TargetType="Ellipse">
+                            <Setter Property="Fill" Value="{DynamicResource Flick.Brush.Accent}"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding KindName}" Value="Warning"><Setter Property="Fill" Value="{DynamicResource Flick.Brush.Warning}"/></DataTrigger>
+                                <DataTrigger Binding="{Binding KindName}" Value="Danger"><Setter Property="Fill" Value="{DynamicResource Flick.Brush.Danger}"/></DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Ellipse.Style>
+                </Ellipse>
+                <TextBlock Grid.Column="1" Text="{Binding Text}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Style="{StaticResource Flick.Text.Body}"/>
+                <Button x:Name="BtnBannerAction" Grid.Column="2" Content="{Binding ActionLabel}" Click="BtnBannerAction_Click" Margin="12,0,0,0"
+                        Style="{StaticResource Flick.Button.Secondary}" AutomationProperties.Name="{Binding ActionLabel}"
+                        Visibility="{Binding HasAction, Converter={StaticResource BoolToVis}}"/>
+                <Button x:Name="BtnBannerDismiss" Grid.Column="3" Content="✕" Click="BtnBannerDismiss_Click" Margin="6,0,0,0"
+                        Style="{StaticResource Flick.Button.Subtle}" ToolTip="Dismiss" AutomationProperties.Name="Dismiss banner"/>
+            </Grid>
+        </Border>
+
+        <Grid x:Name="WorkspaceContentGrid" Grid.Row="2" Grid.Column="1">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="ClipLibraryColumn" Width="286" MinWidth="0"/> <!-- Library / compact -->
                 <ColumnDefinition x:Name="LibrarySplitterColumn" Width="4"/> <!-- Only split mode -->
@@ -611,12 +645,12 @@
 
         <!-- R1: Settings/Folders are hosted in the same Flick window.
              Pages are created lazily and removed on navigation. -->
-        <Border x:Name="WorkspacePageLayer" Grid.Row="1" Grid.Column="1" Visibility="Collapsed" Panel.ZIndex="10" Background="{DynamicResource Flick.Brush.Canvas}">
+        <Border x:Name="WorkspacePageLayer" Grid.Row="2" Grid.Column="1" Visibility="Collapsed" Panel.ZIndex="10" Background="{DynamicResource Flick.Brush.Canvas}">
             <ContentControl x:Name="WorkspacePageHost" Focusable="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
         </Border>
 
         <!-- Same-window health disclosure: errors survive footer and host changes. -->
-        <Border x:Name="RecordingHealthPanel" Grid.Row="1" Grid.Column="1" Panel.ZIndex="30" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top" MaxWidth="460" MaxHeight="470" Margin="12" Padding="18" Background="{DynamicResource Flick.Brush.Raised}" CornerRadius="12" KeyboardNavigation.TabNavigation="Cycle">
+        <Border x:Name="RecordingHealthPanel" Grid.Row="2" Grid.Column="1" Panel.ZIndex="30" Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Top" MaxWidth="460" MaxHeight="470" Margin="12" Padding="18" Background="{DynamicResource Flick.Brush.Raised}" CornerRadius="12" KeyboardNavigation.TabNavigation="Cycle">
             <DockPanel LastChildFill="True">
                 <Grid x:Name="RecordingHealthHeader" DockPanel.Dock="Top" Margin="0,0,0,12">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -650,7 +684,7 @@
         </Border>
 
         <!-- Bottom Status Bar -->
-        <Border x:Name="AppStatusBar" Grid.Row="2" Grid.Column="1" Background="{DynamicResource Flick.Brush.Surface}" BorderBrush="{DynamicResource Flick.Brush.Divider}" BorderThickness="0,1,0,0" Padding="12,6">
+        <Border x:Name="AppStatusBar" Grid.Row="3" Grid.Column="1" Background="{DynamicResource Flick.Brush.Surface}" BorderBrush="{DynamicResource Flick.Brush.Divider}" BorderThickness="0,1,0,0" Padding="12,6">
             <Grid>
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>

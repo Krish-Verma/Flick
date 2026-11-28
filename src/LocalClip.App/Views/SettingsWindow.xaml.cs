@@ -275,6 +275,13 @@ public partial class SettingsWindow : UserControl
             SelectCategory(category);
     }
 
+    /// <summary>Opens a page by name (banners: "Storage", "Audio", "Shortcuts"). Unknown names are ignored.</summary>
+    public void ShowCategory(string category)
+    {
+        if (category is "Recording" or "Audio" or "Games" or "Shortcuts" or "Storage" or "General" or "Sharing")
+            SelectCategory(category);
+    }
+
     private void SelectCategory(string category)
     {
         CancelShortcutEdit();

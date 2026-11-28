@@ -35,6 +35,9 @@ public partial class MainWindow : Window
     private System.Windows.Forms.ToolStripMenuItem? _traySaveItem;
     private System.Drawing.Icon? _trayBrandIcon;
     private bool _ownsTrayBrandIcon;
+    // Off (grey), on (red dot) and fault (amber badge): generated once from the logo.
+    private readonly System.Collections.Generic.Dictionary<TrayIconState, System.Drawing.Icon> _trayStateIcons = new();
+    private TrayIconState? _trayIconState;
     private readonly FlickNotificationService _notificationService;
     private bool _trayHintShown;
     private readonly DispatcherTimer _playerTimer;
@@ -89,19 +92,30 @@ public partial class MainWindow : Window
         _vm.DiagnosticReservationAllowed = () => !_updateInstallInProgress && !_quitInProgress && !_isRealClosing;
         _vm.ClipSavedConfirmed += OnClipSavedConfirmed;
         _vm.ReplaySaveFailed += OnReplaySaveFailed;
+        _vm.SettingsPageRequested += OnSettingsPageRequested;
+        _vm.MomentMarked += OnMomentMarked;
+        // Task 11's editor opens the live buffer; until then the request is only logged.
+        _vm.RewindRequested += () => System.Diagnostics.Debug.WriteLine("[Flick] Rewind shortcut pressed.");
+        _notificationService.ObserveAudioSilence(_vm.CaptureHost, _vm.BannerService, () => OnSettingsPageRequested("Audio"));
 
         _hotkeyManager = new HotkeyManager();
         _hotkeyManager.OnCaptureToggleHotkeyPressed += async () =>
         { await RouteReplayControlAsync(DiagnosticControlOrigin.GlobalHotkey, save: false); };
         _hotkeyManager.OnSaveReplayHotkeyPressed += async () =>
         { await RouteReplayControlAsync(DiagnosticControlOrigin.GlobalHotkey, save: true); };
+        _hotkeyManager.OnSaveLengthHotkeyPressed += async seconds =>
+        { await RouteReplayControlAsync(DiagnosticControlOrigin.GlobalHotkey, save: true, trimToLastSeconds: seconds); };
+        _hotkeyManager.OnMarkMomentHotkeyPressed += () =>
+        { if (!_updateInstallInProgress && !_quitInProgress && !_isRealClosing) _vm.MarkMoment(); };
+        _hotkeyManager.OnRewindHotkeyPressed += () =>
+        { if (!_updateInstallInProgress && !_quitInProgress && !_isRealClosing && !FlickDialog.IsOpen) _vm.RequestRewind(); };
         _hotkeyManager.ShortcutRestoreFailed += error =>
         {
             _vm.ReportHotkeyHealth("Toggle replay", _vm.Settings.CaptureToggleHotkey,
                 _hotkeyManager.RegisteredToggleHotkey, error);
             _vm.ReportHotkeyHealth("Save replay", _vm.Settings.SaveReplayHotkey,
                 _hotkeyManager.RegisteredSaveHotkey, error);
-            _vm.StatusDetails = "A shortcut is unavailable. Open Settings to retry.";
+            _vm.ReportHotkeyFailures(CurrentHotkeyFailures());
         };
 
         _playerTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
@@ -160,9 +174,8 @@ public partial class MainWindow : Window
         if (launchInTray) { PrepareWindowForBackground(); Hide(); }
 
         // Initialize targets
+        // Recovered or repaired settings now raise a banner (VM startup checks), not a status line.
         await _vm.InitializeAsync();
-        if (!string.IsNullOrWhiteSpace(_vm.Settings.LoadWarning))
-            _vm.StatusDetails = _vm.Settings.LoadWarning;
 
         await ApplyBackgroundReplayIntentAsync();
         if (_vm.Settings.StartWithWindows)
@@ -280,23 +293,82 @@ public partial class MainWindow : Window
     {
         string? oldToggle = _hotkeyManager.RegisteredToggleHotkey;
         string? oldSave = _hotkeyManager.RegisteredSaveHotkey;
-        if (!_hotkeyManager.TryConfigure(_vm.Settings.CaptureToggleHotkey,
-                _vm.Settings.SaveReplayHotkey, out string error))
+        string requestedToggle = _vm.Settings.CaptureToggleHotkey, requestedSave = _vm.Settings.SaveReplayHotkey;
+        var failures = new System.Collections.Generic.List<HotkeyRegistrationFailure>();
+        // Release the optional chords first so a chord moved between shortcuts is free.
+        _hotkeyManager.ConfigureExtras(null, null, null);
+        if (!_hotkeyManager.TryConfigure(requestedToggle, requestedSave, out string error))
         {
-            LocalClip.App.Services.FlickDialog.Show(error + " The previous shortcuts were restored if possible.",
-                "Flick hotkey conflict", MessageBoxButton.OK, MessageBoxImage.Warning);
+            // Never fail silently, never block with a dialog: each lost chord gets a
+            // banner ("… is used by another app" → Change shortcut) and a Shortcuts error.
+            failures.AddRange(MainShortcutFailures(requestedToggle, requestedSave, error));
             if (oldToggle != null && oldSave != null)
-            {
-                _vm.Settings.CaptureToggleHotkey = oldToggle;
-                _vm.Settings.SaveReplayHotkey = oldSave;
-                _vm.Settings.Save();
-            }
+                _vm.SettingsService.TryUpdate(settings =>
+                {
+                    settings.CaptureToggleHotkey = oldToggle;
+                    settings.SaveReplayHotkey = oldSave;
+                }, out _);
         }
+        failures.AddRange(_hotkeyManager.ConfigureExtras(_vm.Settings.ExtraSaveHotkeys,
+            _vm.Settings.MarkMomentHotkey, _vm.Settings.RewindHotkey));
+        _vm.ReportHotkeyFailures(failures);
         _vm.ReportHotkeyHealth("Toggle replay", _vm.Settings.CaptureToggleHotkey,
             _hotkeyManager.RegisteredToggleHotkey, error);
         _vm.ReportHotkeyHealth("Save replay", _vm.Settings.SaveReplayHotkey,
             _hotkeyManager.RegisteredSaveHotkey, error);
         BtnSaveReplay.ToolTip = $"Save a replay ({_vm.Settings.SaveReplayHotkey})";
+    }
+
+    private static System.Collections.Generic.IEnumerable<HotkeyRegistrationFailure> MainShortcutFailures(
+        string toggle, string save, string error)
+    {
+        bool invalid = !HotkeyManager.IsValidHotkey(toggle) || !HotkeyManager.IsValidHotkey(save) ||
+            HotkeyManager.AreEquivalentHotkeys(toggle, save);
+        if (invalid)
+        {
+            yield return new(HotkeyManager.SaveAction, save, HotkeyFailureKind.Invalid, error);
+            yield break;
+        }
+        // TryConfigure registers the toggle first; a Windows error names the chord it refused.
+        bool saveFailed = error.Contains($"'{save}'", StringComparison.OrdinalIgnoreCase);
+        yield return saveFailed
+            ? new(HotkeyManager.SaveAction, save, HotkeyFailureKind.InUse, $"{save} is used by another app.")
+            : new(HotkeyManager.ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.");
+    }
+
+    private System.Collections.Generic.IEnumerable<HotkeyRegistrationFailure> CurrentHotkeyFailures()
+    {
+        if (_hotkeyManager.RegisteredToggleHotkey == null && !string.IsNullOrWhiteSpace(_vm.Settings.CaptureToggleHotkey))
+            yield return new(HotkeyManager.ToggleAction, _vm.Settings.CaptureToggleHotkey, HotkeyFailureKind.InUse,
+                $"{_vm.Settings.CaptureToggleHotkey} is used by another app.");
+        if (_hotkeyManager.RegisteredSaveHotkey == null && !string.IsNullOrWhiteSpace(_vm.Settings.SaveReplayHotkey))
+            yield return new(HotkeyManager.SaveAction, _vm.Settings.SaveReplayHotkey, HotkeyFailureKind.InUse,
+                $"{_vm.Settings.SaveReplayHotkey} is used by another app.");
+        foreach (var failure in _hotkeyManager.ExtraFailures) yield return failure;
+    }
+
+    private void BtnBannerAction_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.TopBanner is { } banner) _vm.BannerService.Invoke(banner.Key);
+    }
+
+    private void BtnBannerDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.TopBanner is { } banner) _vm.BannerService.Dismiss(banner.Key);
+    }
+
+    private void OnSettingsPageRequested(string? category)
+    {
+        if (_quitInProgress || _isRealClosing || _updateInstallInProgress) return;
+        ShowAndRestoreWindow();
+        OpenSettings(category);
+    }
+
+    private void OnMomentMarked()
+    {
+        // A soft tick, only when the save sound is on (spec 7: mark moment).
+        if (_vm.Settings.PlayClipSavedSound)
+            try { _notificationService.PlayMarkTick(); } catch { }
     }
 
     private void BtnRecordingHealth_Click(object sender, RoutedEventArgs e)
@@ -344,7 +416,14 @@ public partial class MainWindow : Window
         catch { return System.Drawing.SystemIcons.Application; }
     }
 
-    private System.Drawing.Icon CreateTrayIconCore()
+    private System.Drawing.Icon CreateTrayIconCore() => CreateTrayIconCore(TrayIconState.On, badge: false);
+
+    /// <summary>
+    /// Renders the round logo for a tray state: greyscale when off, normal colour with
+    /// a small red dot while replay runs, or normal colour with an amber badge on a fault.
+    /// Called once per state; the icons are cached for the window's lifetime.
+    /// </summary>
+    private System.Drawing.Icon CreateTrayIconCore(TrayIconState state, bool badge = true)
     {
         var asset = System.Windows.Application.GetResourceStream(
             new Uri("pack://application:,,,/Flick;component/Assets/Brand/FlickLogo.png"));
@@ -359,6 +438,7 @@ public partial class MainWindow : Window
         using (var graphics = System.Drawing.Graphics.FromImage(bitmap))
         using (var clip = new System.Drawing.Drawing2D.GraphicsPath())
         using (var canvas = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(255, 0, 0, 0)))
+        using (var attributes = new System.Drawing.Imaging.ImageAttributes())
         {
             graphics.Clear(System.Drawing.Color.Transparent);
             graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
@@ -368,7 +448,43 @@ public partial class MainWindow : Window
             graphics.FillEllipse(canvas, viewport);
             clip.AddEllipse(viewport);
             graphics.SetClip(clip);
-            graphics.DrawImage(source, viewport);
+            if (state == TrayIconState.Off)
+            {
+                // Luminance greyscale, slightly dimmed so "off" reads at a glance.
+                attributes.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix(new[]
+                {
+                    new[] { .25f, .25f, .25f, 0f, 0f },
+                    new[] { .5f, .5f, .5f, 0f, 0f },
+                    new[] { .1f, .1f, .1f, 0f, 0f },
+                    new[] { 0f, 0f, 0f, 1f, 0f },
+                    new[] { 0f, 0f, 0f, 0f, 1f }
+                }));
+                graphics.DrawImage(source, System.Drawing.Rectangle.Round(viewport), 0, 0, source.Width, source.Height,
+                    System.Drawing.GraphicsUnit.Pixel, attributes);
+            }
+            else graphics.DrawImage(source, viewport);
+            graphics.ResetClip();
+            if (badge && state != TrayIconState.Off)
+            {
+                // Large enough to survive the 16 px tray downscale; a dark ring separates it from the logo.
+                var dot = state == TrayIconState.Fault
+                    ? new System.Drawing.RectangleF(size * .50f, size * .50f, size * .48f, size * .48f)
+                    : new System.Drawing.RectangleF(size * .56f, size * .56f, size * .42f, size * .42f);
+                using var ring = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(255, 18, 12, 24));
+                using var fill = new System.Drawing.SolidBrush(state == TrayIconState.Fault
+                    ? System.Drawing.Color.FromArgb(255, 245, 166, 35)
+                    : System.Drawing.Color.FromArgb(255, 232, 52, 64));
+                graphics.FillEllipse(ring, dot);
+                dot.Inflate(-size * .05f, -size * .05f);
+                graphics.FillEllipse(fill, dot);
+                if (state == TrayIconState.Fault)
+                {
+                    using var mark = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(255, 18, 12, 24));
+                    float cx = dot.X + dot.Width / 2, w = dot.Width * .16f;
+                    graphics.FillRectangle(mark, cx - w / 2, dot.Y + dot.Height * .2f, w, dot.Height * .38f);
+                    graphics.FillEllipse(mark, cx - w / 2, dot.Y + dot.Height * .66f, w, w);
+                }
+            }
         }
         IntPtr native = bitmap.GetHicon();
         try
@@ -378,6 +494,25 @@ public partial class MainWindow : Window
             return copy;
         }
         finally { _ = DestroyIcon(native); }
+    }
+
+    private System.Drawing.Icon TrayIconFor(TrayIconState state)
+    {
+        if (_trayStateIcons.TryGetValue(state, out var cached)) return cached;
+        System.Drawing.Icon icon;
+        try { icon = CreateTrayIconCore(state); }
+        catch { return _trayBrandIcon ?? System.Drawing.SystemIcons.Application; }
+        _trayStateIcons[state] = icon;
+        return icon;
+    }
+
+    private void UpdateTrayIconState(string captureStatus)
+    {
+        if (_notifyIcon == null) return;
+        var state = TrayIconRules.For(captureStatus);
+        if (_trayIconState == state) return; // Only on a state change, never per tick.
+        _trayIconState = state;
+        _notifyIcon.Icon = TrayIconFor(state);
     }
 
     private void SetupSystemTray()
@@ -453,7 +588,7 @@ public partial class MainWindow : Window
         if (_isRealClosing) return;
         try
         {
-            _notificationService.NotifySaveFailed(reason, _vm.Settings.ShowClipSavedOverlay);
+            _notificationService.NotifySaveFailed(reason, _vm.Settings.ShowClipSavedOverlay, _vm.Settings.FailureSoundEnabled);
         }
         catch
         {
@@ -517,6 +652,7 @@ public partial class MainWindow : Window
             _traySaveItem.Text = saveLabel;
             _traySaveItem.Enabled = ready && !testing;
         }
+        UpdateTrayIconState(status);
         if (_notifyIcon != null)
         {
             string tooltip = $"Flick — {TxtCaptureStatus.Text}";
@@ -538,10 +674,10 @@ public partial class MainWindow : Window
         ReleasePosterWhileHidden();
     }
 
-    private async System.Threading.Tasks.Task RouteReplayControlAsync(DiagnosticControlOrigin origin, bool save)
+    private async System.Threading.Tasks.Task RouteReplayControlAsync(DiagnosticControlOrigin origin, bool save, int trimToLastSeconds = 0)
     {
         if (_updateInstallInProgress || _quitInProgress || _isRealClosing || FlickDialog.IsOpen || _vm.IsRecordingDiagnosticRunning) return;
-        if (save) await _vm.SaveReplayAsync(origin);
+        if (save) await _vm.SaveReplayAsync(origin, trimToLastSeconds);
         else await _vm.ToggleCaptureAsync(origin);
     }
 
@@ -631,6 +767,10 @@ public partial class MainWindow : Window
         }
         if (_ownsTrayBrandIcon)
             _trayBrandIcon?.Dispose();
+        foreach (var icon in _trayStateIcons.Values) icon.Dispose();
+        _trayStateIcons.Clear();
+        _vm.SettingsPageRequested -= OnSettingsPageRequested;
+        _vm.MomentMarked -= OnMomentMarked;
         _vm.Dispose();
     }
 
@@ -850,19 +990,23 @@ public partial class MainWindow : Window
 
     private void BtnSettings_Click(object sender, RoutedEventArgs e) => OpenSettings();
 
-    private void OpenSettings()
+    private void OpenSettings(string? category = null)
     {
         if (FlickDialog.IsOpen || _updateInstallInProgress || _quitInProgress) return;
         if (_foldersPage != null) CloseConnectedFolders();
         if (_settingsPage != null)
         {
             ShowWorkspacePage(_settingsPage);
+            if (category != null) _settingsPage.ShowCategory(category);
             return;
         }
         _settingsMicrophoneWasEnabled = _vm.Settings.EnableMicrophone;
         _settingsAudioSnapshot = AudioSettingsSnapshot();
+        // The interim page's reviewed save goes through the settings service, the
+        // single write path, so it supersedes any pending instant-apply write.
         var settings = new SettingsWindow(_vm.Settings,
-            () => _vm.IsCaptureActive, _vm.GetAudioSourcesAsync);
+            () => _vm.IsCaptureActive, _vm.GetAudioSourcesAsync,
+            saveReviewedSettings: _vm.SettingsService.SaveReviewedSnapshot);
         settings.CloseRequested += CloseSettingsPage;
         settings.InstallUpdateRequested += InstallUpdateAsync;
         settings.ShortcutEditingChanged += editing => _hotkeyManager.IsShortcutEditing = editing;
@@ -873,6 +1017,7 @@ public partial class MainWindow : Window
         };
         _settingsPage = settings;
         ShowWorkspacePage(settings);
+        if (category != null) settings.ShowCategory(category);
     }
 
     private bool UpdateRequiresFinishingWork() =>
@@ -965,6 +1110,7 @@ public partial class MainWindow : Window
         }
         if (!saved) return;
         _notificationService.StopSound();
+        _vm.SettingsService.NotifyReviewedSaveCompleted();
 
         RegisterHotkeys();
         _vm.RefreshExportPreferences();
@@ -1654,7 +1800,7 @@ public partial class MainWindow : Window
         }
         try
         {
-            var data = ShareFileTransfer.CreateFileData(path);
+            var data = ShareService.CreateDragData(path, _vm.SelectedClip?.ThumbnailPath);
             var result = DragDrop.DoDragDrop(DragHandle, data, DragDropEffects.Copy);
             _vm.ExportStatusMessage = result == DragDropEffects.None
                 ? "Drag cancelled. Your MP4 is still ready."

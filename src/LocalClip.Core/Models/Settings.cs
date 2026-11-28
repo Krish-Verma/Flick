@@ -99,7 +99,8 @@ public class AppSettings
     public string ClipSavedSoundTone { get; set; } = "Chime";
     public string ClipSavedSoundPath { get; set; } = "";
     // Flick 1.1 additions. All optional; absent from older files.
-    public List<SaveLengthHotkey> ExtraSaveHotkeys { get; set; } = new(); // max 2
+    public List<SaveLengthHotkey> ExtraSaveHotkeys { get; set; } = new(); // max 2, clamped on load
+    public const int MaxExtraSaveHotkeys = 2;
     public string MarkMomentHotkey { get; set; } = "";
     public string RewindHotkey { get; set; } = "";
     public bool StorageCapEnabled { get; set; } = false;
@@ -120,9 +121,15 @@ public class AppSettings
     [JsonIgnore]
     public bool RequiresExplicitSettingsSave { get; private set; }
 
+    // Nonpersistent: this session's values came from settings.json.bak because
+    // the primary file was torn or unreadable. The App shows a banner for it.
+    [JsonIgnore]
+    public bool RecoveredFromBackup { get; private set; }
+
     public void MarkExplicitSettingsSaveCompleted()
     {
         RequiresExplicitSettingsSave = false;
+        RecoveredFromBackup = false;
         LoadWarning = "";
     }
 
@@ -274,6 +281,11 @@ public class AppSettings
                 !document.RootElement.TryGetProperty(nameof(ZeroSetupOfferPending), out _))
                 loaded.ZeroSetupOfferPending = true;
 
+            // Flick 1.1 allows at most two extra save-length shortcuts. Extra
+            // entries are dropped in memory; this is a clamp, not a repair.
+            loaded.ExtraSaveHotkeys = (loaded.ExtraSaveHotkeys ?? new())
+                .Where(hotkey => hotkey != null).Take(MaxExtraSaveHotkeys).ToList();
+
             if (repaired)
             {
                 loaded.GameDetectionEnabled = false;
@@ -286,6 +298,7 @@ public class AppSettings
                 // The damaged primary is preserved like any unreadable file: only an
                 // explicit, reviewed Save replaces it (and rotates it into .bak).
                 loaded.RequiresExplicitSettingsSave = true;
+                loaded.RecoveredFromBackup = true;
                 loaded.LoadWarning = "Saved settings were damaged, so Flick restored the last good copy. Review Settings and Save to keep it.";
             }
             return loaded;

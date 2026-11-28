@@ -35,7 +35,7 @@ internal static class TrayGlobalAssertions
             var seed = new AppSettings { TargetType = "Monitor", MonitorIndex = 7,
                 MonitorDevice = "fixture-monitor-id", OriginalsFolder = System.IO.Path.Combine(pipe.Root, "Originals"),
                 ExportsFolder = System.IO.Path.Combine(pipe.Root, "Exports"), TempFolder = System.IO.Path.Combine(pipe.Root, "Temp"),
-                ShowClipSavedOverlay = false, PlayClipSavedSound = false };
+                ShowClipSavedOverlay = false, PlayClipSavedSound = false, FailureSoundEnabled = false };
             foreach (string folder in new[] { seed.OriginalsFolder, seed.ExportsFolder, seed.TempFolder })
                 System.IO.Directory.CreateDirectory(folder);
             // Seed both settings and metadata before either constructor. Windows

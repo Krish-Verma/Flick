@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using LocalClip.Core.Ipc;
 using LocalClip.Core.Rules;
 using System.Media;
 using System.Windows;
@@ -49,15 +50,72 @@ public sealed class FlickNotificationService : IDisposable
         Show("Clip Saved", NotificationWaveRules.DurationText(durationSeconds), error: false);
     }
 
-    public void NotifySaveFailed(string message, bool showOverlay)
+    /// <summary>
+    /// A failed save shows the Danger toast with its reason (when overlays are on) and
+    /// plays the distinct failure sound when <paramref name="playFailureSound"/>
+    /// (FailureSoundEnabled) is on. The status line always carries the reason too.
+    /// </summary>
+    public void NotifySaveFailed(string message, bool showOverlay, bool playFailureSound)
     {
-        if (_disposed || !showOverlay) return;
+        if (_disposed || (!showOverlay && !playFailureSound)) return;
         if (!_dispatcher.CheckAccess())
         {
-            _ = _dispatcher.BeginInvoke(new Action(() => NotifySaveFailed(message, true)));
+            _ = _dispatcher.BeginInvoke(new Action(() => NotifySaveFailed(message, showOverlay, playFailureSound)));
             return;
         }
-        Show("Couldn't Save Clip", "Check Flick for details", error: true);
+        if (playFailureSound) PlayGenerated(ToneKind.Failure);
+        if (showOverlay) Show("Clip not saved", FailureDetail(message), error: true);
+    }
+
+    /// <summary>The soft tick for the mark-moment hotkey (callers check the save-sound preference).</summary>
+    public void PlayMarkTick()
+    {
+        if (_disposed) return;
+        PlayGenerated(ToneKind.Tick);
+    }
+
+    internal static string FailureDetail(string message)
+    {
+        string text = string.IsNullOrWhiteSpace(message) ? "Check Flick for details." : message.Trim();
+        int newline = text.IndexOfAny(['\r', '\n']);
+        if (newline > 0) text = text[..newline];
+        return text.Length <= 96 ? text : text[..95] + "…";
+    }
+
+    private CaptureHostClient? _silenceSource;
+    private BannerService? _silenceBanners;
+    private Action? _checkAudio;
+    public const string SilentMicBannerKey = "silent-mic";
+
+    /// <summary>
+    /// Subscribes to the capture host's silence transitions. A silent microphone raises
+    /// the "Check audio" banner; sound coming back removes it. No polling: the host
+    /// reports transitions with its normal replies and events.
+    /// </summary>
+    public void ObserveAudioSilence(CaptureHostClient host, BannerService banners, Action checkAudio)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        if (_silenceSource != null) _silenceSource.AudioSilenceChanged -= OnAudioSilenceChanged;
+        _silenceSource = host;
+        _silenceBanners = banners ?? throw new ArgumentNullException(nameof(banners));
+        _checkAudio = checkAudio;
+        host.AudioSilenceChanged += OnAudioSilenceChanged;
+    }
+
+    private void OnAudioSilenceChanged(string source, bool silent)
+    {
+        if (_disposed || !string.Equals(source, "mic", StringComparison.OrdinalIgnoreCase)) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            if (!_dispatcher.HasShutdownStarted)
+                _ = _dispatcher.BeginInvoke(new Action(() => OnAudioSilenceChanged(source, silent)));
+            return;
+        }
+        if (silent)
+            _silenceBanners?.Post(SilentMicBannerKey, BannerKind.Warning,
+                "Your microphone hasn't picked up sound for 2 minutes.", "Check audio", () => _checkAudio?.Invoke());
+        else
+            _silenceBanners?.Remove(SilentMicBannerKey);
     }
 
     public void Preview(bool playSound, string tone = "Chime", string customPath = "")
@@ -150,7 +208,21 @@ public sealed class FlickNotificationService : IDisposable
         }
     }
 
-    private void PlayChime(string tone, string customPath)
+    private enum ToneKind { Chime, Quiet, Failure, Tick }
+
+    private void PlayGenerated(ToneKind kind) => PlaySound(() => CreateToneWave(kind));
+
+    private void PlayChime(string tone, string customPath) => PlaySound(() =>
+    {
+        try
+        {
+            return tone == "Custom" ? new MemoryStream(NotificationSoundFile.Read(customPath))
+                : CreateToneWave(tone == "Quiet" ? ToneKind.Quiet : ToneKind.Chime);
+        }
+        catch { return CreateToneWave(ToneKind.Chime); }
+    });
+
+    private void PlaySound(Func<MemoryStream> createWave)
     {
         // Coalesce bursts; IO, validation and decoding never run on the save/UI path.
         if (Interlocked.CompareExchange(ref _soundBusy, 1, 0) != 0) return;
@@ -160,13 +232,7 @@ public sealed class FlickNotificationService : IDisposable
         {
             try
             {
-                MemoryStream wave;
-                try
-                {
-                    wave = tone == "Custom" ? new MemoryStream(NotificationSoundFile.Read(customPath))
-                        : CreateChimeWave(tone == "Quiet");
-                }
-                catch { wave = CreateChimeWave(false); }
+                MemoryStream wave = createWave();
                 using var stop = new CancellationTokenSource();
                 _ = NotificationWaveRules.TryGetDuration(wave.ToArray(), out double seconds);
                 using (wave)
@@ -193,10 +259,16 @@ public sealed class FlickNotificationService : IDisposable
         });
     }
 
-    private static MemoryStream CreateChimeWave(bool quiet)
+    private static MemoryStream CreateToneWave(ToneKind kind)
     {
+        bool quiet = kind == ToneKind.Quiet;
         const int sampleRate = 22050;
-        const int sampleCount = 3969; // 180ms
+        int sampleCount = kind switch
+        {
+            ToneKind.Tick => 772,      // 35 ms
+            ToneKind.Failure => 7056,  // 320 ms
+            _ => 3969                  // 180 ms
+        };
         var memory = new MemoryStream(44 + sampleCount * 2);
         using (var writer = new BinaryWriter(memory, System.Text.Encoding.ASCII, leaveOpen: true))
         {
@@ -217,9 +289,17 @@ public sealed class FlickNotificationService : IDisposable
                 double t = (double)i / sampleRate;
                 double ramp = Math.Min(1d, t / 0.012) *
                               Math.Min(1d, (sampleCount - i) / (sampleRate * 0.065));
-                double frequency = i < sampleCount * .48 ? (quiet ? 660 : 784) : (quiet ? 784 : 1046.5);
+                // Rising two-note chime; the failure sound falls (distinct by design);
+                // the tick is a single short, soft blip.
+                double frequency = kind switch
+                {
+                    ToneKind.Tick => 1318.5,
+                    ToneKind.Failure => i < sampleCount * .5 ? 523.25 : 392,
+                    _ => i < sampleCount * .48 ? (quiet ? 660 : 784) : (quiet ? 784 : 1046.5)
+                };
                 double tone = Math.Sin(2d * Math.PI * frequency * t);
-                writer.Write((short)(tone * ramp * (quiet ? 2600 : 5400))); // deliberately quiet
+                double level = kind switch { ToneKind.Tick => 1800, ToneKind.Quiet => 2600, _ => 5400 };
+                writer.Write((short)(tone * ramp * level)); // deliberately quiet
             }
         }
         memory.Position = 0;
@@ -237,6 +317,8 @@ public sealed class FlickNotificationService : IDisposable
             _window.Close();
             _window = null;
         }
+        if (_silenceSource != null) _silenceSource.AudioSilenceChanged -= OnAudioSilenceChanged;
+        _silenceSource = null;
         StopSound(); // Worker owns bounded stream/player disposal; no idle cache.
     }
 }
