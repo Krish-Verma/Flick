@@ -69,13 +69,45 @@ public class ModelCompatibilityTests : IDisposable
         string file = Path.Combine(_dir, "clips_index.json");
         string clipFile = Path.Combine(_dir, "y.mkv");
         File.WriteAllText(clipFile, "x");
-        var storage = new ClipStorage(AppSettings.CreateDefault(), metadataDirectory: _dir);
         DurableJson.Save(file, new List<ClipMetadata> { new() { OriginalFilePath = clipFile, Title = "one" } });
         DurableJson.Save(file, new List<ClipMetadata> { new() { OriginalFilePath = clipFile, Title = "two" } });
         File.WriteAllText(file, "{ torn");
         var reloaded = new ClipStorage(AppSettings.CreateDefault(), metadataDirectory: _dir);
         Assert.Equal("Your clip library was restored from a backup.", reloaded.LastLoadWarning);
-        Assert.Equal("one", Assert.Single(reloaded.GetAllClips()).Title);
+        var clip = Assert.Single(reloaded.GetAllClips());
+        Assert.Equal("one", clip.Title);
+        Assert.True(reloaded.RenameClip(clip.Id, "renamed")); // writable, not read-only
+    }
+
+    [Fact]
+    public void Index_LoadsFromBak_WhenPrimaryMissing()
+    {
+        string file = Path.Combine(_dir, "clips_index.json");
+        string clipFile = Path.Combine(_dir, "z.mkv");
+        File.WriteAllText(clipFile, "x");
+        DurableJson.Save(file, new List<ClipMetadata> { new() { OriginalFilePath = clipFile, Title = "one" } });
+        DurableJson.Save(file, new List<ClipMetadata> { new() { OriginalFilePath = clipFile, Title = "two" } });
+        File.Delete(file);
+        var reloaded = new ClipStorage(AppSettings.CreateDefault(), metadataDirectory: _dir);
+        Assert.Equal("Your clip library was restored from a backup.", reloaded.LastLoadWarning);
+        var clip = Assert.Single(reloaded.GetAllClips());
+        Assert.Equal("one", clip.Title);
+        Assert.True(reloaded.RenameClip(clip.Id, "renamed"));
+    }
+
+    [Fact]
+    public void Index_BakStaysValid_AfterRecoveryAndOneSave()
+    {
+        string file = Path.Combine(_dir, "clips_index.json");
+        string clipFile = Path.Combine(_dir, "w.mkv");
+        File.WriteAllText(clipFile, "x");
+        DurableJson.Save(file, new List<ClipMetadata> { new() { OriginalFilePath = clipFile, Title = "one" } });
+        DurableJson.Save(file, new List<ClipMetadata> { new() { OriginalFilePath = clipFile, Title = "two" } });
+        File.WriteAllText(file, "{ torn");
+        var reloaded = new ClipStorage(AppSettings.CreateDefault(), metadataDirectory: _dir);
+        Assert.True(reloaded.RenameClip(reloaded.GetAllClips()[0].Id, "after"));
+        var bak = JsonSerializer.Deserialize<List<ClipMetadata>>(File.ReadAllText(file + ".bak"));
+        Assert.Equal("one", Assert.Single(bak!).Title);
     }
 
     [Fact]

@@ -525,7 +525,7 @@ public sealed class ClipStorage
     {
         lock (_lock)
         {
-            if (!File.Exists(_metadataFile)) return;
+            if (!File.Exists(_metadataFile) && !File.Exists(DurableJson.BackupPath(_metadataFile))) return;
             try
             {
                 bool fromBackup = false;
@@ -533,10 +533,14 @@ public sealed class ClipStorage
                 string? primaryError = null;
                 try
                 {
-                    data = JsonSerializer.Deserialize<List<ClipMetadata>>(File.ReadAllText(_metadataFile));
-                    if (data is null) primaryError = "Clip index contains no library array.";
+                    if (File.Exists(_metadataFile))
+                    {
+                        data = JsonSerializer.Deserialize<List<ClipMetadata>>(File.ReadAllText(_metadataFile));
+                        if (data is null) primaryError = "Clip index contains no library array.";
+                    }
                 }
-                catch (Exception ex) when (ex is JsonException or IOException)
+                catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException
+                    or NotSupportedException or ArgumentException)
                 {
                     primaryError = ex.Message;
                 }
@@ -571,7 +575,13 @@ public sealed class ClipStorage
                 // appears complete. Existing recovery guards preserve raw bytes.
                 _clips.AddRange(validated);
                 if (fromBackup)
+                {
+                    // Only a fully validated backup replaces the damaged primary, so
+                    // the next Save's File.Replace rotates a valid file into .bak.
+                    try { File.Copy(DurableJson.BackupPath(_metadataFile), _metadataFile, overwrite: true); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                     LastLoadWarning = "Your clip library was restored from a backup.";
+                }
             }
             catch (Exception ex)
             {
