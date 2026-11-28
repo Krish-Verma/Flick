@@ -48,6 +48,8 @@ internal static class TrayGlobalAssertions
             window.Closing -= typeof(MainWindow).GetMethod("Window_Closing", Hidden)!
                 .CreateDelegate<System.ComponentModel.CancelEventHandler>(window);
             original = vm.CaptureHost;
+            // Failed saves always show the Danger toast now; this fixture opens no desktop toast.
+            vm.ReplaySaveFailed -= typeof(MainWindow).GetMethod("OnReplaySaveFailed", Hidden)!.CreateDelegate<Action<string>>(window);
             keys = (HotkeyManager)Field(window, "_hotkeyManager");
             StopTimers(vm);
             LibraryObservationAssertions.Settle(vm);

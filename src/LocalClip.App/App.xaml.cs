@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using LocalClip.App.Services;
@@ -74,11 +75,69 @@ public partial class App : System.Windows.Application
         }
 
         _visualPreferences = new FlickVisualPreferences(this);
+        RegisterGlobalExceptionHandlers();
         base.OnStartup(e);
+    }
+
+    public const string RecoveredErrorBannerKey = "app-error";
+
+    // Spec 7 App #4: log every unhandled error and show a recoverable banner
+    // instead of crashing or failing silently.
+    private void RegisterGlobalExceptionHandlers()
+    {
+        DispatcherUnhandledException += OnDispatcherUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+        AppDomain.CurrentDomain.UnhandledException += OnAppDomainUnhandledException;
+    }
+
+    private void UnregisterGlobalExceptionHandlers()
+    {
+        DispatcherUnhandledException -= OnDispatcherUnhandledException;
+        TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
+        AppDomain.CurrentDomain.UnhandledException -= OnAppDomainUnhandledException;
+    }
+
+    internal static bool IsFatal(Exception error) => error is OutOfMemoryException or StackOverflowException
+        or AccessViolationException or InvalidProgramException or BadImageFormatException
+        or System.Runtime.InteropServices.SEHException;
+
+    private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
+    {
+        FlickLog.Error("Dispatcher", e.Exception);
+        if (IsFatal(e.Exception)) return; // Let the process end; the log has the cause.
+        e.Handled = true;
+        PostRecoveredBanner();
+    }
+
+    private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        FlickLog.Error("Task", e.Exception);
+        e.SetObserved();
+        PostRecoveredBanner();
+    }
+
+    private static void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e) =>
+        FlickLog.Error(e.IsTerminating ? "AppDomain (terminating)" : "AppDomain", e.ExceptionObject as Exception);
+
+    private void PostRecoveredBanner()
+    {
+        try
+        {
+            if (Dispatcher.HasShutdownStarted) return;
+            // BannerService marshals to the UI thread itself; MainWindow may be read off-thread only via the dispatcher.
+            _ = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (MainWindow is LocalClip.App.MainWindow main)
+                    main.ViewModel.BannerService.Post(RecoveredErrorBannerKey, BannerKind.Danger,
+                        "Something went wrong. Flick recovered.", "Open log", FlickLog.Open);
+            }));
+        }
+        catch (Exception error) { FlickLog.Error("Banner", error); }
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        UnregisterGlobalExceptionHandlers();
         _singleInstanceActivation?.Dispose();
         _singleInstanceActivation = null;
         _visualPreferences?.Dispose();

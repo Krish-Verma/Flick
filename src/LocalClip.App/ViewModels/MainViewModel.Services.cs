@@ -186,8 +186,10 @@ public partial class MainViewModel
         try
         {
             await _storageService.CheckLowDiskAsync();
+            // Never the new clip, the open clip, or any clip being exported (user or idle).
             var protectedIds = new[] { saved.Id, SelectedClip?.Id, ExportingClipId }
-                .Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).ToArray();
+                .Concat(_shareService.ActiveExportClipIds)
+                .Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).Distinct().ToArray();
             var result = await _storageService.ApplyCapAsync(protectedIds);
             if (result.Removed.Count == 0) return;
             ReloadClips();
@@ -212,9 +214,17 @@ public partial class MainViewModel
     {
         if (CaptureStatus == "Faulted")
             _banners.Post(CaptureFaultBannerKey, BannerKind.Danger, "Replay stopped because of a recording problem.", "Retry",
-                () => _ = ToggleCaptureAsync(LocalClip.Core.Diagnostics.DiagnosticControlOrigin.Unknown));
+                () => _ = RetryCaptureAsync());
         else if (CaptureStatus is "Buffering" or "Armed" or "Off")
             _banners.Remove(CaptureFaultBannerKey);
+    }
+
+    // Retry always means "start": a toggle could stop a session that is starting meanwhile.
+    private async Task RetryCaptureAsync()
+    {
+        if (CaptureStatus is not ("Faulted" or "Off")) return;
+        try { await StartCaptureAsync(); }
+        catch (Exception error) { StatusDetails = "Replay couldn't restart: " + error.Message; }
     }
 
     private void OnIdleShareTick(object? sender, EventArgs args) =>

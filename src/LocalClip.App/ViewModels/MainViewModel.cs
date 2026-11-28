@@ -550,7 +550,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private int _discordUploadOperations;
     private int _libraryRescanOperations;
     private Task? _stopCaptureTask;
-    public bool IsReplaySavePending => _saveRequestOperations > 0 || _replayIndexOperations > 0
+    public bool IsReplaySavePending => _saveRequestOperations > 0 || Volatile.Read(ref _replayIndexOperations) > 0
         || _captureHost.HasPendingReplaySaves;
     // These operations outlive their initiating page. The updater also checks
     // the separate capture/save/import/export flags before closing the app.
@@ -667,7 +667,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var observedSession = _health.Snapshot.SessionId;
         int observedEpoch = _captureEpoch;
         int? observedHost = _captureHost.HostProcessId;
-        Application.Current?.Dispatcher.Invoke(() =>
+        // Spec 7 App #6: never block the IPC reader on the UI thread.
+        PostToUi(() =>
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
@@ -1393,7 +1394,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var observedSession = _health.Snapshot.SessionId;
         int observedEpoch = _captureEpoch;
         int? observedHost = _captureHost.HostProcessId;
-        Application.Current?.Dispatcher.Invoke(() =>
+        PostToUi(() =>
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
@@ -1425,18 +1426,22 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         string saveId = info.SaveId, filePath = info.FilePath;
         var trackNames = info.Tracks;
-        Application.Current?.Dispatcher.Invoke(async () =>
+        // Counted here on the IPC thread, before the client releases the pending save,
+        // so IsReplaySavePending never dips to false while the file waits for indexing.
+        Interlocked.Increment(ref _replayIndexOperations);
+        bool queued = PostToUi(async () =>
         {
+            OnPropertyChanged(nameof(IsReplaySavePending));
             if (info.IsTemp)
             {
                 // A Rewind snapshot is a temporary file for the editor (Task 11). It is
                 // never indexed as an original; Keep creates the original later.
+                Interlocked.Decrement(ref _replayIndexOperations);
+                OnPropertyChanged(nameof(IsReplaySavePending));
                 if (_saveContexts.Remove(saveId)) PublishHealth();
                 RewindSnapshotSaved?.Invoke(info);
                 return;
             }
-            _replayIndexOperations++;
-            OnPropertyChanged(nameof(IsReplaySavePending));
             try
             {
                 if (!_saveContexts.TryGetValue(saveId, out var context)) return;
@@ -1497,10 +1502,20 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
             finally
             {
-                _replayIndexOperations--;
+                Interlocked.Decrement(ref _replayIndexOperations);
                 OnPropertyChanged(nameof(IsReplaySavePending));
             }
         });
+        if (!queued) Interlocked.Decrement(ref _replayIndexOperations);
+    }
+
+    /// <summary>Queues IPC work on the UI thread without blocking the reader (spec 7 App #6).</summary>
+    private static bool PostToUi(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted) return false;
+        _ = dispatcher.BeginInvoke(action);
+        return true;
     }
 
     private void OnHostEventReceived(string eventName, System.Text.Json.JsonElement? data)
@@ -1527,10 +1542,13 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var observedSession = _health.Snapshot.SessionId;
         int observedEpoch = _captureEpoch;
         int? observedHost = _captureHost.HostProcessId;
-        Application.Current?.Dispatcher.Invoke(() =>
+        PostToUi(() =>
         {
+            // Queued, so the helper may have exited meanwhile: only a different live
+            // helper (a replacement) makes this fault stale, not a helper that is gone.
+            int? currentHost = _captureHost.HostProcessId;
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
-                observedHost != _captureHost.HostProcessId) return;
+                (currentHost != null && observedHost != currentHost)) return;
             CaptureStatus = "Faulted";
             IsArmed = false;
             _health.ObserveHost(_healthSession, _captureHost.IsRunning ? CaptureHostHealth.Responsive : CaptureHostHealth.Exited);

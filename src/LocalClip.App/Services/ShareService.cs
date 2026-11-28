@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,7 +11,6 @@ using LocalClip.Core.Media;
 using LocalClip.Core.Models;
 using LocalClip.Core.Rules;
 using LocalClip.Core.Storage;
-using ComDataObject = System.Runtime.InteropServices.ComTypes.IDataObject;
 
 namespace LocalClip.App.Services;
 
@@ -35,6 +33,10 @@ public sealed class ShareService : IDisposable
     private Task? _backgroundTask;
     private int _foregroundExports;
     private bool _disposed;
+    private bool _paused;
+    private long _lastIdleCheckMs = long.MinValue;
+    private readonly HashSet<string> _activeExports = new(StringComparer.Ordinal);
+    public static readonly TimeSpan IdleCheckInterval = TimeSpan.FromSeconds(5);
 
     public ShareService(Func<ClipExporter> exporter, Func<ClipStorage> storage, Func<AppSettings> settings)
     {
@@ -47,6 +49,26 @@ public sealed class ShareService : IDisposable
     public string? PreferredCaptureEncoderId { get; private set; }
 
     public bool IsBackgroundPreparing => _backgroundTask != null;
+    public bool IsPaused => _paused;
+
+    /// <summary>Clips with an export in progress (user or idle). The storage cap never removes them.</summary>
+    public IReadOnlyCollection<string> ActiveExportClipIds
+    {
+        get { lock (_activeExports) return _activeExports.ToArray(); }
+    }
+
+    /// <summary>
+    /// Spec 6.1: no auto-export work while the window is hidden or minimized. Pausing
+    /// cancels a running idle job (it is re-queued) and stops new ones; queued clips are kept.
+    /// </summary>
+    public void Pause()
+    {
+        _paused = true;
+        _backgroundJob?.Cancel();
+    }
+
+    /// <summary>The window is visible again; the next idle check may start queued work.</summary>
+    public void Resume() => _paused = false;
     public int PendingAutoPrepareCount => _autoPrepareQueue.Count;
 
     /// <summary>Raised on the UI thread after the idle worker prepared a share file for this clip.</summary>
@@ -76,6 +98,7 @@ public sealed class ShareService : IDisposable
             Interlocked.Increment(ref _foregroundExports);
             _backgroundJob?.Cancel();
         }
+        lock (_activeExports) _activeExports.Add(clip.Id);
         try
         {
             string originalPath = clip.OriginalFilePath;
@@ -102,6 +125,7 @@ public sealed class ShareService : IDisposable
         }
         finally
         {
+            lock (_activeExports) _activeExports.Remove(clip.Id);
             if (!background) Interlocked.Decrement(ref _foregroundExports);
         }
     }
@@ -139,15 +163,16 @@ public sealed class ShareService : IDisposable
         new(DataFormats.FileDrop, new[] { ValidateShareFile(guardedPath).FullName });
 
     /// <summary>
-    /// File data for a drag (CF_HDROP) plus a shell drag image from the clip's thumbnail
-    /// through <c>IDragSourceHelper</c>. The image is best-effort: without it the drag
-    /// still carries the file.
+    /// File data for a drag: a shell data object (SHCreateDataObject) carrying CF_HDROP
+    /// and, when a thumbnail exists, an <c>IDragSourceHelper</c> drag image. A WPF
+    /// DataObject cannot carry the image (its COM SetData is not implemented), hence
+    /// the shell object. Any failure falls back to plain file data with no image, so
+    /// this never throws into DoDragDrop for anything but a missing share file.
     /// </summary>
     public static DataObject CreateDragData(string guardedPath, string? thumbnailPath)
     {
-        var data = CreateFileData(guardedPath);
-        if (!string.IsNullOrWhiteSpace(thumbnailPath)) ShellDragImage.TryAttach(data, thumbnailPath);
-        return data;
+        var file = ValidateShareFile(guardedPath);
+        return ShellDragData.TryCreate(file.FullName, thumbnailPath) ?? CreateFileData(file.FullName);
     }
 
     private static FileInfo ValidateShareFile(string guardedPath)
@@ -173,13 +198,17 @@ public sealed class ShareService : IDisposable
     }
 
     /// <summary>
-    /// Called from the existing status poll (UI thread). Starts the next queued job when idle,
-    /// and cancels a running one as soon as idle ends. Does nothing when the queue is empty.
+    /// Called from the existing status poll (UI thread), but evaluated at most once every
+    /// 5 s. Starts the next queued job when idle and cancels a running one once idle ends.
+    /// Does nothing while paused (window hidden) or when there is no work.
     /// </summary>
     public void OnIdleCheck(bool replayArmed, bool appBusy)
     {
-        if (_disposed) return;
+        if (_disposed || _paused) return;
         if (_backgroundTask == null && _autoPrepareQueue.Count == 0) return;
+        long now = Environment.TickCount64;
+        if (_lastIdleCheckMs != long.MinValue && now - _lastIdleCheckMs < (long)IdleCheckInterval.TotalMilliseconds) return;
+        _lastIdleCheckMs = now;
         bool idle = !appBusy && Volatile.Read(ref _foregroundExports) == 0 && IdleMonitor.IsIdle(replayArmed);
         if (!idle) { _backgroundJob?.Cancel(); return; }
         if (_backgroundTask != null) return;
@@ -237,82 +266,5 @@ public sealed class ShareService : IDisposable
         if (_disposed) return;
         _disposed = true;
         CancelBackgroundWork();
-    }
-
-    /// <summary>Shell drag image (IDragSourceHelper::InitializeFromBitmap). Best-effort.</summary>
-    private static class ShellDragImage
-    {
-        [ComImport, Guid("DE5BF786-477A-11D2-839D-00C04FD918D0"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        private interface IDragSourceHelper
-        {
-            void InitializeFromBitmap(ref ShDragImage dragImage, ComDataObject dataObject);
-            void InitializeFromWindow(IntPtr hwnd, ref NativePoint point, ComDataObject dataObject);
-        }
-
-        [ComImport, Guid("4657278A-411B-11D2-839A-00C04FD918D0")]
-        private class DragDropHelper { }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativePoint { public int X, Y; }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct NativeSize { public int Width, Height; }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct ShDragImage
-        {
-            public NativeSize SizeDragImage;
-            public NativePoint OffsetPoint;
-            public IntPtr BitmapHandle;
-            public int ColorKey;
-        }
-
-        [DllImport("gdi32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool DeleteObject(IntPtr handle);
-
-        private const int MaxWidth = 192;
-
-        public static void TryAttach(DataObject data, string thumbnailPath)
-        {
-            IntPtr bitmap = IntPtr.Zero;
-            try
-            {
-                if (!File.Exists(thumbnailPath)) return;
-                using var source = new System.Drawing.Bitmap(thumbnailPath);
-                int width = Math.Min(MaxWidth, source.Width);
-                int height = Math.Max(1, (int)Math.Round(source.Height * (width / (double)source.Width)));
-                using var scaled = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                using (var graphics = System.Drawing.Graphics.FromImage(scaled))
-                {
-                    graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                    graphics.DrawImage(source, 0, 0, width, height);
-                }
-                bitmap = scaled.GetHbitmap(System.Drawing.Color.FromArgb(0, 0, 0, 0));
-                var image = new ShDragImage
-                {
-                    SizeDragImage = new NativeSize { Width = width, Height = height },
-                    OffsetPoint = new NativePoint { X = width / 2, Y = height / 2 },
-                    BitmapHandle = bitmap,
-                    ColorKey = unchecked((int)0xFFFFFFFF)
-                };
-                var helper = (IDragSourceHelper)new DragDropHelper();
-                try
-                {
-                    helper.InitializeFromBitmap(ref image, data);
-                    bitmap = IntPtr.Zero; // The shell owns the bitmap after a successful call.
-                }
-                finally { Marshal.ReleaseComObject(helper); }
-            }
-            catch (Exception error) when (error is COMException or InvalidCastException or ArgumentException
-                or IOException or OutOfMemoryException or ExternalException or UnauthorizedAccessException)
-            {
-                // The drag still carries the file without an image.
-            }
-            finally
-            {
-                if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
-            }
-        }
     }
 }

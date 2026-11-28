@@ -34,6 +34,8 @@ public sealed class AppSettingsService : IDisposable
     private CancellationTokenSource? _pendingSave;
     private long _snapshotVersion;
     private long _writtenVersion;
+    private Task? _inFlightWrite;
+    public static readonly TimeSpan FlushWaitLimit = TimeSpan.FromSeconds(5);
     private bool _disposed;
 
     public AppSettingsService(AppSettings settings, string? settingsPath = null, BannerService? banners = null,
@@ -62,6 +64,18 @@ public sealed class AppSettingsService : IDisposable
     public static string? Validate(AppSettings settings) =>
         SettingsValidation.Validate(settings, HotkeyManager.IsValidHotkey, HotkeyManager.AreEquivalentHotkeys);
 
+    /// <summary>
+    /// The first problem this change introduces, comparing the full problem sets before
+    /// and after. A pre-existing issue in an older file never blocks an unrelated setting,
+    /// and a new problem is never hidden behind an older one reported first.
+    /// </summary>
+    private string? IntroducedProblem(AppSettings changed)
+    {
+        var introduced = SettingsValidation.IntroducedProblems(Clone(_settings), changed,
+            HotkeyManager.IsValidHotkey, HotkeyManager.AreEquivalentHotkeys);
+        return introduced.Count == 0 ? null : introduced[0];
+    }
+
     /// <summary>Validates, applies and schedules a debounced save. Returns false (and the reason) when invalid.</summary>
     public bool TryUpdate(Action<AppSettings> change, out string error)
     {
@@ -70,10 +84,8 @@ public sealed class AppSettingsService : IDisposable
         if (_disposed) { error = "Flick is closing."; return false; }
         var probe = Clone(_settings);
         change(probe);
-        string? problem = Validate(probe);
-        // Reject only problems this change introduces. A pre-existing issue in
-        // an older file must not block an unrelated instant setting.
-        if (problem != null && problem != Validate(Clone(_settings)))
+        string? problem = IntroducedProblem(probe);
+        if (problem != null)
         {
             error = problem;
             return false;
@@ -102,8 +114,8 @@ public sealed class AppSettingsService : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         var probe = Clone(_settings);
         change(probe);
-        string? problem = Validate(probe);
-        if (problem != null && problem != Validate(Clone(_settings))) throw new ArgumentException(problem);
+        string? problem = IntroducedProblem(probe);
+        if (problem != null) throw new ArgumentException(problem);
         if (!_settings.RequiresExplicitSettingsSave)
         {
             CancelPendingSave();
@@ -179,10 +191,16 @@ public sealed class AppSettingsService : IDisposable
     /// <summary>Writes any pending change now (used when Flick quits).</summary>
     public void Flush()
     {
+        // Let an in-flight background write finish first (bounded), so quitting never
+        // cuts it short and a newer flush below is the last write.
+        var inFlight = _inFlightWrite;
+        if (inFlight != null)
+        {
+            try { inFlight.Wait(FlushWaitLimit); }
+            catch (AggregateException) { /* The write reports its own failure. */ }
+        }
         if (CancelPendingSave() && !_settings.RequiresExplicitSettingsSave)
             WriteSnapshot(Clone(_settings), Interlocked.Increment(ref _snapshotVersion), throwOnFailure: false);
-        else
-            lock (_writeGate) { } // Let an in-flight background write finish before exit.
     }
 
     private void ScheduleSave()
@@ -205,11 +223,15 @@ public sealed class AppSettingsService : IDisposable
         if (_settings.RequiresExplicitSettingsSave) return;
         var snapshot = Clone(_settings);
         long version = Interlocked.Increment(ref _snapshotVersion);
-        string? failure = await Task.Run(() =>
+        var write = Task.Run(() =>
         {
-            try { WriteSnapshot(snapshot, version, throwOnFailure: true); return null; }
+            try { WriteSnapshot(snapshot, version, throwOnFailure: true); return (string?)null; }
             catch (Exception ex) { return ex.Message; }
         });
+        _inFlightWrite = write;
+        string? failure;
+        try { failure = await write; }
+        finally { if (ReferenceEquals(_inFlightWrite, write)) _inFlightWrite = null; }
         if (failure == null)
         {
             if (LastSaveError.Length > 0) { LastSaveError = ""; _banners?.Remove(SaveFailedBannerKey); }

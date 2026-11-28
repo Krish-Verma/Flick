@@ -62,6 +62,7 @@ public partial class MainWindow : Window
     private bool _initialLayoutApplied;
     // Only the currently selected small poster is unloaded while hidden; the
     // clip library and editing model are preserved for instant tray restoration.
+    internal MainViewModel ViewModel => _vm;
     internal FrameworkElement InteractionSurface => MainInteractionSurface;
     internal Border ModalLayer => DialogLayer;
     internal ContentControl DialogHost => DialogContentHost;
@@ -108,7 +109,7 @@ public partial class MainWindow : Window
         _hotkeyManager.OnMarkMomentHotkeyPressed += () =>
         { if (!_updateInstallInProgress && !_quitInProgress && !_isRealClosing) _vm.MarkMoment(); };
         _hotkeyManager.OnRewindHotkeyPressed += () =>
-        { if (!_updateInstallInProgress && !_quitInProgress && !_isRealClosing && !FlickDialog.IsOpen) _vm.RequestRewind(); };
+        { if (!_updateInstallInProgress && !_quitInProgress && !_isRealClosing && !FlickDialog.BlocksHotkeys) _vm.RequestRewind(); };
         _hotkeyManager.ShortcutRestoreFailed += error =>
         {
             _vm.ReportHotkeyHealth("Toggle replay", _vm.Settings.CaptureToggleHotkey,
@@ -120,6 +121,11 @@ public partial class MainWindow : Window
 
         _playerTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         _playerTimer.Tick += PlayerTimer_Tick;
+
+        // Spec 6.1: idle share preparation runs only while the window is on screen.
+        _vm.ShareService.Pause();
+        IsVisibleChanged += (_, _) => UpdateBackgroundWorkVisibility();
+        StateChanged += (_, _) => UpdateBackgroundWorkVisibility();
 
         Loaded += MainWindow_Loaded;
         SizeChanged += MainWindow_SizeChanged;
@@ -588,7 +594,7 @@ public partial class MainWindow : Window
         if (_isRealClosing) return;
         try
         {
-            _notificationService.NotifySaveFailed(reason, _vm.Settings.ShowClipSavedOverlay, _vm.Settings.FailureSoundEnabled);
+            _notificationService.NotifySaveFailed(reason, _vm.Settings.FailureSoundEnabled);
         }
         catch
         {
@@ -662,6 +668,12 @@ public partial class MainWindow : Window
         }
     }
 
+    private void UpdateBackgroundWorkVisibility()
+    {
+        if (IsVisible && WindowState != WindowState.Minimized && !_isRealClosing) _vm.ShareService.Resume();
+        else _vm.ShareService.Pause();
+    }
+
     private void PrepareWindowForBackground()
     {
         // Hidden settings must never keep global shortcuts suspended or keep
@@ -676,7 +688,8 @@ public partial class MainWindow : Window
 
     private async System.Threading.Tasks.Task RouteReplayControlAsync(DiagnosticControlOrigin origin, bool save, int trimToLastSeconds = 0)
     {
-        if (_updateInstallInProgress || _quitInProgress || _isRealClosing || FlickDialog.IsOpen || _vm.IsRecordingDiagnosticRunning) return;
+        // Only a dialog the user can see blocks replay control (spec 7 App #1).
+        if (_updateInstallInProgress || _quitInProgress || _isRealClosing || FlickDialog.BlocksHotkeys || _vm.IsRecordingDiagnosticRunning) return;
         if (save) await _vm.SaveReplayAsync(origin, trimToLastSeconds);
         else await _vm.ToggleCaptureAsync(origin);
     }

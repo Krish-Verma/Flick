@@ -51,20 +51,20 @@ public sealed class FlickNotificationService : IDisposable
     }
 
     /// <summary>
-    /// A failed save shows the Danger toast with its reason (when overlays are on) and
-    /// plays the distinct failure sound when <paramref name="playFailureSound"/>
-    /// (FailureSoundEnabled) is on. The status line always carries the reason too.
+    /// Never fail silently: a failed save always shows the Danger toast with its reason,
+    /// whatever the "clip saved" overlay preference, and plays the distinct failure
+    /// sound when <paramref name="playFailureSound"/> (FailureSoundEnabled) is on.
     /// </summary>
-    public void NotifySaveFailed(string message, bool showOverlay, bool playFailureSound)
+    public void NotifySaveFailed(string message, bool playFailureSound)
     {
-        if (_disposed || (!showOverlay && !playFailureSound)) return;
+        if (_disposed) return;
         if (!_dispatcher.CheckAccess())
         {
-            _ = _dispatcher.BeginInvoke(new Action(() => NotifySaveFailed(message, showOverlay, playFailureSound)));
+            _ = _dispatcher.BeginInvoke(new Action(() => NotifySaveFailed(message, playFailureSound)));
             return;
         }
         if (playFailureSound) PlayGenerated(ToneKind.Failure);
-        if (showOverlay) Show("Clip not saved", FailureDetail(message), error: true);
+        Show("Clip not saved", FailureDetail(message), error: true);
     }
 
     /// <summary>The soft tick for the mark-moment hotkey (callers check the save-sound preference).</summary>

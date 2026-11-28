@@ -147,6 +147,26 @@ public class SettingsValidationTests : IDisposable
     }
 
     [Fact]
+    public void ValidateAllReportsEveryProblemInOrder()
+    {
+        var s = Valid(); s.ReplayDurationSeconds = 10; s.StorageCapGb = 0;
+        var all = SettingsValidation.ValidateAll(s);
+        Assert.Equal(2, all.Count);
+        Assert.Equal("Choose 15–120 seconds.", all[0]);
+        Assert.Equal(SettingsValidation.Validate(s), all[0]);
+    }
+
+    [Fact]
+    public void IntroducedProblemsComparesFullSetsSoANewProblemIsNotHiddenBehindAnOldOne()
+    {
+        var before = Valid(); before.ReplayDurationSeconds = 10; // pre-existing, reported first
+        var after = Valid(); after.ReplayDurationSeconds = 10; after.AutoPrepareShareFile = "Always";
+        Assert.Equal(new[] { "Choose when to prepare share files." }, SettingsValidation.IntroducedProblems(before, after));
+        var unrelated = Valid(); unrelated.ReplayDurationSeconds = 10; unrelated.CopyAfterExport = false;
+        Assert.Empty(SettingsValidation.IntroducedProblems(before, unrelated));
+    }
+
+    [Fact]
     public void UsesTheSuppliedChordParser()
     {
         var s = Valid(); s.MarkMomentHotkey = "F5";

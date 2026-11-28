@@ -175,6 +175,10 @@ public partial class SettingsStagingTests
                     Assert.False(vm.DiagnosticsInitialized); // Unshown windows must not open a journal.
                     vm.Settings.ShowClipSavedOverlay = false; // No test desktop toast.
                     vm.Settings.FailureSoundEnabled = false; // No failure sound from the synthetic failed save.
+                    // A failed save now always shows the Danger toast (never fail silently);
+                    // detach the window's notifier so this fixture opens no desktop toast.
+                    vm.ReplaySaveFailed -= typeof(MainWindow).GetMethod("OnReplaySaveFailed", BindingFlags.NonPublic | BindingFlags.Instance)!
+                        .CreateDelegate<Action<string>>(window);
                     var saveButton = Assert.IsType<Button>(window.FindName("BtnSaveReplay"));
                     var updateCaptureUi = typeof(MainWindow).GetMethod(
                         "UpdateStatusBadgeColor", BindingFlags.NonPublic | BindingFlags.Instance)!;
@@ -303,6 +307,7 @@ public partial class SettingsStagingTests
                     var hostStateChanged = typeof(MainViewModel).GetMethod("OnHostStateChanged", hidden)!;
                     vm.CaptureStatus = "Stopping";
                     hostStateChanged.Invoke(vm, new object[] { "Off" });
+                    DrainBindings(); // IPC handlers queue with BeginInvoke (spec 7 App #6).
                     updateCaptureUi.Invoke(window, null);
                     Assert.Equal("Stopping", vm.CaptureStatus);
                     Assert.False(vm.IsArmed);
@@ -314,6 +319,7 @@ public partial class SettingsStagingTests
                     {
                         vm.CaptureStatus = terminalState;
                         hostStateChanged.Invoke(vm, new object[] { "Armed" });
+                        DrainBindings();
                         updateCaptureUi.Invoke(window, null);
                         Assert.Equal(terminalState, vm.CaptureStatus);
                         Assert.False(vm.IsArmed);

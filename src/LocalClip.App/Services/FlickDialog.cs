@@ -14,6 +14,15 @@ namespace LocalClip.App.Services;
 public static class FlickDialog
 {
     public static bool IsOpen { get; private set; }
+    private static Window? _owner;
+
+    /// <summary>
+    /// Spec 7 App #1: global hotkeys are blocked only while a dialog is open on a
+    /// window the user can see. A dialog left on a hidden or minimized window
+    /// (for example after closing to the tray) must not swallow Save or Toggle.
+    /// </summary>
+    public static bool BlocksHotkeys => IsOpen && _owner is { } owner &&
+        owner.IsVisible && owner.WindowState != WindowState.Minimized;
 
     public static MessageBoxResult Show(string message, string caption,
         MessageBoxButton buttons = MessageBoxButton.OK,
@@ -105,6 +114,7 @@ public static class FlickDialog
         try
         {
             IsOpen = true;
+            _owner = main;
             main.InteractionSurface.IsEnabled = false;
             main.DialogHost.Content = surface;
             main.ModalLayer.Visibility = Visibility.Visible;
@@ -123,6 +133,7 @@ public static class FlickDialog
             main.DialogHost.Content = null;
             main.InteractionSurface.IsEnabled = wasEnabled;
             IsOpen = false;
+            _owner = null;
             if (priorFocus != null) Keyboard.Focus(priorFocus);
         }
     }

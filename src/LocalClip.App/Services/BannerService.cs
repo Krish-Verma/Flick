@@ -96,14 +96,20 @@ public sealed class BannerService
         var banner = Items[index];
         Items.RemoveAt(index);
         Changed?.Invoke();
-        try { banner.Dismissed?.Invoke(); } catch { /* A dismissal side effect never breaks the shell. */ }
+        try { banner.Dismissed?.Invoke(); }
+        catch (Exception error) { FlickLog.Error("Banner dismiss " + key, error); }
     });
 
     /// <summary>The user pressed the banner's action. The banner stays unless the action removes it.</summary>
     public void Invoke(string key) => OnUi(() =>
     {
         var banner = Items.FirstOrDefault(item => item.Key == key);
-        banner?.Action?.Invoke();
+        try { banner?.Action?.Invoke(); }
+        catch (Exception error)
+        {
+            // A banner action must never take the shell down with it.
+            FlickLog.Error("Banner action " + key, error);
+        }
     });
 
     private int IndexOf(string key)
