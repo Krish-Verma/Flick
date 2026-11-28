@@ -42,7 +42,30 @@ public sealed class FlickVisualPreferences : IDisposable
             ["Flick.Brush.Focus"] = SystemColors.HighlightBrush,
             ["Flick.Brush.Success"] = SystemColors.WindowTextBrush,
             ["Flick.Brush.Warning"] = SystemColors.WindowTextBrush,
-            ["Flick.Brush.Danger"] = SystemColors.WindowTextBrush
+            ["Flick.Brush.Danger"] = SystemColors.WindowTextBrush,
+            // Flick 1.1 tokens.
+            ["Flick.Brush.SurfaceSolid"] = SystemColors.WindowBrush,
+            ["Flick.Brush.Pressed"] = SystemColors.ControlBrush,
+            ["Flick.Brush.Text1"] = SystemColors.WindowTextBrush,
+            ["Flick.Brush.Text2"] = SystemColors.WindowTextBrush,
+            ["Flick.Brush.Text3"] = SystemColors.WindowTextBrush,
+            ["Flick.Brush.Stroke"] = SystemColors.WindowTextBrush,
+            ["Flick.Brush.StrokeStrong"] = SystemColors.WindowTextBrush,
+            ["Flick.Brush.StrokeHover"] = SystemColors.WindowTextBrush,
+            ["Flick.Brush.ControlFill"] = SystemColors.ControlBrush,
+            ["Flick.Brush.ControlFillHover"] = SystemColors.ControlBrush,
+            ["Flick.Brush.ControlFillPressed"] = SystemColors.ControlBrush,
+            ["Flick.Brush.SelectedFill"] = SystemColors.ControlBrush,
+            ["Flick.Brush.TrackFill"] = SystemColors.ControlBrush,
+            ["Flick.Brush.SliderTrack"] = SystemColors.WindowTextBrush,
+            ["Flick.Brush.AccentSoft"] = SystemColors.ControlBrush,
+            ["Flick.Brush.AccentStroke"] = SystemColors.HighlightBrush,
+            ["Flick.Brush.Primary"] = SystemColors.HighlightBrush,
+            ["Flick.Brush.PrimaryHover"] = SystemColors.HighlightBrush,
+            ["Flick.Brush.PrimaryPressed"] = SystemColors.HighlightBrush,
+            ["Flick.Brush.TextOnPrimary"] = SystemColors.HighlightTextBrush,
+            ["Flick.Brush.Sunset"] = SystemColors.HighlightBrush,
+            ["Flick.Brush.HorizonTrack"] = SystemColors.ControlBrush
         };
 
     public static bool ShouldAnimate =>

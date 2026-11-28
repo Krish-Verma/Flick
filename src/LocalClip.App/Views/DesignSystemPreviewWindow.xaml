@@ -1,177 +1,705 @@
 <Window x:Class="LocalClip.App.Views.DesignSystemPreviewWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:sys="clr-namespace:System;assembly=mscorlib"
         xmlns:components="clr-namespace:LocalClip.App.Views.Components"
-        Title="Flick — Design Foundation Preview"
-        Width="1000" Height="760"
-        MinWidth="760" MinHeight="550"
+        Title="Flick design system"
+        Width="1120" Height="860"
+        MinWidth="760" MinHeight="560"
         WindowStartupLocation="CenterScreen"
-        Background="{DynamicResource Flick.Brush.Canvas}"
-        Foreground="{DynamicResource Flick.Brush.TextPrimary}"
-        FontFamily="{StaticResource Flick.Font.UI}"
-        UseLayoutRounding="True" SnapsToDevicePixels="True">
-    <!-- This window demonstrates the same keyed WPF resources used by all future views. -->
-    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Margin="24">
-            <Grid Margin="{StaticResource Flick.Gap.Group}">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <Image Grid.Column="0" Style="{StaticResource Flick.Image.BrandMark}"
-                       Width="38" Height="38" Margin="0,0,16,0"/>
-                <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                    <TextBlock Text="Flick Design Foundation"
-                               Style="{StaticResource Flick.Text.PageTitle}"/>
-                    <TextBlock Text="Slice 1 · WPF Components · v3.2"
-                               Style="{StaticResource Flick.Text.Caption}" Margin="0,3,0,0"/>
-                </StackPanel>
-                <TextBlock Grid.Column="2" Text="DESIGN REVIEW"
-                           Style="{StaticResource Flick.Text.Muted}"
-                           VerticalAlignment="Center" Margin="10,0,0,0"/>
-            </Grid>
+        Style="{StaticResource Flick.Window}">
+    <!-- Review gallery for the sunset glass theme: every token and base style
+         in one scrollable page, so the render harness can capture it. Hover and
+         pressed columns are simulated with local brushes; real controls beside
+         them respond to the mouse and keyboard. -->
+    <Window.Resources>
+        <Style x:Key="Preview.Section" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Subtitle}">
+            <Setter Property="Margin" Value="0,32,0,12"/>
+        </Style>
+        <Style x:Key="Preview.Label" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}">
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+        <x:Array x:Key="Preview.Speeds" Type="{x:Type sys:String}">
+            <sys:String>0.5x</sys:String>
+            <sys:String>1x</sys:String>
+            <sys:String>2x</sys:String>
+        </x:Array>
+        <x:Array x:Key="Preview.Formats" Type="{x:Type sys:String}">
+            <sys:String>Original</sys:String>
+            <sys:String>Discord</sys:String>
+            <sys:String>Custom</sys:String>
+        </x:Array>
+    </Window.Resources>
 
-            <Border Style="{StaticResource Flick.Surface.Frosted}" Margin="{StaticResource Flick.Gap.Section}">
-                <TextBlock Text="Preview Only  ·  No Capture Started  ·  No Gameplay or Recording Settings Modified"
-                           Style="{StaticResource Flick.Text.Caption}"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="40,32,40,48" MaxWidth="1000" HorizontalAlignment="Left">
+
+            <!-- ===== Header ===== -->
+            <StackPanel Orientation="Horizontal">
+                <Image Style="{StaticResource Flick.Image.BrandMark}" Width="38" Height="38" Margin="0,0,16,0"/>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="Flick design system" Style="{StaticResource Flick.Text.Display}"/>
+                    <TextBlock Text="Sunset glass tokens and base control styles. Preview only: nothing is captured or saved."
+                               Style="{StaticResource Flick.Text.Secondary}" Margin="0,4,0,0"/>
+                </StackPanel>
+            </StackPanel>
+            <components:HorizonBand Progress="1" Margin="0,24,0,0"/>
+
+            <!-- ===== Colour tokens ===== -->
+            <TextBlock Text="Colour" Style="{StaticResource Preview.Section}"/>
+            <WrapPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Canvas}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Canvas" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#0D0A14" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Surface}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Surface" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#16121F 72%" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.SurfaceSolid}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="SurfaceSolid" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#16121F" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Raised" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#221B2E" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Hover}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Hover" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#2C2339" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Pressed}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Pressed" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#352A44" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Stroke}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Stroke" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="white 8%" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Divider}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Divider" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="white 6%" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.ControlFill}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="ControlFill" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="white 6%" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.SelectedFill}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="SelectedFill" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="white 12%" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Text1}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Text1" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#F5F0FA" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Text2}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Text2" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#BDB3CC" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Text3}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Text3" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#A39AB5" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Accent}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Accent" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#C77DFF" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.AccentSoft}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="AccentSoft" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="accent 16%" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Success}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Success" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#7FD8A8" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Warning}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Warning" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#F2BE6B" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Danger}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Danger" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#FF8A9F" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Primary}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="Primary" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#D2448A → #8E2DDB" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+                        <StackPanel Width="120" Margin="0,0,12,16">
+                            <Border Height="40" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.PrimaryHover}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"/>
+                            <TextBlock Text="PrimaryHover" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,6,0,0"/>
+                            <TextBlock Text="#DC5596 → #9B3CE6" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                        </StackPanel>
+            </WrapPanel>
+            <TextBlock Text="Sunset (signature only: buffer, trim selection, export progress)" Style="{StaticResource Preview.Label}"/>
+            <Border Height="24" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Sunset}"/>
+
+            <!-- ===== Type scale ===== -->
+            <TextBlock Text="Type" Style="{StaticResource Preview.Section}"/>
+            <Border Style="{StaticResource Flick.Card.Padded}">
+                <StackPanel>
+                    <TextBlock Text="Display 28 · Last round clutch" Style="{StaticResource Flick.Text.Display}"/>
+                    <TextBlock Text="Title 20 · Today" Style="{StaticResource Flick.Text.Title}" Margin="0,12,0,0"/>
+                    <TextBlock Text="Subtitle 16 · Replay buffer" Style="{StaticResource Flick.Text.Subtitle}" Margin="0,12,0,0"/>
+                    <TextBlock Text="Body strong 14 · Save clip hotkey" Style="{StaticResource Flick.Text.BodyStrong}" Margin="0,12,0,0"/>
+                    <TextBlock Text="Body 14 · Flick keeps the last 30 seconds in memory and saves them when you press the hotkey."
+                               Style="{StaticResource Flick.Text.Body}" Margin="0,4,0,0"/>
+                    <TextBlock Text="Secondary 14 · Values and ledes beside a stronger label."
+                               Style="{StaticResource Flick.Text.Secondary}" Margin="0,4,0,0"/>
+                    <TextBlock Text="Caption 12 · Today, 9:41 PM · Valorant" Style="{StaticResource Flick.Text.Caption}" Margin="0,4,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                        <TextBlock Text="0:12.4 / 0:30.0" Style="{StaticResource Flick.Text.NumericStrong}" Margin="0,0,24,0"/>
+                        <TextBlock Text="1.11 GB · 00:29" Style="{StaticResource Flick.Text.Numeric}" Margin="0,0,24,0"/>
+                        <TextBlock Text="48.2 MB" Style="{StaticResource Flick.Text.NumericCaption}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </StackPanel>
             </Border>
 
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="16"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0">
-                    <Border Style="{StaticResource Flick.Surface.Panel}" Margin="{StaticResource Flick.Gap.Section}">
-                        <StackPanel>
-                            <TextBlock Text="Typography" Style="{StaticResource Flick.Text.Section}"
-                                       Margin="{StaticResource Flick.Gap.Section}"/>
-                            <TextBlock Text="Your Clips" Style="{StaticResource Flick.Text.PageTitle}"
-                                       Margin="{StaticResource Flick.Gap.Row}"/>
-                            <TextBlock Text="Last Round Clutch" Style="{StaticResource Flick.Text.ClipTitle}"
-                                       Margin="{StaticResource Flick.Gap.Row}"/>
-                            <TextBlock Text="Export for Discord" Style="{StaticResource Flick.Text.Section}"
-                                       Margin="{StaticResource Flick.Gap.Row}"/>
-                            <TextBlock Text="A clean, easy-to-follow clipping workspace."
-                                       Style="{StaticResource Flick.Text.Body}"
-                                       Margin="{StaticResource Flick.Gap.Row}"/>
-                            <TextBlock Text="Today · 0:29 · Original MKV"
-                                       Style="{StaticResource Flick.Text.Caption}"/>
+            <!-- ===== Buttons ===== -->
+            <TextBlock Text="Buttons" Style="{StaticResource Preview.Section}"/>
+            <Border Style="{StaticResource Flick.Card.Padded}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="96"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="52"/>
+                        <RowDefinition Height="52"/>
+                        <RowDefinition Height="52"/>
+                        <RowDefinition Height="52"/>
+                        <RowDefinition Height="52"/>
+                    </Grid.RowDefinitions>
+                    <TextBlock Grid.Column="1" Text="Rest" Style="{StaticResource Preview.Label}"/>
+                    <TextBlock Grid.Column="2" Text="Hover" Style="{StaticResource Preview.Label}"/>
+                    <TextBlock Grid.Column="3" Text="Pressed" Style="{StaticResource Preview.Label}"/>
+                    <TextBlock Grid.Column="4" Text="Focus" Style="{StaticResource Preview.Label}"/>
+                    <TextBlock Grid.Column="5" Text="Disabled" Style="{StaticResource Preview.Label}"/>
+
+                    <TextBlock Grid.Row="1" Text="Primary" Style="{StaticResource Flick.Text.BodyStrong}" VerticalAlignment="Center"/>
+                    <Button Grid.Row="1" Grid.Column="1" Content="Save clip" Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Left"/>
+                    <Button Grid.Row="1" Grid.Column="2" Content="Save clip" Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.PrimaryHover}"/>
+                    <Button Grid.Row="1" Grid.Column="3" Content="Save clip" Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.PrimaryPressed}"/>
+                    <Grid Grid.Row="1" Grid.Column="4" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Button Content="Save clip" Style="{StaticResource Flick.Button.Primary}"/>
+                        <Border Margin="-4" BorderThickness="2" CornerRadius="12" BorderBrush="{DynamicResource Flick.Brush.Accent}" IsHitTestVisible="False"/>
+                    </Grid>
+                    <Button Grid.Row="1" Grid.Column="5" Content="Save clip" Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Left" IsEnabled="False"/>
+
+                    <TextBlock Grid.Row="2" Text="Secondary" Style="{StaticResource Flick.Text.BodyStrong}" VerticalAlignment="Center"/>
+                    <Button Grid.Row="2" Grid.Column="1" Content="Open folder" Style="{StaticResource Flick.Button.Secondary}" HorizontalAlignment="Left"/>
+                    <Button Grid.Row="2" Grid.Column="2" Content="Open folder" Style="{StaticResource Flick.Button.Secondary}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.ControlFillHover}"/>
+                    <Button Grid.Row="2" Grid.Column="3" Content="Open folder" Style="{StaticResource Flick.Button.Secondary}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.ControlFillPressed}"/>
+                    <Grid Grid.Row="2" Grid.Column="4" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Button Content="Open folder" Style="{StaticResource Flick.Button.Secondary}"/>
+                        <Border Margin="-4" BorderThickness="2" CornerRadius="12" BorderBrush="{DynamicResource Flick.Brush.Accent}" IsHitTestVisible="False"/>
+                    </Grid>
+                    <Button Grid.Row="2" Grid.Column="5" Content="Open folder" Style="{StaticResource Flick.Button.Secondary}" HorizontalAlignment="Left" IsEnabled="False"/>
+
+                    <TextBlock Grid.Row="3" Text="Subtle" Style="{StaticResource Flick.Text.BodyStrong}" VerticalAlignment="Center"/>
+                    <Button Grid.Row="3" Grid.Column="1" Content="Cancel" Style="{StaticResource Flick.Button.Subtle}" HorizontalAlignment="Left"/>
+                    <Button Grid.Row="3" Grid.Column="2" Content="Cancel" Style="{StaticResource Flick.Button.Subtle}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.ControlFill}" Foreground="{DynamicResource Flick.Brush.Text1}"/>
+                    <Button Grid.Row="3" Grid.Column="3" Content="Cancel" Style="{StaticResource Flick.Button.Subtle}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.ControlFillPressed}" Foreground="{DynamicResource Flick.Brush.Text1}"/>
+                    <Grid Grid.Row="3" Grid.Column="4" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Button Content="Cancel" Style="{StaticResource Flick.Button.Subtle}"/>
+                        <Border Margin="-4" BorderThickness="2" CornerRadius="12" BorderBrush="{DynamicResource Flick.Brush.Accent}" IsHitTestVisible="False"/>
+                    </Grid>
+                    <Button Grid.Row="3" Grid.Column="5" Content="Cancel" Style="{StaticResource Flick.Button.Subtle}" HorizontalAlignment="Left" IsEnabled="False"/>
+
+                    <TextBlock Grid.Row="4" Text="Icon" Style="{StaticResource Flick.Text.BodyStrong}" VerticalAlignment="Center"/>
+                    <Button Grid.Row="4" Grid.Column="1" Style="{StaticResource Flick.Button.Icon}" HorizontalAlignment="Left"
+                            AutomationProperties.Name="Settings" ToolTip="Settings">
+                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Gear}"/>
+                    </Button>
+                    <Button Grid.Row="4" Grid.Column="2" Style="{StaticResource Flick.Button.Icon}" HorizontalAlignment="Left"
+                            Background="{DynamicResource Flick.Brush.ControlFill}" Foreground="{DynamicResource Flick.Brush.Text1}"
+                            AutomationProperties.Name="Settings">
+                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Gear}"/>
+                    </Button>
+                    <Button Grid.Row="4" Grid.Column="3" Style="{StaticResource Flick.Button.Icon}" HorizontalAlignment="Left"
+                            Background="{DynamicResource Flick.Brush.ControlFillPressed}" Foreground="{DynamicResource Flick.Brush.Text1}"
+                            AutomationProperties.Name="Settings">
+                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Gear}"/>
+                    </Button>
+                    <Grid Grid.Row="4" Grid.Column="4" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Button Style="{StaticResource Flick.Button.Icon}" AutomationProperties.Name="Settings">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Gear}"/>
+                        </Button>
+                        <Border Margin="-4" BorderThickness="2" CornerRadius="12" BorderBrush="{DynamicResource Flick.Brush.Accent}" IsHitTestVisible="False"/>
+                    </Grid>
+                    <Button Grid.Row="4" Grid.Column="5" Style="{StaticResource Flick.Button.Icon}" HorizontalAlignment="Left" IsEnabled="False"
+                            AutomationProperties.Name="Settings">
+                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Gear}"/>
+                    </Button>
+
+                    <TextBlock Grid.Row="5" Text="Danger" Style="{StaticResource Flick.Text.BodyStrong}" VerticalAlignment="Center"/>
+                    <Button Grid.Row="5" Grid.Column="1" Style="{StaticResource Flick.Button.Danger}" HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Trash}" Margin="0,0,8,0"/>
+                            <TextBlock Text="Delete clip"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Grid.Row="5" Grid.Column="2" Content="Delete clip" Style="{StaticResource Flick.Button.Danger}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.ControlFillHover}"/>
+                    <Button Grid.Row="5" Grid.Column="3" Content="Delete clip" Style="{StaticResource Flick.Button.Danger}" HorizontalAlignment="Left" Background="{DynamicResource Flick.Brush.ControlFillPressed}"/>
+                    <Grid Grid.Row="5" Grid.Column="4" HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <Button Content="Delete clip" Style="{StaticResource Flick.Button.Danger}"/>
+                        <Border Margin="-4" BorderThickness="2" CornerRadius="12" BorderBrush="{DynamicResource Flick.Brush.Accent}" IsHitTestVisible="False"/>
+                    </Grid>
+                    <Button Grid.Row="5" Grid.Column="5" Content="Delete clip" Style="{StaticResource Flick.Button.Danger}" HorizontalAlignment="Left" IsEnabled="False"/>
+                </Grid>
+            </Border>
+
+            <!-- ===== Selection controls ===== -->
+            <TextBlock Text="Chips and segments" Style="{StaticResource Preview.Section}"/>
+            <Border Style="{StaticResource Flick.Card.Padded}">
+                <StackPanel>
+                    <TextBlock Text="Flick.Chip (RadioButton group, ToggleButton, disabled)" Style="{StaticResource Preview.Label}"/>
+                    <WrapPanel>
+                        <RadioButton GroupName="PreviewChips" Content="All clips" IsChecked="True" Style="{StaticResource Flick.Chip}" Margin="0,0,8,8"/>
+                        <RadioButton GroupName="PreviewChips" Content="Valorant" Style="{StaticResource Flick.Chip}" Margin="0,0,8,8"/>
+                        <RadioButton GroupName="PreviewChips" Content="Desktop" Style="{StaticResource Flick.Chip}" Margin="0,0,8,8"/>
+                        <ToggleButton Style="{StaticResource Flick.Chip}" Margin="0,0,8,8">
+                            <StackPanel Orientation="Horizontal">
+                                <ContentControl Style="{StaticResource Flick.Icon}" Width="14" Height="14" Margin="0,0,6,0"
+                                                Content="{StaticResource Flick.Icon.Geometry.Star}"/>
+                                <TextBlock Text="Starred"/>
+                            </StackPanel>
+                        </ToggleButton>
+                        <RadioButton GroupName="PreviewChips" Content="Unavailable" IsEnabled="False" Style="{StaticResource Flick.Chip}" Margin="0,0,8,8"/>
+                    </WrapPanel>
+
+                    <TextBlock Text="Flick.Segmented (ListBox, SelectedItem binding)" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                    <StackPanel Orientation="Horizontal">
+                        <ListBox Style="{StaticResource Flick.Segmented}" ItemsSource="{StaticResource Preview.Speeds}" SelectedIndex="1"
+                                 AutomationProperties.Name="Playback speed"/>
+                        <ListBox Style="{StaticResource Flick.Segmented}" ItemsSource="{StaticResource Preview.Speeds}" SelectedIndex="0"
+                                 IsEnabled="False" Margin="16,0,0,0" AutomationProperties.Name="Playback speed (disabled)"/>
+                    </StackPanel>
+
+                    <TextBlock Text="Flick.Segmented.Fill" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                    <ListBox Style="{StaticResource Flick.Segmented.Fill}" ItemsSource="{StaticResource Preview.Formats}" SelectedIndex="1"
+                             Width="320" HorizontalAlignment="Left" AutomationProperties.Name="Export format"/>
+
+                    <TextBlock Text="Flick.SegmentedRadio in a Flick.Segmented.Track" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                    <Border Style="{StaticResource Flick.Segmented.Track}" HorizontalAlignment="Left">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton GroupName="PreviewSeg" Content="Shelf" IsChecked="True" Style="{StaticResource Flick.SegmentedRadio}"/>
+                            <RadioButton GroupName="PreviewSeg" Content="Editor" Style="{StaticResource Flick.SegmentedRadio}"/>
+                            <RadioButton GroupName="PreviewSeg" Content="Settings" Style="{StaticResource Flick.SegmentedRadio}"/>
                         </StackPanel>
                     </Border>
+                </StackPanel>
+            </Border>
 
-                    <Border Style="{StaticResource Flick.Surface.Panel}" Margin="{StaticResource Flick.Gap.Section}">
-                        <StackPanel>
-                            <TextBlock Text="Buttons and States"
-                                       Style="{StaticResource Flick.Text.Section}" Margin="{StaticResource Flick.Gap.Section}"/>
-                            <WrapPanel Margin="{StaticResource Flick.Gap.Row}">
-                                <Button Content="Save Last 30 Seconds"
-                                        Style="{StaticResource Flick.Button.Primary}" Margin="0,0,8,8"/>
-                                <Button Content="Cancel"
-                                        Style="{StaticResource Flick.Button.Secondary}" Margin="0,0,8,8"/>
-                                <Button Content="More Options"
-                                        Style="{StaticResource Flick.Button.Ghost}" Margin="0,0,8,8"/>
-                                <Button Content="Delete"
-                                        Style="{StaticResource Flick.Button.Danger}" Margin="0,0,8,8"/>
-                                <Button Content="Saving…"
-                                        Style="{StaticResource Flick.Button.Busy}" Margin="0,0,8,8"/>
-                                <Button Content="Disabled"
-                                        Style="{StaticResource Flick.Button.Secondary}" IsEnabled="False"
-                                        Margin="0,0,8,8"/>
-                            </WrapPanel>
-                            <TextBlock Text="Use Tab, Shift+Tab, and Space to inspect focus and keyboard behavior."
-                                       Style="{StaticResource Flick.Text.Caption}"/>
-                        </StackPanel>
+            <!-- ===== Inputs ===== -->
+            <TextBlock Text="Inputs" Style="{StaticResource Preview.Section}"/>
+            <Border Style="{StaticResource Flick.Card.Padded}">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="32"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0">
+                        <TextBlock Text="Flick.Toggle: off, on, disabled on, no label" Style="{StaticResource Preview.Label}"/>
+                        <CheckBox Content="Show clip saved toast" Style="{StaticResource Flick.Toggle}"/>
+                        <CheckBox Content="Play a sound" IsChecked="True" Style="{StaticResource Flick.Toggle}"/>
+                        <CheckBox Content="Record microphone" IsChecked="True" IsEnabled="False" Style="{StaticResource Flick.Toggle}"/>
+                        <CheckBox IsChecked="True" Style="{StaticResource Flick.Toggle}" HorizontalAlignment="Left"
+                                  AutomationProperties.Name="Replay buffer"/>
+
+                        <TextBlock Text="Flick.CheckBox" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                        <CheckBox Content="Mute game audio" Style="{StaticResource Flick.CheckBox}"/>
+                        <CheckBox Content="Select clip" IsChecked="True" Style="{StaticResource Flick.CheckBox}"/>
+                        <CheckBox Content="Some selected" IsChecked="{x:Null}" IsThreeState="True" Style="{StaticResource Flick.CheckBox}"/>
+
+                        <TextBlock Text="Flick.Slider: rest, disabled" Style="{StaticResource Preview.Label}" Margin="0,16,0,0"/>
+                        <Slider Style="{StaticResource Flick.Slider}" Minimum="0" Maximum="100" Value="62" AutomationProperties.Name="Game volume"/>
+                        <Slider Style="{StaticResource Flick.Slider}" Minimum="0" Maximum="100" Value="35" IsEnabled="False" AutomationProperties.Name="Mic volume"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="2">
+                        <TextBlock Text="Flick.ComboBox: rest, editable, disabled" Style="{StaticResource Preview.Label}"/>
+                        <ComboBox Style="{StaticResource Flick.ComboBox}" SelectedIndex="1" HorizontalAlignment="Left" MinWidth="220"
+                                  AutomationProperties.Name="Quality">
+                            <ComboBoxItem Content="Light · 720p30"/>
+                            <ComboBoxItem Content="Balanced · 1080p30"/>
+                            <ComboBoxItem Content="Smooth · 1080p60"/>
+                            <ComboBoxItem Content="Unavailable on this GPU" IsEnabled="False"/>
+                        </ComboBox>
+                        <ComboBox Style="{StaticResource Flick.ComboBox}" IsEditable="True" Text="Valorant" HorizontalAlignment="Left"
+                                  MinWidth="220" Margin="0,8,0,0" AutomationProperties.Name="Game name">
+                            <ComboBoxItem Content="Valorant"/>
+                            <ComboBoxItem Content="Apex Legends"/>
+                        </ComboBox>
+                        <ComboBox Style="{StaticResource Flick.ComboBox}" SelectedIndex="0" IsEnabled="False" HorizontalAlignment="Left"
+                                  MinWidth="220" Margin="0,8,0,0" AutomationProperties.Name="Encoder">
+                            <ComboBoxItem Content="NVENC"/>
+                        </ComboBox>
+
+                        <TextBlock Text="Flick.TextBox: value, placeholder (Tag), read only, disabled" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                        <TextBox Style="{StaticResource Flick.TextBox}" Text="Last round clutch" AutomationProperties.Name="Clip title"/>
+                        <TextBox Style="{StaticResource Flick.TextBox}" Tag="Search clips" Margin="0,8,0,0" AutomationProperties.Name="Search clips"/>
+                        <TextBox Style="{StaticResource Flick.TextBox}" Text="C:\Users\you\Videos\Flick" IsReadOnly="True" Margin="0,8,0,0"
+                                 AutomationProperties.Name="Clip folder"/>
+                        <TextBox Style="{StaticResource Flick.TextBox}" Text="Disabled" IsEnabled="False" Margin="0,8,0,0"/>
+
+                        <TextBlock Text="Flick.Expander: collapsed, expanded" Style="{StaticResource Preview.Label}" Margin="0,16,0,0"/>
+                        <Expander Header="More options" Style="{StaticResource Flick.Expander}">
+                            <TextBlock Text="Hidden detail." Style="{StaticResource Flick.Text.Caption}"/>
+                        </Expander>
+                        <Expander Header="Clip details" IsExpanded="True" Style="{StaticResource Flick.Expander}">
+                            <TextBlock Text="1920 × 1080 · 60 fps · 48.2 MB" Style="{StaticResource Flick.Text.NumericCaption}" Margin="24,0,0,0"/>
+                        </Expander>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ===== Card with setting rows ===== -->
+            <TextBlock Text="Card with setting rows" Style="{StaticResource Preview.Section}"/>
+            <Border Style="{StaticResource Flick.Card}" MaxWidth="680" HorizontalAlignment="Left">
+                <StackPanel>
+                    <Border Style="{StaticResource Flick.SettingRow.First}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                                <TextBlock Text="Replay buffer" Style="{StaticResource Flick.Text.BodyStrong}"/>
+                                <TextBlock Text="Keeps the last moments in memory so you can save them." Style="{StaticResource Flick.Text.Caption}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <CheckBox Grid.Column="1" IsChecked="True" Style="{StaticResource Flick.Toggle}" VerticalAlignment="Center"
+                                      AutomationProperties.Name="Replay buffer"/>
+                        </Grid>
                     </Border>
-
-                    <Border Style="{StaticResource Flick.Surface.Panel}">
-                        <StackPanel>
-                            <TextBlock Text="Fields and Toggles"
-                                       Style="{StaticResource Flick.Text.Section}" Margin="{StaticResource Flick.Gap.Section}"/>
-                            <TextBlock Text="Search Clips" Style="{StaticResource Flick.Text.Control}" Margin="0,0,0,6"/>
-                            <TextBox Style="{StaticResource Flick.Input.Text}"
-                                     Text="Last Round Clutch" Margin="{StaticResource Flick.Gap.Section}"/>
-                            <TextBlock Text="Recording Quality" Style="{StaticResource Flick.Text.Control}" Margin="0,0,0,6"/>
-                            <ComboBox Style="{StaticResource Flick.Input.Combo}" SelectedIndex="1"
-                                      Margin="{StaticResource Flick.Gap.Section}">
-                                <ComboBoxItem Content="Light · 720p30"/>
-                                <ComboBoxItem Content="Balanced · 1080p30"/>
-                                <ComboBoxItem Content="Smooth · 1080p60"/>
+                    <Border Style="{StaticResource Flick.SettingRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                                <TextBlock Text="Clip length" Style="{StaticResource Flick.Text.BodyStrong}"/>
+                                <TextBlock Text="Longer clips use more memory while you play." Style="{StaticResource Flick.Text.Caption}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" Style="{StaticResource Flick.ComboBox}" SelectedIndex="1" MinWidth="180"
+                                      VerticalAlignment="Center" AutomationProperties.Name="Clip length">
+                                <ComboBoxItem Content="15 seconds"/>
+                                <ComboBoxItem Content="30 seconds"/>
+                                <ComboBoxItem Content="60 seconds"/>
                             </ComboBox>
-                            <CheckBox Content="Show Clip Saved Overlay" IsChecked="True"
-                                      Style="{StaticResource Flick.Toggle}" Margin="{StaticResource Flick.Gap.Section}"/>
-                            <CheckBox Content="Play Confirmation Sound" IsChecked="True"
-                                      Style="{StaticResource Flick.Toggle}" Margin="{StaticResource Flick.Gap.Row}"/>
-                            <TextBlock Text="Replay Duration" Style="{StaticResource Flick.Text.Control}" Margin="0,8,0,4"/>
-                            <Slider Style="{StaticResource Flick.Input.Slider}" Minimum="15" Maximum="120"
-                                    Value="30" IsSnapToTickEnabled="True" TickFrequency="15" Margin="{StaticResource Flick.Gap.Row}"/>
-                            <ProgressBar Style="{StaticResource Flick.Progress}" Value="45" Maximum="100"/>
-                        </StackPanel>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Flick.SettingRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="200"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                                <TextBlock Text="Toast volume" Style="{StaticResource Flick.Text.BodyStrong}"/>
+                                <TextBlock Text="Plays when a clip is saved." Style="{StaticResource Flick.Text.Caption}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <Slider Grid.Column="1" Style="{StaticResource Flick.Slider}" Minimum="0" Maximum="100" Value="40"
+                                    VerticalAlignment="Center" AutomationProperties.Name="Toast volume"/>
+                        </Grid>
+                    </Border>
+                    <Border Style="{StaticResource Flick.SettingRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,16,0">
+                                <TextBlock Text="Clip folder" Style="{StaticResource Flick.Text.BodyStrong}"/>
+                                <TextBlock Text="C:\Users\you\Videos\Flick" Style="{StaticResource Flick.Text.Caption}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" Style="{StaticResource Flick.Button.Secondary}" VerticalAlignment="Center">
+                                <StackPanel Orientation="Horizontal">
+                                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Folder}" Margin="0,0,8,0"/>
+                                    <TextBlock Text="Change"/>
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                     </Border>
                 </StackPanel>
+            </Border>
 
-                <StackPanel Grid.Column="2">
-                    <Border Style="{StaticResource Flick.Surface.Panel}" Margin="{StaticResource Flick.Gap.Section}">
-                        <StackPanel>
-                            <TextBlock Text="Brand Palette" Style="{StaticResource Flick.Text.Section}"
-                                       Margin="{StaticResource Flick.Gap.Section}"/>
-                            <Grid Height="38" Margin="{StaticResource Flick.Gap.Row}">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition/><ColumnDefinition/><ColumnDefinition/>
-                                    <ColumnDefinition/><ColumnDefinition/>
-                                </Grid.ColumnDefinitions>
-                                <Border Grid.Column="0" Background="#EA8B65" CornerRadius="6,0,0,6"/>
-                                <Border Grid.Column="1" Background="#E25986"/>
-                                <Border Grid.Column="2" Background="#DC3CB4"/>
-                                <Border Grid.Column="3" Background="#9A27E2"/>
-                                <Border Grid.Column="4" Background="#4B1FDE" CornerRadius="0,6,6,0"/>
-                            </Grid>
-                            <TextBlock Text="Sunset → Coral → Magenta → Violet → Indigo"
-                                       Style="{StaticResource Flick.Text.Caption}"
-                                       Margin="{StaticResource Flick.Gap.Section}"/>
-                            <Border Background="{DynamicResource Flick.Brush.Canvas}"
-                                    CornerRadius="8" Padding="11" Margin="{StaticResource Flick.Gap.Row}">
-                                <TextBlock Text="Canvas #0B0B14" Style="{StaticResource Flick.Text.Caption}"/>
-                            </Border>
-                            <Border Background="{DynamicResource Flick.Brush.Raised}"
-                                    CornerRadius="8" Padding="11">
-                                <TextBlock Text="Elevated #242436" Style="{StaticResource Flick.Text.Caption}"/>
-                            </Border>
-                        </StackPanel>
-                    </Border>
-
-                    <Border Style="{StaticResource Flick.Surface.Panel}" Margin="{StaticResource Flick.Gap.Section}">
-                        <StackPanel>
-                            <TextBlock Text="Clip Notification" Style="{StaticResource Flick.Text.Section}"
-                                       Margin="{StaticResource Flick.Gap.Section}"/>
-                            <TextBlock Text="The entire squircle is the real logo — no inner badge or circle."
-                                       Style="{StaticResource Flick.Text.Caption}" Margin="{StaticResource Flick.Gap.Section}"/>
-                            <components:FlickClipToast HorizontalAlignment="Left"
-                                                       Heading="Clip Saved"
-                                                       Detail="30 sec"/>
-                            <TextBlock Text="Static visual chrome only. Slice 2 will implement notification display and sound."
-                                       Style="{StaticResource Flick.Text.Caption}" Margin="0,12,0,0"
-                                       TextWrapping="Wrap"/>
-                        </StackPanel>
-                    </Border>
-
-                    <Border Style="{StaticResource Flick.Surface.Frosted}" Margin="{StaticResource Flick.Gap.Section}">
-                        <StackPanel>
-                            <TextBlock Text="Restrained Translucency"
-                                       Style="{StaticResource Flick.Text.Section}"
-                                       Margin="{StaticResource Flick.Gap.Row}"/>
-                            <TextBlock Text="A lightly tinted translucent material uses the Windows compositor where supported; no custom shader, capture loop, or extra worker process."
-                                       Style="{StaticResource Flick.Text.Body}"/>
-                            <TextBlock Text="High-contrast and unsupported versions use a solid-color fallback."
-                                       Style="{StaticResource Flick.Text.Caption}" Margin="0,8,0,0"/>
-                        </StackPanel>
-                    </Border>
-                    <TextBlock Text="Selected UI: Frosted Graphite · Title Case · Consistent 4/8/12/16/24/32 Spacing"
-                               Style="{StaticResource Flick.Text.Muted}" TextWrapping="Wrap"/>
+            <!-- ===== Horizon band ===== -->
+            <TextBlock Text="Horizon band" Style="{StaticResource Preview.Section}"/>
+            <Border Style="{StaticResource Flick.Card.Padded}">
+                <StackPanel>
+                    <TextBlock Text="Progress 0.35" Style="{StaticResource Preview.Label}"/>
+                    <components:HorizonBand Progress="0.35"/>
+                    <TextBlock Text="Progress 1.0" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                    <components:HorizonBand Progress="1"/>
+                    <TextBlock Text="Progress 0.6, no stripes" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                    <components:HorizonBand Progress="0.6" ShowStripes="False"/>
+                    <TextBlock Text="Flick.Progress (ProgressBar) at 62%" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                    <ProgressBar Style="{StaticResource Flick.Progress}" Value="62" Maximum="100"/>
                 </StackPanel>
-            </Grid>
+            </Border>
+
+            <!-- ===== Menus, tooltip, toast ===== -->
+            <TextBlock Text="Menus, tooltip and toast" Style="{StaticResource Preview.Section}"/>
+            <WrapPanel>
+                <!-- Static menu body so the harness can capture it; the button opens the real ContextMenu. -->
+                <StackPanel Margin="0,0,32,16">
+                    <TextBlock Text="Flick.ContextMenu / Flick.MenuItem" Style="{StaticResource Preview.Label}"/>
+                    <Border Background="{DynamicResource Flick.Brush.SurfaceSolid}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}"
+                            BorderThickness="1" CornerRadius="{StaticResource Flick.Radius.Card}" Padding="4" Width="220"
+                            HorizontalAlignment="Left">
+                        <StackPanel Grid.IsSharedSizeScope="True">
+                            <MenuItem Header="Open in editor" InputGestureText="Enter">
+                                <MenuItem.Icon>
+                                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Play}"/>
+                                </MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem Header="Copy file" InputGestureText="Ctrl+C">
+                                <MenuItem.Icon>
+                                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Copy}"/>
+                                </MenuItem.Icon>
+                            </MenuItem>
+                            <MenuItem Header="Starred" IsCheckable="True" IsChecked="True"/>
+                            <MenuItem Header="Unavailable" IsEnabled="False"/>
+                            <Separator/>
+                            <MenuItem Header="Delete clip" InputGestureText="Del" Style="{StaticResource Flick.MenuItem.Danger}">
+                                <MenuItem.Icon>
+                                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Trash}"/>
+                                </MenuItem.Icon>
+                            </MenuItem>
+                        </StackPanel>
+                    </Border>
+                    <Button Content="Right-click for the live menu" Style="{StaticResource Flick.Button.Secondary}" Margin="0,12,0,0"
+                            HorizontalAlignment="Left" ToolTip="Tooltips use Flick.ToolTip: Raised, 12 px, radius 6.">
+                        <Button.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Open in editor" InputGestureText="Enter"/>
+                                <MenuItem Header="Copy file" InputGestureText="Ctrl+C"/>
+                                <Separator/>
+                                <MenuItem Header="Delete clip" Style="{StaticResource Flick.MenuItem.Danger}"/>
+                            </ContextMenu>
+                        </Button.ContextMenu>
+                    </Button>
+                </StackPanel>
+                <StackPanel Margin="0,0,32,16">
+                    <TextBlock Text="Flick.ToolTip (static body)" Style="{StaticResource Preview.Label}"/>
+                    <Border Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}"
+                            BorderThickness="1" CornerRadius="{StaticResource Flick.Radius.Inner}" Padding="8,5" HorizontalAlignment="Left">
+                        <TextBlock Text="Save the last 30 seconds (Alt+F10)" Style="{StaticResource Flick.Text.Caption}"
+                                   Foreground="{DynamicResource Flick.Brush.Text1}"/>
+                    </Border>
+                    <TextBlock Text="Flick.Toast" Style="{StaticResource Preview.Label}" Margin="0,16,0,6"/>
+                    <components:FlickClipToast HorizontalAlignment="Left" Heading="Clip saved" Detail="30 sec · Valorant"/>
+                </StackPanel>
+            </WrapPanel>
+
+            <!-- ===== Icons ===== -->
+            <TextBlock Text="Icons (24 px grid, 1.6 stroke, round caps)" Style="{StaticResource Preview.Section}"/>
+            <Border Style="{StaticResource Flick.Card.Padded}">
+                <WrapPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Search}"/>
+                            <TextBlock Text="Search" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Gear}"/>
+                            <TextBlock Text="Gear" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Rewind}"/>
+                            <TextBlock Text="Rewind" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Star}"/>
+                            <TextBlock Text="Star" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Check}"/>
+                            <TextBlock Text="Check" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Drag}"/>
+                            <TextBlock Text="Drag" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Copy}"/>
+                            <TextBlock Text="Copy" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Folder}"/>
+                            <TextBlock Text="Folder" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Back}"/>
+                            <TextBlock Text="Back" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Play}"/>
+                            <TextBlock Text="Play" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Pause}"/>
+                            <TextBlock Text="Pause" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.More}"/>
+                            <TextBlock Text="More" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Warn}"/>
+                            <TextBlock Text="Warn" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.ChevronDown}"/>
+                            <TextBlock Text="ChevronDown" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.ChevronRight}"/>
+                            <TextBlock Text="ChevronRight" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Speaker}"/>
+                            <TextBlock Text="Speaker" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Mute}"/>
+                            <TextBlock Text="Mute" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Record}"/>
+                            <TextBlock Text="Record" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Mic}"/>
+                            <TextBlock Text="Mic" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Key}"/>
+                            <TextBlock Text="Key" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Disk}"/>
+                            <TextBlock Text="Disk" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Share}"/>
+                            <TextBlock Text="Share" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.App}"/>
+                            <TextBlock Text="App" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Info}"/>
+                            <TextBlock Text="Info" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Trash}"/>
+                            <TextBlock Text="Trash" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Plus}"/>
+                            <TextBlock Text="Plus" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Close}"/>
+                            <TextBlock Text="Close" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Minimize}"/>
+                            <TextBlock Text="Minimize" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Maximize}"/>
+                            <TextBlock Text="Maximize" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Restore}"/>
+                            <TextBlock Text="Restore" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Library}"/>
+                            <TextBlock Text="Library" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Settings}"/>
+                            <TextBlock Text="Settings" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Refresh}"/>
+                            <TextBlock Text="Refresh" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Trim}"/>
+                            <TextBlock Text="Trim" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Audio}"/>
+                            <TextBlock Text="Audio" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                        <StackPanel Width="88" Margin="0,0,8,12">
+                            <ContentControl Style="{StaticResource Flick.Icon}" Width="20" Height="20" Foreground="{DynamicResource Flick.Brush.Text1}" Content="{StaticResource Flick.Icon.Geometry.Original}"/>
+                            <TextBlock Text="Original" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,6,0,0"/>
+                        </StackPanel>
+                </WrapPanel>
+            </Border>
+
+            <!-- ===== Spacing and radii ===== -->
+            <TextBlock Text="Spacing and radii" Style="{StaticResource Preview.Section}"/>
+            <WrapPanel>
+                <StackPanel Margin="0,0,32,0" VerticalAlignment="Bottom">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Bottom">
+                        <Border Width="{StaticResource Flick.Space.4}" Height="{StaticResource Flick.Space.4}" Background="{DynamicResource Flick.Brush.Accent}" Margin="0,0,8,0" VerticalAlignment="Bottom"/>
+                        <Border Width="{StaticResource Flick.Space.8}" Height="{StaticResource Flick.Space.8}" Background="{DynamicResource Flick.Brush.Accent}" Margin="0,0,8,0" VerticalAlignment="Bottom"/>
+                        <Border Width="{StaticResource Flick.Space.12}" Height="{StaticResource Flick.Space.12}" Background="{DynamicResource Flick.Brush.Accent}" Margin="0,0,8,0" VerticalAlignment="Bottom"/>
+                        <Border Width="{StaticResource Flick.Space.16}" Height="{StaticResource Flick.Space.16}" Background="{DynamicResource Flick.Brush.Accent}" Margin="0,0,8,0" VerticalAlignment="Bottom"/>
+                        <Border Width="{StaticResource Flick.Space.24}" Height="{StaticResource Flick.Space.24}" Background="{DynamicResource Flick.Brush.Accent}" Margin="0,0,8,0" VerticalAlignment="Bottom"/>
+                        <Border Width="{StaticResource Flick.Space.32}" Height="{StaticResource Flick.Space.32}" Background="{DynamicResource Flick.Brush.Accent}" Margin="0,0,8,0" VerticalAlignment="Bottom"/>
+                        <Border Width="{StaticResource Flick.Space.48}" Height="{StaticResource Flick.Space.48}" Background="{DynamicResource Flick.Brush.Accent}" VerticalAlignment="Bottom"/>
+                    </StackPanel>
+                    <TextBlock Text="4 · 8 · 12 · 16 · 24 · 32 · 48" Style="{StaticResource Flick.Text.NumericCaption}" Margin="0,6,0,0"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,16,0">
+                    <Border Width="64" Height="48" CornerRadius="{StaticResource Flick.Radius.Inner}" Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="{DynamicResource Flick.Brush.Stroke}" BorderThickness="1"/>
+                    <TextBlock Text="Inner 6" Style="{StaticResource Flick.Text.Caption}" Margin="0,6,0,0"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,16,0">
+                    <Border Width="64" Height="48" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="{DynamicResource Flick.Brush.Stroke}" BorderThickness="1"/>
+                    <TextBlock Text="Control 8" Style="{StaticResource Flick.Text.Caption}" Margin="0,6,0,0"/>
+                </StackPanel>
+                <StackPanel Margin="0,0,16,0">
+                    <Border Width="64" Height="48" CornerRadius="{StaticResource Flick.Radius.Card}" Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="{DynamicResource Flick.Brush.Stroke}" BorderThickness="1"/>
+                    <TextBlock Text="Card 12" Style="{StaticResource Flick.Text.Caption}" Margin="0,6,0,0"/>
+                </StackPanel>
+                <StackPanel>
+                    <Border Width="64" Height="48" CornerRadius="{StaticResource Flick.Radius.Toast}" Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="{DynamicResource Flick.Brush.Stroke}" BorderThickness="1"/>
+                    <TextBlock Text="Toast 16" Style="{StaticResource Flick.Text.Caption}" Margin="0,6,0,0"/>
+                </StackPanel>
+            </WrapPanel>
         </StackPanel>
     </ScrollViewer>
 </Window>
