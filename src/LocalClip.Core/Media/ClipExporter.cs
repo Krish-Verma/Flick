@@ -592,11 +592,20 @@ public class ClipExporter
     public virtual async Task<bool> SaveFrameAsync(string inputPath, double seconds, string outputPng, CancellationToken ct = default)
     {
         if (!File.Exists(inputPath)) throw new FileNotFoundException("The video is unavailable.", inputPath);
-        var (exitCode, _) = await RunConfinedFfmpegAsync(FrameGrab.FfmpegArguments(inputPath, seconds, outputPng), ct,
-            TimeSpan.FromSeconds(60), "Failed to confine FFmpeg frame worker", "Saving the frame timed out.");
-        if (exitCode == 0 && File.Exists(outputPng) && new FileInfo(outputPng).Length > 0) return true;
-        try { if (File.Exists(outputPng)) File.Delete(outputPng); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        return false;
+        bool saved = false;
+        try
+        {
+            var (exitCode, _) = await RunConfinedFfmpegAsync(FrameGrab.FfmpegArguments(inputPath, seconds, outputPng), ct,
+                TimeSpan.FromSeconds(60), "Failed to confine FFmpeg frame worker", "Saving the frame timed out.");
+            saved = exitCode == 0 && File.Exists(outputPng) && new FileInfo(outputPng).Length > 0;
+            return saved;
+        }
+        finally
+        {
+            // A failed, timed-out or cancelled grab never leaves a partial PNG behind.
+            if (!saved)
+                try { if (File.Exists(outputPng)) File.Delete(outputPng); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 
     /// <summary>

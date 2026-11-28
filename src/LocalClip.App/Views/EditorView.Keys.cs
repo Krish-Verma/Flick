@@ -25,8 +25,9 @@ public partial class EditorView
         {
             if (HandleCustomSizeEscape(e)) return true;
             if (_editor.IsSnackbarVisible && modifiers == ModifierKeys.None && !typing) { _editor.DismissSnackbar(); return true; }
+            if (_editor.IsKeepingRewind) return true; // Swallowed while Keep copies the snapshot.
             if (modifiers != ModifierKeys.None || typing || focused is ComboBox) return false;
-            BackRequested?.Invoke();
+            RequestBack();
             return true;
         }
         if (typing || CurrentClip == null) return false;

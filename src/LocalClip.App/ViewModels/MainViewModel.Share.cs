@@ -83,6 +83,9 @@ public partial class MainViewModel
         }
     }
 
+    /// <summary>True when <see cref="ShareStatusSummary"/> was shortened and points to Details.</summary>
+    public bool ShareStatusNeedsDetails => ShareStatusSummary.Contains("Details", StringComparison.Ordinal);
+
     public string ShareSizeHint => $"Maximum {TargetSizeMb.ToString(CultureInfo.CurrentCulture)} MB · destination limits may vary";
 
     // Revalidate the current per-file cap without replacing it with the
@@ -197,7 +200,7 @@ public partial class MainViewModel
     {
         foreach (string name in new[] { nameof(SharePreview), nameof(ShareHasPreview), nameof(ShareCanCopy),
                      nameof(ShareCanCancel), nameof(ShareClipTitle), nameof(ShareClipDetails), nameof(ShareTileStateText),
-                     nameof(ShareTileHint), nameof(ShareSizeHint), nameof(ShareFormatHint), nameof(ShareStatusSummary) })
+                     nameof(ShareTileHint), nameof(ShareSizeHint), nameof(ShareFormatHint), nameof(ShareStatusSummary), nameof(ShareStatusNeedsDetails) })
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 

@@ -113,6 +113,9 @@ public partial class MainWindow : Window
         _vm.RewindRequested += () => _ = _vm.SaveRewindSnapshotAsync();
         _vm.RewindSnapshotSaved += OnRewindSnapshotSaved;
         _vm.RewindFailed += OnRewindFailed;
+        _announceRewind = (detail, open) => _notificationService.NotifyRewindReady(detail, open);
+        // A waiting snapshot opens when the user brings Flick forward (R1).
+        Activated += (_, _) => OpenPendingRewind();
         _notificationService.ObserveAudioSilence(_vm.CaptureHost, _vm.BannerService, () => OnSettingsPageRequested("Audio"));
         _vm.CaptureHost.LevelsReceived += OnLevelsReceived;
 
@@ -155,6 +158,7 @@ public partial class MainWindow : Window
         SearchHost.Visibility = _shelf.ShowFirstRun ? Visibility.Collapsed : Visibility.Visible;
         EditorPanel.Initialize(_vm, () => _quitInProgress || _updateInstallInProgress, _sprites);
         EditorPanel.BackRequested += ShowShelf;
+        EditorPanel.RewindDiscardRequested += OnRewindDiscardRequested;
         EditorPanel.ClipDeleted += () => { if (_vm.SelectedClip == null) ShowShelf(); };
 
         // Spec 6.1: background work (share files, sprites) runs only while the window is on screen.
@@ -702,6 +706,7 @@ public partial class MainWindow : Window
             UpdateMeters();
             if (_content == ShellContent.Editor) EditorPanel.RestorePosterAfterShow();
             EditorPanel.OnWindowShown();
+            if (_pendingRewind != null) Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(OpenPendingRewind));
         }
         else
         {
@@ -820,9 +825,14 @@ public partial class MainWindow : Window
         bool wasEnabled = IsEnabled;
         IsEnabled = false;
         EditorPanel.SuspendPlayback(clearSource: true);
+        EditorPanel.CancelBackgroundWork(); // A frame grab stops now.
         _vm.StatusDetails = "Finishing replay saves before quitting...";
         try
         {
+            // Whatever waits behind Undo (clips, a discarded Rewind) commits now; a Rewind
+            // snapshot nobody opened is deleted too.
+            _shelf.DismissSnackbar(commit: true);
+            if (_pendingRewind is { } waiting) { _pendingRewind = null; DeleteRewindLater(waiting); }
             // Clips waiting behind Undo are deleted (one worker batch) before quitting, and quit waits for it.
             await _shelf.CommitPendingDeletesAsync();
             if (!await _vm.PrepareToQuitAsync())
@@ -958,10 +968,14 @@ public partial class MainWindow : Window
 
     // ---- Rewind (spec 5.3) ----
 
-    /// <summary>
-    /// A temp snapshot arrived: probe it and open the editor in Rewind mode. The Rewind request
-    /// is an explicit "show me the last moments", so a hidden window comes back on screen.
-    /// </summary>
+    /// <summary>A snapshot that arrived while Flick was hidden or behind another window (R1).</summary>
+    private RewindSession? _pendingRewind;
+    /// <summary>A discarded snapshot held behind "Rewind discarded" · Undo (R2).</summary>
+    private RewindSession? _pendingDiscard;
+    /// <summary>Announces a waiting snapshot: the non-activating "Rewind ready" toast. Fixtures replace it.</summary>
+    private Action<string, Action> _announceRewind;
+
+    /// <summary>A temp snapshot arrived: probe it, then present it without ever taking focus.</summary>
     private async void OnRewindSnapshotSaved(ReplaySavedInfo info)
     {
         if (_quitInProgress || _isRealClosing || _updateInstallInProgress)
@@ -982,19 +996,86 @@ public partial class MainWindow : Window
             _ = System.Threading.Tasks.Task.Run(() => MainViewModel.DeleteRewindSnapshot(info.FilePath));
             return;
         }
+        PresentRewind(session);
+    }
+
+    /// <summary>
+    /// R1: a Rewind request never steals focus. When Flick is on screen and in the foreground the
+    /// editor opens at once. Otherwise the snapshot waits (no player work while hidden) behind a
+    /// non-activating "Rewind ready" toast; it opens when the user opens Flick or clicks Open.
+    /// A newer snapshot replaces a waiting one, which is deleted.
+    /// </summary>
+    internal void PresentRewind(RewindSession session)
+    {
         if (_quitInProgress || _isRealClosing || _updateInstallInProgress)
         {
-            MainViewModel.DeleteRewindSnapshot(info.FilePath);
+            DeleteRewindLater(session);
             return;
         }
         _vm.BannerService.Remove(RewindFailedBannerKey);
+        if (_pendingRewind is { } replaced && !SamePath(replaced, session)) DeleteRewindLater(replaced);
+        _pendingRewind = null;
+        if (IsVisible && WindowState != WindowState.Minimized && IsActive)
+        {
+            OpenRewindNow(session);
+            return;
+        }
+        _pendingRewind = session;
+        _announceRewind(RewindRules.Header(session.Seconds), () =>
+        {
+            // The click is the user's request to see it: now Flick may come forward.
+            ShowAndRestoreWindow();
+            OpenPendingRewind();
+        });
+    }
+
+    /// <summary>Opens the waiting snapshot once Flick is shown or activated (or Open is clicked).</summary>
+    internal void OpenPendingRewind()
+    {
+        var session = _pendingRewind;
+        if (session == null || _quitInProgress || _isRealClosing || _updateInstallInProgress) return;
+        _pendingRewind = null;
+        if (!File.Exists(session.Path)) return;
+        OpenRewindNow(session);
+    }
+
+    private void OpenRewindNow(RewindSession session)
+    {
         _shelf.CommitAndCloseUndo();
-        if (!IsVisible || WindowState == WindowState.Minimized) ShowAndRestoreWindow();
         if (_content == ShellContent.Settings) ReturnToClipWorkspace();
         EditorPanel.OpenRewind(session);
         ShowContent(ShellContent.Editor);
         EditorPanel.FocusDefault();
     }
+
+    /// <summary>
+    /// R2: Discard, Esc or Back in Rewind (or leaving the editor) holds the snapshot behind
+    /// "Rewind discarded" · Undo for 6 s (the shelf snackbar; its timer runs only while visible).
+    /// Undo reopens Rewind; any other close deletes the file.
+    /// </summary>
+    private void OnRewindDiscardRequested(RewindSession session)
+    {
+        _pendingDiscard = session;
+        _shelf.ShowUndoSnackbar("Rewind discarded",
+            undo: () =>
+            {
+                _shelf.DismissSnackbar(commit: false);
+                if (!ReferenceEquals(_pendingDiscard, session)) return;
+                _pendingDiscard = null;
+                if (File.Exists(session.Path) && !_quitInProgress && !_isRealClosing) OpenRewindNow(session);
+            },
+            commit: () =>
+            {
+                if (ReferenceEquals(_pendingDiscard, session)) _pendingDiscard = null;
+                DeleteRewindLater(session);
+            });
+    }
+
+    private static bool SamePath(RewindSession a, RewindSession b) =>
+        string.Equals(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
+
+    private static void DeleteRewindLater(RewindSession session) =>
+        _ = System.Threading.Tasks.Task.Run(() => MainViewModel.DeleteRewindSnapshot(session.Path));
 
     internal const string RewindFailedBannerKey = "rewind-failed";
 
@@ -1394,6 +1475,13 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape && RecordingHealthPanel.Visibility == Visibility.Visible)
         {
             BtnCloseRecordingHealth_Click(sender, e);
+            e.Handled = true;
+            return;
+        }
+        // Keep selection is copying the snapshot: the editor stays until it finishes.
+        if (_content == ShellContent.Editor && EditorPanel.IsKeepingRewind &&
+            (e.Key == Key.Escape || e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control))
+        {
             e.Handled = true;
             return;
         }

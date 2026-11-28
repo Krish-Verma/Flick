@@ -94,7 +94,7 @@ public partial class EditorView : UserControl
         CancelFilmstripLoad();
         CancelPendingPreview();
         try { VideoPlayer.Stop(); VideoPlayer.Source = null; } catch { }
-        _editor.Dispose();
+        _editor.Dispose(); // Cancels a frame grab in progress.
     }
 
     private void EditorPresentationChanged(object? sender, PropertyChangedEventArgs args)
@@ -178,7 +178,7 @@ public partial class EditorView : UserControl
         else if (args.PropertyName == nameof(EditorViewModel.IsSavingFrame)) UpdateSelectedAvailabilityUi(refreshPoster: false);
     }
 
-    private void BtnBackToLibrary_Click(object sender, RoutedEventArgs e) => BackRequested?.Invoke();
+    private void BtnBackToLibrary_Click(object sender, RoutedEventArgs e) => RequestBack();
 
     /// <summary>Keyboard focus lands on the play button once the editor is on screen.</summary>
     internal void FocusDefault() =>
@@ -226,8 +226,8 @@ public partial class EditorView : UserControl
     private void OpenClipDetails_Click(object sender, RoutedEventArgs e) => OpenClipDetails();
 
     /// <summary>
-    /// The editor is leaving the screen: menus close, Share stops observing, and Rewind mode
-    /// ends without deleting the snapshot (the startup sweep removes it after 24 h).
+    /// The editor is leaving the screen: menus close, Share stops observing, and an open Rewind
+    /// snapshot is discarded behind the shell's Undo (a Keep in progress deletes it itself).
     /// </summary>
     internal void CloseEditorContext()
     {
@@ -236,7 +236,8 @@ public partial class EditorView : UserControl
         _vm.DeactivateSharePresentation();
         _vm.ClearFilmstrip();
         CancelFilmstripLoad();
-        if (_editor.IsRewind) _editor.LeaveRewind();
+        if (_editor.IsKeepingRewind) _editor.LeaveRewind();
+        else if (_editor.IsRewind) DiscardOpenRewind();
         _editor.DismissSnackbar();
     }
 
@@ -250,7 +251,7 @@ public partial class EditorView : UserControl
     internal void OnWindowHidden()
     {
         if (!_initialized) return;
-        _editor.OnWindowHidden();
+        _editor.OnWindowHidden(); // Also cancels a frame grab in progress.
         CancelFilmstripLoad();
     }
 
@@ -564,7 +565,7 @@ public partial class EditorView : UserControl
             PlayerView.AudioMix => "Windows couldn't play the audio mix",
             _ => "Windows couldn't play this video"
         };
-        TxtPreviewFallbackHint.Text = "Create a preview or open your player.";
+        TxtPreviewFallbackHint.Text = "Create a preview or open it in your player.";
         _vm.StatusDetails = _playerView switch
         {
             PlayerView.Exported => "Export preview unavailable. Open the validated MP4 externally.",
@@ -669,6 +670,12 @@ public partial class EditorView : UserControl
         if (CurrentClip?.IsAvailableForUi != true) return;
         PausePlayback();
         await _editor.SaveFrameAsync(OriginalPlayhead);
+    }
+
+    /// <summary>Quitting: stop on-demand FFmpeg work (a frame grab) at once.</summary>
+    internal void CancelBackgroundWork()
+    {
+        if (_initialized) _editor.CancelFrameGrab();
     }
 
     private void SnackbarAction_Click(object sender, RoutedEventArgs e) => _editor.InvokeSnackbarAction();

@@ -34,23 +34,49 @@ public partial class ToastOverlayWindow : Window
     private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter,
         int x, int y, int cx, int cy, uint flags);
 
+    private bool _interactive;
+
     public ToastOverlayWindow()
     {
         InitializeComponent();
-        SourceInitialized += (_, _) =>
-        {
-            IntPtr hwnd = new WindowInteropHelper(this).Handle;
-            int exstyle = GetWindowLong(hwnd, GwlExstyle);
-            _ = SetWindowLong(hwnd, GwlExstyle,
-                exstyle | WsExNoactivate | WsExTransparent | WsExToolwindow);
-        };
+        SourceInitialized += (_, _) => ApplyExtendedStyle();
     }
 
-    public void SetMessage(string heading, string detail, bool error)
+    /// <summary>Clicked the toast's action button ("Open").</summary>
+    public event EventHandler? ActionClicked
+    {
+        add => NotificationBody.ActionClicked += value;
+        remove => NotificationBody.ActionClicked -= value;
+    }
+
+    public void SetMessage(string heading, string detail, bool error, string actionLabel = "")
     {
         NotificationBody.Heading = heading;
         NotificationBody.Detail = detail;
         NotificationBody.IsError = error;
+        NotificationBody.SetAction(actionLabel);
+        SetInteractive(!string.IsNullOrWhiteSpace(actionLabel));
+    }
+
+    /// <summary>
+    /// A toast with an action accepts clicks; every toast stays non-activating (WS_EX_NOACTIVATE)
+    /// so it never takes focus from the game. Without an action it is click-through.
+    /// </summary>
+    private void SetInteractive(bool interactive)
+    {
+        _interactive = interactive;
+        IsHitTestVisible = interactive;
+        ToastRoot.IsHitTestVisible = interactive;
+        ApplyExtendedStyle();
+    }
+
+    private void ApplyExtendedStyle()
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        int exstyle = GetWindowLong(hwnd, GwlExstyle) | WsExNoactivate | WsExToolwindow;
+        exstyle = _interactive ? exstyle & ~WsExTransparent : exstyle | WsExTransparent;
+        _ = SetWindowLong(hwnd, GwlExstyle, exstyle);
     }
 
     public void PlaceOnForegroundDisplay()

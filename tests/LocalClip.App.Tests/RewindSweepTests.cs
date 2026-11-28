@@ -31,11 +31,13 @@ public sealed class RewindSweepTests
             string other = File(rewind, "notes.txt", TimeSpan.FromDays(9));
             string clip = File(originals, "Flick_clip_1.mkv", TimeSpan.FromDays(9));
             string originalsPart = File(originals, "Flick_y.mkv.rewind-part", TimeSpan.Zero);
+            string keepPartial = File(originals, "Flick_clip_2.mkv.partial", TimeSpan.Zero); // an unfinished Keep copy
 
             var sweep = typeof(MainViewModel).GetMethod("SweepRewindLeftovers", BindingFlags.Static | BindingFlags.NonPublic)!;
             int deleted = (int)sweep.Invoke(null, [rewind, originals, now, null])!;
 
-            Assert.Equal(3, deleted);
+            Assert.Equal(4, deleted);
+            Assert.False(System.IO.File.Exists(keepPartial));
             Assert.False(System.IO.File.Exists(old));
             Assert.False(System.IO.File.Exists(part));
             Assert.False(System.IO.File.Exists(originalsPart));

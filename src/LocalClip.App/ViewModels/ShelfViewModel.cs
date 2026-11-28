@@ -161,6 +161,8 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     private string _snackbarText = "";
     private string _snackbarAction = "";
     private Action? _snackbarCallback;
+    /// <summary>What an Undo snackbar commits when it closes without Undo (a discarded Rewind snapshot).</summary>
+    private Action? _snackbarCommit;
     private bool _showFirstRun;
     private bool _windowVisible = true;
     private Task _commitTask = Task.CompletedTask;
@@ -577,6 +579,7 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     /// </summary>
     public void ShowSnackbar(string text, string action = "", Action? callback = null)
     {
+        RunSnackbarCommit(); // A replaced Undo snackbar commits what it was holding.
         if (callback == null) CommitPendingDeletes();
         _snackbarTimer.Stop();
         _snackbarCallback = callback;
@@ -586,15 +589,42 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         if (_windowVisible) _snackbarTimer.Start(); // No timers while hidden (spec 6.1).
     }
 
+    /// <summary>
+    /// An Undo snackbar for something other than clip deletes (R2: "Rewind discarded"). Closing it
+    /// any way but Undo runs <paramref name="commit"/>: the 6 s timeout (visible window only), a
+    /// later message, hiding the window, leaving the shelf for the editor, or quitting.
+    /// </summary>
+    public void ShowUndoSnackbar(string text, Action undo, Action commit)
+    {
+        ArgumentNullException.ThrowIfNull(undo);
+        ArgumentNullException.ThrowIfNull(commit);
+        CommitPendingDeletes(); // One Undo at a time.
+        ShowSnackbar(text, "Undo", undo);
+        _snackbarCommit = commit;
+    }
+
+    public bool HasPendingSnackbarCommit => _snackbarCommit != null;
+
+    private void RunSnackbarCommit()
+    {
+        var commit = _snackbarCommit;
+        _snackbarCommit = null;
+        if (commit == null) return;
+        try { commit(); }
+        catch (Exception error) { FlickLog.Write("Shelf", "Snackbar commit failed: " + FlickLog.Describe(error)); }
+    }
+
     public void InvokeSnackbarAction()
     {
         var callback = _snackbarCallback;
         _snackbarCallback = null;
+        _snackbarCommit = null; // Undo: nothing to commit.
         callback?.Invoke();
     }
 
     public void DismissSnackbar(bool commit)
     {
+        RunSnackbarCommit();
         _snackbarTimer.Stop();
         _snackbarCallback = null;
         SnackbarText = "";
@@ -609,7 +639,7 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     /// </summary>
     public void CommitAndCloseUndo()
     {
-        if (HasSnackbarAction && HasPendingDeletes) DismissSnackbar(commit: true);
+        if (HasSnackbarAction && (HasPendingDeletes || _snackbarCommit != null)) DismissSnackbar(commit: true);
         else CommitPendingDeletes();
     }
 

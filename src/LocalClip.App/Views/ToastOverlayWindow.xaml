@@ -10,8 +10,8 @@
         ShowInTaskbar="False" Focusable="False"
         IsHitTestVisible="False"
         UseLayoutRounding="True" SnapsToDevicePixels="True">
-    <!-- Noninteractive, briefly shown on a successful saved/registered clip. -->
-    <Grid Margin="8" IsHitTestVisible="False">
+    <!-- Briefly shown after a save; click-through unless it carries an action ("Rewind ready" · Open). -->
+    <Grid x:Name="ToastRoot" Margin="8" IsHitTestVisible="False" Background="Transparent">
         <components:FlickClipToast x:Name="NotificationBody"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
     </Grid>

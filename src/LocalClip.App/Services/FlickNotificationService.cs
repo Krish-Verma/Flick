@@ -130,7 +130,26 @@ public sealed class FlickNotificationService : IDisposable
         Show("Clip Saved", "30 sec", error: false);
     }
 
-    private void Show(string heading, string detail, bool error)
+    /// <summary>Clicked "Open" on the "Rewind ready" toast.</summary>
+    private Action? _toastAction;
+    public static readonly TimeSpan ActionToastDuration = TimeSpan.FromSeconds(6);
+
+    /// <summary>
+    /// "Rewind ready" with an Open action (spec 5.3 / R1): the snapshot waits until the user opens
+    /// Flick or clicks Open. The toast never activates, so the game keeps focus; hovering pauses it.
+    /// </summary>
+    public void NotifyRewindReady(string detail, Action open)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _ = _dispatcher.BeginInvoke(new Action(() => NotifyRewindReady(detail, open)));
+            return;
+        }
+        Show("Rewind ready", detail, error: false, actionLabel: "Open", action: open);
+    }
+
+    private void Show(string heading, string detail, bool error, string actionLabel = "", Action? action = null)
     {
         if (_disposed) return;
 
@@ -139,13 +158,19 @@ public sealed class FlickNotificationService : IDisposable
         _dismissTimer?.Stop();
         if (_window is null)
         {
-            _window = new ToastOverlayWindow();
-            _window.Closed += (_, _) =>
+            var created = new ToastOverlayWindow();
+            created.Closed += (_, _) =>
             {
-                if (!_disposed) _window = null;
+                if (!_disposed && ReferenceEquals(_window, created)) _window = null;
             };
+            created.ActionClicked += OnToastAction;
+            // Hover pauses the timer (spec 5.5); it only matters for a toast that accepts the pointer.
+            created.MouseEnter += (_, _) => _dismissTimer?.Stop();
+            created.MouseLeave += (_, _) => { if (ReferenceEquals(_window, created)) _dismissTimer?.Start(); };
+            _window = created;
         }
-        _window.SetMessage(heading, detail, error);
+        _toastAction = action;
+        _window.SetMessage(heading, detail, error, action == null ? "" : actionLabel);
         if (!_window.IsVisible)
         {
             _window.Opacity = 0;
@@ -163,13 +188,20 @@ public sealed class FlickNotificationService : IDisposable
         }
         _window.Opacity = 1;
 
-        _dismissTimer ??= new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
-        {
-            Interval = TimeSpan.FromSeconds(2)
-        };
+        _dismissTimer ??= new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
+        _dismissTimer.Interval = action == null ? TimeSpan.FromSeconds(2) : ActionToastDuration;
         _dismissTimer.Tick -= OnDismiss;
         _dismissTimer.Tick += OnDismiss;
         _dismissTimer.Start();
+    }
+
+    private void OnToastAction(object? sender, EventArgs e)
+    {
+        var action = _toastAction;
+        _toastAction = null;
+        OnDismiss(sender, e);
+        try { action?.Invoke(); }
+        catch (Exception error) { FlickLog.Write("Toast", "Toast action failed: " + FlickLog.Describe(error)); }
     }
 
     private void OnDismiss(object? sender, EventArgs e)

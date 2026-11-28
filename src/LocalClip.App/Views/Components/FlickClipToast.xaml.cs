@@ -1,3 +1,4 @@
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -30,6 +31,21 @@ public partial class FlickClipToast : UserControl
         get => (string)GetValue(DetailProperty);
         set => SetValue(DetailProperty, value);
     }
+
+    /// <summary>Clicked the optional action button.</summary>
+    public event EventHandler? ActionClicked;
+
+    /// <summary>Shows an action button with this label; empty hides it (and the result glyph returns).</summary>
+    public void SetAction(string label)
+    {
+        bool has = !string.IsNullOrWhiteSpace(label);
+        BtnToastAction.Content = has ? label : null;
+        BtnToastAction.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        System.Windows.Automation.AutomationProperties.SetName(BtnToastAction, has ? label : "");
+        ResultGlyph.Visibility = has ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ToastAction_Click(object sender, RoutedEventArgs e) => ActionClicked?.Invoke(this, EventArgs.Empty);
 
     public bool IsError
     {

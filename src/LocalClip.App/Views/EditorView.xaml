@@ -216,11 +216,11 @@
                         <StackPanel x:Name="PreviewFallbackPanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="320" Visibility="Collapsed" Margin="20">
                             <TextBlock x:Name="TxtPreviewIssue" Text="Windows couldn't play this video" Style="{StaticResource Flick.Text.Subtitle}"
                                        TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,6"/>
-                            <TextBlock x:Name="TxtPreviewFallbackHint" Text="Create a preview or open your player." ToolTip="The original video stays unchanged."
+                            <TextBlock x:Name="TxtPreviewFallbackHint" Text="Create a preview or open it in your player." ToolTip="The original video stays unchanged."
                                        Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,12"/>
                             <WrapPanel HorizontalAlignment="Center">
                                 <Button x:Name="BtnBuildPreview" Content="Create preview" Click="BuildPlayablePreview_Click" Style="{StaticResource Flick.Button.Primary}" Margin="0,0,8,0"/>
-                                <Button x:Name="BtnOpenInPlayer" Content="Open player" Click="OpenInPlayer_Click" Style="{StaticResource Flick.Button.Secondary}"/>
+                                <Button x:Name="BtnOpenInPlayer" Content="Open in player" Click="OpenInPlayer_Click" Style="{StaticResource Flick.Button.Secondary}"/>
                             </WrapPanel>
                         </StackPanel>
                         <!-- Editor snackbar: "Frame saved", "Copied, paste in Discord", Rewind results. -->
@@ -297,11 +297,7 @@
                         <!-- Share: size, shape, Export & copy, the drag tile, folder and copy, recent, webhook. -->
                         <Border x:Name="SharePanel" Padding="16" Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
-                                <Grid Margin="0,0,0,12">
-                                    <TextBlock Text="Share" Style="{StaticResource Editor.SectionTitle}"/>
-                                    <Button x:Name="BtnShareDetails" Content="Details" Style="{StaticResource Editor.HeaderAction}" Click="ShareDetails_Click"
-                                            ToolTip="Full export status, size and frame details"/>
-                                </Grid>
+                                <TextBlock Text="Share" Style="{StaticResource Editor.SectionTitle}" Margin="0,0,0,12"/>
                                 <ListBox x:Name="ExportCapChoices" Style="{StaticResource Flick.Segmented.Fill}" SelectionChanged="ExportCap_SelectionChanged"
                                          AutomationProperties.Name="Export size limit" ToolTip="Maximum MP4 size in decimal MB">
                                     <ListBoxItem Content="10 MB" Tag="10" Padding="4,0"/>
@@ -379,9 +375,27 @@
                                             </Style.Triggers>
                                         </Style>
                                     </Grid.Style>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
                                     <TextBlock x:Name="TxtShareExportStatus" Text="{Binding Main.ShareStatusSummary}" Style="{StaticResource Flick.Text.Caption}"
                                                TextWrapping="Wrap" MaxHeight="32" TextTrimming="CharacterEllipsis" ToolTip="{Binding Main.ExportStatusMessage}"
-                                               AutomationProperties.LiveSetting="Polite"/>
+                                               AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center"/>
+                                    <!-- Only when the summary was shortened: the full cause and recovery. -->
+                                    <Button x:Name="BtnShareStatusDetails" Grid.Column="1" Content="Details" Click="ShareDetails_Click" Margin="8,0,0,0"
+                                            ToolTip="The full export status, size and frame details">
+                                        <Button.Style>
+                                            <Style TargetType="Button" BasedOn="{StaticResource Editor.HeaderAction}">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Main.ShareStatusNeedsDetails}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                    </Button>
                                 </Grid>
                                 <Grid x:Name="ShareRecentExportsRow" Margin="0,8,0,0">
                                     <Grid.Style>

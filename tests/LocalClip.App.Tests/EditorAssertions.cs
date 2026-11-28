@@ -13,8 +13,9 @@ using Xunit;
 namespace LocalClip.App.Tests;
 
 /// <summary>
-/// Task 11 editor, in the existing unshown single-Application fixture: Rewind mode swaps the
-/// header and the side panel and keeps its range off the library; Discard deletes the snapshot;
+/// Task 11 editor, in the existing unshown single-Application fixture: Rewind never takes focus
+/// (R1), Discard/Esc/Back hold the snapshot behind Undo (R2), Rewind mode swaps the header and
+/// the side panel and keeps its range off the library;
 /// a stale export never closes the panel; the Export &amp; copy label follows the setting; the
 /// snackbar, speed and Fill choices are wired. No video decoder, FFmpeg, capture or clipboard.
 /// </summary>
@@ -123,24 +124,81 @@ internal static class EditorAssertions
         model.OnWindowShown();
     }
 
+    private static RewindSession Snapshot(string root, string name, double seconds = 120)
+    {
+        string path = Path.Combine(root, name);
+        File.WriteAllBytes(path, [1, 2, 3, 4]); // State-only sentinel; never handed to a decoder.
+        var clip = new ClipMetadata { Id = "rewind-" + name, Title = "Rewind", OriginalFilePath = path, DurationSeconds = seconds, Fps = 60, TrimEndSeconds = seconds };
+        Assert.True(clip.ApplyAvailabilityObservation(path, true));
+        var info = new ReplaySavedInfo("rewind_" + name, path, ["Game", "Mic"], "game.exe", "Game", IsTemp: true);
+        return new RewindSession(info, clip, "Game");
+    }
+
+    private static void PumpUntil(Dispatcher dispatcher, Func<bool> done)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!done() && DateTime.UtcNow < deadline)
+        {
+            dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Thread.Sleep(5);
+        }
+        Assert.True(done());
+    }
+
+    /// <summary>
+    /// R1: a snapshot never takes focus. The unshown fixture window is neither visible nor active,
+    /// so the snapshot waits behind the toast (no player work), a newer one replaces and deletes it,
+    /// and it opens when the user brings Flick forward. R2: Discard, Esc and Back hold it behind
+    /// "Rewind discarded" · Undo; Undo reopens it; closing the snackbar deletes it. Esc and Back
+    /// are swallowed while Keep runs. The range stays on the snapshot, never on the library clip.
+    /// </summary>
     private static void RewindModeKeepsItsRangeAndDiscardDeletes(MainWindow window, MainViewModel vm, EditorViewModel model)
     {
         string root = Path.Combine(Path.GetTempPath(), "Flick-Rewind-Editor-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
-        string snapshot = Path.Combine(root, "Flick_rewind_fixture.mkv");
-        File.WriteAllBytes(snapshot, [1, 2, 3, 4]); // State-only sentinel; never handed to a decoder.
         var selectedBefore = vm.SelectedClip;
         var selectedTrimBefore = selectedBefore == null ? (0d, 0d) : (selectedBefore.TrimStartSeconds, selectedBefore.TrimEndSeconds);
         var editor = ShellParts.Editor(window);
+        var shelf = Assert.IsType<ShelfViewModel>(typeof(MainWindow).GetProperty("ShelfModel", Hidden)!.GetValue(window));
+        var announce = typeof(MainWindow).GetField("_announceRewind", Hidden)!;
+        var pending = typeof(MainWindow).GetField("_pendingRewind", Hidden)!;
+        object? announceBefore = announce.GetValue(window);
+        object Content() => typeof(MainWindow).GetProperty("CurrentContent", Hidden)!.GetValue(window)!;
+        void Call(string name, params object?[] args) => typeof(MainWindow).GetMethod(name, Hidden)!.Invoke(window, args);
+        using var input = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("Flick rewind keyboard fixture")
+        { Width = 1, Height = 1, WindowStyle = 0 });
+        bool Escape()
+        {
+            var key = new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, input, Environment.TickCount,
+                System.Windows.Input.Key.Escape) { RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent };
+            Call("MainWindow_PreviewKeyDown", window, key);
+            return key.Handled;
+        }
+        var announced = new List<string>();
         try
         {
-            var clip = new ClipMetadata { Id = "rewind-fixture", Title = "Rewind", OriginalFilePath = snapshot, DurationSeconds = 120, Fps = 60, TrimEndSeconds = 120 };
-            Assert.True(clip.ApplyAvailabilityObservation(snapshot, true));
-            var info = new ReplaySavedInfo("rewind_fixture", snapshot, ["Game", "Mic"], "game.exe", "Game", IsTemp: true);
-            ShellParts.CallEditor(window, "OpenRewind", new RewindSession(info, clip, "Game"));
-            Drain(window.Dispatcher);
+            // ---- R1: hidden or behind another window, the snapshot waits behind the toast ----
+            announce.SetValue(window, new Action<string, Action>((detail, _) => announced.Add(detail)));
+            Assert.False(window.IsVisible || window.IsActive);
+            var first = Snapshot(root, "Flick_first.mkv");
+            Call("PresentRewind", first);
+            Assert.Same(first, pending.GetValue(window));
+            Assert.Equal(new[] { "Rewind · last 2:00" }, announced);
+            Assert.False(model.IsRewind); // No editor and no decoder while hidden.
+            Assert.Null(ShellParts.EditorPart<System.Windows.Controls.MediaElement>(window, "VideoPlayer").Source);
 
+            var session = Snapshot(root, "Flick_second.mkv");
+            Call("PresentRewind", session);
+            Assert.Same(session, pending.GetValue(window));
+            PumpUntil(window.Dispatcher, () => !File.Exists(first.Path)); // The replaced snapshot never leaks.
+            Assert.Equal(2, announced.Count);
+
+            Call("OpenPendingRewind"); // What showing or activating Flick (or Open) does.
+            Drain(window.Dispatcher);
+            Assert.Null(pending.GetValue(window));
             Assert.True(model.IsRewind);
+            Assert.Equal(ShellParts.Content("Editor"), Content());
+
             Assert.True((bool)typeof(LocalClip.App.Views.EditorView).GetProperty("IsRewind", Hidden)!.GetValue(editor)!);
             Assert.Equal("Rewind · last 2:00", ShellParts.EditorPart<TextBlock>(window, "TxtRewindTitle").Text);
             Assert.Equal(Visibility.Visible, ShellParts.EditorPart<TextBlock>(window, "TxtRewindTitle").Visibility);
@@ -150,47 +208,95 @@ internal static class EditorAssertions
             foreach (string section in new[] { "SharePanel", "AudioPanel", "ClipDetailsPanel" })
                 Assert.Equal(Visibility.Collapsed, ShellParts.EditorPart<FrameworkElement>(window, section).Visibility);
             Assert.Equal(Visibility.Visible, ShellParts.EditorPart<FrameworkElement>(window, "RewindPanel").Visibility);
-            Assert.Equal(Visibility.Visible, ShellParts.EditorPart<FrameworkElement>(window, "SidePanel").Visibility);
             Assert.Equal(Visibility.Collapsed, ShellParts.EditorPart<Image>(window, "PlayerPoster").Visibility);
             Assert.Null(ShellParts.EditorPart<System.Windows.Controls.MediaElement>(window, "VideoPlayer").Source);
             var timeline = ShellParts.EditorPart<TrimRangeControl>(window, "TrimTimeline");
             Assert.Equal(120, timeline.OriginalDuration);
             Assert.Equal(0, timeline.MarkerCount);
-            Assert.True(ShellParts.EditorPart<Button>(window, "BtnRewindKeep").IsEnabled);
 
             // The range stays on the snapshot: the library clip is never trimmed.
             ShellParts.CallEditor(window, "TrimTimeline_RangeCommitted", timeline, new TrimRangeCommittedEventArgs(10, 40));
-            Assert.Equal(10, clip.TrimStartSeconds);
-            Assert.Equal(40, clip.TrimEndSeconds);
+            Assert.Equal(10, session.Clip.TrimStartSeconds);
+            Assert.Equal(40, session.Clip.TrimEndSeconds);
             Assert.Equal("0:30.0 from 0:10.0", ShellParts.EditorPart<TextBlock>(window, "TxtRewindSelection").Text);
             if (selectedBefore != null)
                 Assert.Equal(selectedTrimBefore, (selectedBefore.TrimStartSeconds, selectedBefore.TrimEndSeconds));
-
-            // A library change underneath does not replace the snapshot on screen.
             typeof(MainViewModel).GetMethod("OnPropertyChanged", Hidden, null, [typeof(string)], null)!
                 .Invoke(vm, [nameof(MainViewModel.SelectedClip)]);
             Drain(window.Dispatcher);
-            Assert.True(model.IsRewind);
-            Assert.Equal(120, timeline.OriginalDuration);
+            Assert.True(model.IsRewind); // A library change underneath does not replace the snapshot.
             Assert.Equal(10, timeline.SelectionStart, 6);
 
-            ShellParts.CallEditor(window, "RewindDiscard_Click", window, new RoutedEventArgs());
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (File.Exists(snapshot) && DateTime.UtcNow < deadline)
+            // ---- Esc and Back are swallowed while Keep copies the snapshot ----
+            var keeping = typeof(EditorViewModel).GetProperty(nameof(EditorViewModel.IsKeepingRewind))!;
+            keeping.SetValue(model, true);
+            try
             {
-                window.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
-                Thread.Sleep(5);
+                Assert.True(Escape());
+                ShellParts.CallEditor(window, "BtnBackToLibrary_Click", window, new RoutedEventArgs());
+                Assert.True(model.IsRewind);
+                Assert.Equal(ShellParts.Content("Editor"), Content());
+                Assert.False(shelf.IsSnackbarVisible);
             }
-            Assert.False(File.Exists(snapshot)); // Discard deletes the temp file.
+            finally { keeping.SetValue(model, false); }
+
+            // ---- R2: Esc discards with Undo; Undo reopens ----
+            Assert.True(Escape());
+            Drain(window.Dispatcher);
             Assert.False(model.IsRewind);
-            Assert.Equal(ShellParts.Content("Shelf"), typeof(MainWindow).GetProperty("CurrentContent", Hidden)!.GetValue(window));
+            Assert.Equal(ShellParts.Content("Shelf"), Content());
+            Assert.Equal("Rewind discarded", shelf.SnackbarText);
+            Assert.Equal("Undo", shelf.SnackbarAction);
+            Assert.True(shelf.HasPendingSnackbarCommit);
+            var shelfTimer = Assert.IsType<DispatcherTimer>(typeof(ShelfViewModel).GetField("_snackbarTimer", Hidden)!.GetValue(shelf));
+            bool shelfVisible = (bool)typeof(ShelfViewModel).GetField("_windowVisible", Hidden)!.GetValue(shelf)!;
+            Assert.Equal(shelfVisible, shelfTimer.IsEnabled); // 6 s, and only while the window is visible.
+            Assert.True(File.Exists(session.Path));
+            shelf.InvokeSnackbarAction();
+            Drain(window.Dispatcher);
+            Assert.True(model.IsRewind);
+            Assert.Same(session, model.Rewind);
+            Assert.Equal(ShellParts.Content("Editor"), Content());
+            Assert.False(shelf.IsSnackbarVisible);
+            Assert.True(File.Exists(session.Path));
+
+            // ---- Opening another snapshot discards the open one through the same Undo ----
+            var third = Snapshot(root, "Flick_third.mkv", 60);
+            ShellParts.CallEditor(window, "OpenRewind", third);
+            Drain(window.Dispatcher);
+            Assert.Same(third, model.Rewind);
+            Assert.Equal("Rewind · last 1:00", ShellParts.EditorPart<TextBlock>(window, "TxtRewindTitle").Text);
+            Assert.Equal("Rewind discarded", shelf.SnackbarText);
+            shelf.DismissSnackbar(commit: true); // The snackbar closed without Undo.
+            PumpUntil(window.Dispatcher, () => !File.Exists(session.Path));
+            Assert.True(File.Exists(third.Path));
+
+            // ---- Discard and Back go the same way; hiding the window commits (no timer while hidden) ----
+            ShellParts.CallEditor(window, "RewindDiscard_Click", window, new RoutedEventArgs());
+            Drain(window.Dispatcher);
+            Assert.False(model.IsRewind);
+            Assert.Equal(ShellParts.Content("Shelf"), Content());
+            Assert.Equal("Rewind discarded", shelf.SnackbarText);
+            Assert.True(File.Exists(third.Path));
+            shelf.OnWindowHidden();
+            Assert.False(shelfTimer.IsEnabled);
+            PumpUntil(window.Dispatcher, () => !File.Exists(third.Path));
+            Assert.False(shelf.IsSnackbarVisible);
+            Assert.False(shelf.HasPendingSnackbarCommit);
         }
         finally
         {
+            if (shelfVisibleRestore(shelf)) shelf.OnWindowShown();
+            announce.SetValue(window, announceBefore);
+            pending.SetValue(window, null);
             model.LeaveRewind();
+            shelf.DismissSnackbar(commit: false);
             Directory.Delete(root, true);
         }
     }
+
+    private static bool shelfVisibleRestore(ShelfViewModel shelf) =>
+        !(bool)typeof(ShelfViewModel).GetField("_windowVisible", Hidden)!.GetValue(shelf)!;
 
     private static void Drain(Dispatcher dispatcher)
     {

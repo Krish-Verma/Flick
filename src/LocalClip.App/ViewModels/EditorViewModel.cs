@@ -38,6 +38,7 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
     private RewindSession? _rewind;
     private bool _keepingRewind;
     private bool _savingFrame;
+    private CancellationTokenSource? _frameCancellation;
     private double _previewSpeed = EditorPlayback.DefaultSpeed;
     private bool _loopPlayback = true;
     private string _snackbarText = "", _snackbarAction = "";
@@ -82,7 +83,7 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
         RaiseMode();
     }
 
-    /// <summary>Leaves Rewind mode without deleting the snapshot (the startup sweep removes it after 24 h).</summary>
+    /// <summary>Leaves Rewind mode and returns the session; the caller decides what happens to the file (R2: discard with Undo).</summary>
     public RewindSession? LeaveRewind()
     {
         var session = _rewind;
@@ -118,14 +119,6 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
             return null;
         }
         finally { IsKeepingRewind = false; }
-    }
-
-    /// <summary>Discard: leaves Rewind mode and deletes the snapshot off the UI thread.</summary>
-    public Task DiscardRewindAsync()
-    {
-        var session = LeaveRewind();
-        if (session == null) return Task.CompletedTask;
-        return Task.Run(() => MainViewModel.DeleteRewindSnapshot(session.Path));
     }
 
     private void RaiseMode()
@@ -233,6 +226,9 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
         string source = clip.OriginalFilePath;
         string title = IsRewind ? "Rewind" : clip.DisplayTitle;
         var exporter = _main.Exporter;
+        var cancellation = new CancellationTokenSource();
+        _frameCancellation = cancellation;
+        var token = cancellation.Token;
         IsSavingFrame = true;
         try
         {
@@ -240,19 +236,33 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
             {
                 Directory.CreateDirectory(folder);
                 string target = FrameGrab.UniquePath(folder, FrameGrab.FileName(title, seconds), File.Exists);
-                return await exporter.SaveFrameAsync(source, seconds, target) ? target : null;
-            });
+                return await exporter.SaveFrameAsync(source, seconds, target, token) ? target : null;
+            }, token);
             if (saved == null) { ShowSnackbar("Couldn't save the frame. Try another moment."); return null; }
             ShowSnackbar(FrameSavedMessage, "Show in folder", () => ShowInFolder(saved));
             return saved;
         }
+        catch (OperationCanceledException) { return null; } // Hidden or quitting: nothing to say.
         catch (Exception error)
         {
             FlickLog.Write("Editor", "Save frame failed: " + FlickLog.Describe(error));
             ShowSnackbar("Couldn't save the frame. " + FirstLine(error.Message));
             return null;
         }
-        finally { IsSavingFrame = false; }
+        finally
+        {
+            Interlocked.CompareExchange(ref _frameCancellation, null, cancellation);
+            cancellation.Dispose();
+            IsSavingFrame = false;
+        }
+    }
+
+    /// <summary>Cancels a frame grab in progress (window hidden, quitting).</summary>
+    public void CancelFrameGrab()
+    {
+        var pending = Interlocked.Exchange(ref _frameCancellation, null);
+        if (pending == null) return;
+        try { pending.Cancel(); } catch (ObjectDisposedException) { }
     }
 
     /// <summary>Opens Explorer with the file selected.</summary>
@@ -305,6 +315,7 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
     public void OnWindowHidden()
     {
         _windowVisible = false;
+        CancelFrameGrab();
         DismissSnackbar();
     }
 
@@ -345,6 +356,7 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        CancelFrameGrab();
         _snackbarTimer.Stop();
         _main.PropertyChanged -= OnMainChanged;
         _main.SettingsService.Changed -= OnSettingsChanged;

@@ -18,6 +18,10 @@ public sealed record RewindFileInfo(string Path, DateTime LastWriteUtc);
 public static class RewindRules
 {
     public const string PartExtension = ".rewind-part";
+    /// <summary>A Keep selection copy that never finished (ClipExporter.StreamCopyTrimAsync's temp name).</summary>
+    public const string KeepPartialExtension = ".mkv.partial";
+    /// <summary>Within this much, a kept file counts as exactly the requested length.</summary>
+    public const double KeepToleranceSeconds = 0.05;
     public const string SnapshotExtension = ".mkv";
     public static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
 
@@ -57,13 +61,32 @@ public static class RewindRules
     }
 
     /// <summary>
-    /// Only *.rewind-part files from the originals folder: everything else there is the user's library.
+    /// Only *.rewind-part and unfinished Keep copies (*.mkv.partial) from the originals folder:
+    /// everything else there is the user's library.
     /// </summary>
     public static IReadOnlyList<string> SelectOriginalsLeftovers(IEnumerable<string> paths)
     {
         ArgumentNullException.ThrowIfNull(paths);
         return paths.Where(path => !string.IsNullOrWhiteSpace(path) &&
-            path.EndsWith(PartExtension, StringComparison.OrdinalIgnoreCase)).ToArray();
+            (path.EndsWith(PartExtension, StringComparison.OrdinalIgnoreCase) ||
+             path.EndsWith(KeepPartialExtension, StringComparison.OrdinalIgnoreCase))).ToArray();
+    }
+
+    /// <summary>
+    /// A stream copy starts on the key frame at or before the in point, so the kept file can be
+    /// longer than the selection by that lead-in. The kept clip gets a non-destructive trim that
+    /// opens at the user's in point: start = max(0, kept − requested), end = kept. Within
+    /// <see cref="KeepToleranceSeconds"/> the start is 0. An unknown length gives (0, 0).
+    /// </summary>
+    public static (double Start, double End) KeptClipTrim(double keptSeconds, double requestedSeconds)
+    {
+        if (!double.IsFinite(keptSeconds) || keptSeconds <= 0) return (0, 0);
+        if (!double.IsFinite(requestedSeconds) || requestedSeconds <= 0) return (0, keptSeconds);
+        double lead = keptSeconds - requestedSeconds;
+        double start = lead > KeepToleranceSeconds ? lead : 0;
+        // Never leave less than the timeline's minimum selection.
+        start = Math.Min(start, Math.Max(0, keptSeconds - TrimTimelineMath.MinSelectionSeconds));
+        return (start, keptSeconds);
     }
 
     /// <summary>Name for a kept selection in the originals folder, in the capture host's style.</summary>

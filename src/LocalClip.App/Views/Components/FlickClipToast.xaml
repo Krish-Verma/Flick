@@ -10,6 +10,7 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="38"/>
                 <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="18"/>
             </Grid.ColumnDefinitions>
             <Image Grid.Column="0" Style="{StaticResource Flick.Image.BrandMark}"
@@ -23,7 +24,11 @@
                            Text="{Binding Detail, ElementName=Root}"
                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
             </StackPanel>
-            <Path x:Name="ResultGlyph" Grid.Column="2" Data="M 2,9 L 7,14 L 16,4"
+            <!-- Optional action ("Open" on "Rewind ready"). Not focusable: the toast never activates. -->
+            <Button x:Name="BtnToastAction" Grid.Column="2" Style="{StaticResource Flick.Button.Subtle}" Focusable="False"
+                    Padding="10,0" MinHeight="28" Height="28" Margin="0,0,4,0" VerticalAlignment="Center"
+                    Foreground="{DynamicResource Flick.Brush.Accent}" Visibility="Collapsed" Click="ToastAction_Click"/>
+            <Path x:Name="ResultGlyph" Grid.Column="3" Data="M 2,9 L 7,14 L 16,4"
                   Stroke="{DynamicResource Flick.Brush.Success}"
                   StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                   Width="16" Height="18" Stretch="Uniform"

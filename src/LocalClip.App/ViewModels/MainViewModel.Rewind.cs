@@ -161,9 +161,20 @@ public partial class MainViewModel
         }, cancellationToken);
         if (!copied) throw new IOException("FFmpeg couldn't copy the selection.");
 
-        var clip = await _storage.RegisterNewOriginalAsync(output, targetName, info.Tracks, cancellationToken,
-            generateThumbnail: false);
+        ClipMetadata clip;
+        try
+        {
+            clip = await _storage.RegisterNewOriginalAsync(output, targetName, info.Tracks, cancellationToken,
+                generateThumbnail: false);
+        }
+        catch
+        {
+            // The copy is not a clip until it is registered: never leave an orphan in Originals.
+            await Task.Run(() => DeleteRewindSnapshot(output));
+            throw;
+        }
         clip.ApplyAvailabilityObservation(output, true);
+        ApplyKeptClipTrim(clip, output, duration);
         ApplySavedClipMetadata(clip, output, _pendingRewindRequestedUtc, 0, info, takeMarkers: false);
         ReloadClips();
         SelectedClip = FilteredClips.FirstOrDefault(c => c.Id == clip.Id) ?? clip;
@@ -172,6 +183,26 @@ public partial class MainViewModel
         _ = RunPostSaveStorageAsync(clip);
         await Task.Run(() => DeleteRewindSnapshot(info.FilePath));
         return clip;
+    }
+
+    /// <summary>
+    /// The copy starts on the key frame at or before the in point. Registration probed the kept
+    /// length, so a non-destructive trim moves the clip's start back to the user's in point.
+    /// </summary>
+    private void ApplyKeptClipTrim(ClipMetadata clip, string path, double requestedSeconds)
+    {
+        var (start, end) = RewindRules.KeptClipTrim(clip.DurationSeconds, requestedSeconds);
+        if (start <= 0) return;
+        try
+        {
+            if (_storage.TryUpdateExistingClip(clip, path, "", current =>
+                {
+                    current.TrimStartSeconds = start;
+                    current.TrimEndSeconds = end;
+                }))
+                clip.NotifyOrganizationChanged();
+        }
+        catch (Exception error) { Debug.WriteLine("[Flick] Kept selection trim not applied: " + error.Message); }
     }
 
     /// <summary>"Discard": deletes the snapshot file (best effort; the startup sweep retries).</summary>
@@ -190,7 +221,7 @@ public partial class MainViewModel
         }
     }
 
-    /// <summary>Startup: snapshots older than 24 h and every *.rewind-part. Off the UI thread.</summary>
+    /// <summary>Startup: snapshots older than 24 h, every *.rewind-part and unfinished Keep copies. Off the UI thread.</summary>
     private async Task SweepRewindLeftoversAsync()
     {
         string? rewind = _rewindFolder;
@@ -212,7 +243,8 @@ public partial class MainViewModel
         }
         if (!string.IsNullOrWhiteSpace(originalsFolder) && Directory.Exists(originalsFolder))
             doomed.AddRange(RewindRules.SelectOriginalsLeftovers(
-                Directory.EnumerateFiles(originalsFolder, "*" + RewindRules.PartExtension, SearchOption.TopDirectoryOnly)));
+                Directory.EnumerateFiles(originalsFolder, "*" + RewindRules.PartExtension, SearchOption.TopDirectoryOnly)
+                    .Concat(Directory.EnumerateFiles(originalsFolder, "*" + RewindRules.KeepPartialExtension, SearchOption.TopDirectoryOnly))));
         int deleted = 0;
         foreach (string path in doomed)
             if (DeleteRewindSnapshot(path)) deleted++;

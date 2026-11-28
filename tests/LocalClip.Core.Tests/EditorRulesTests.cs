@@ -255,16 +255,35 @@ public class RewindRulesTests
     }
 
     [Fact]
-    public void OriginalsFolderSweepTouchesOnlyRewindParts()
+    public void OriginalsFolderSweepTouchesOnlyRewindPartsAndUnfinishedKeeps()
     {
         var leftovers = RewindRules.SelectOriginalsLeftovers(new[]
         {
             @"D:\Clips\Originals\Flick_clip_1.mkv",
             @"D:\Clips\Originals\Flick_clip_2.mkv.rewind-part",
+            @"D:\Clips\Originals\Flick_clip_3.mkv.partial",
             @"D:\Clips\Originals\export.mp4",
+            @"D:\Clips\Originals\notes.partial",
             ""
         });
-        Assert.Equal(new[] { @"D:\Clips\Originals\Flick_clip_2.mkv.rewind-part" }, leftovers);
+        Assert.Equal(new[] { @"D:\Clips\Originals\Flick_clip_2.mkv.rewind-part", @"D:\Clips\Originals\Flick_clip_3.mkv.partial" }, leftovers);
+    }
+
+    [Theory]
+    [InlineData(31.7, 30, 1.7, 31.7)]     // copy started 1.7 s early on a key frame
+    [InlineData(30.03, 30, 0, 30.03)]     // within tolerance: no trim start
+    [InlineData(30, 30, 0, 30)]
+    [InlineData(29.5, 30, 0, 29.5)]       // shorter than asked: keep it all
+    [InlineData(31, 0, 0, 31)]            // unknown request
+    [InlineData(31, double.NaN, 0, 31)]
+    [InlineData(0, 30, 0, 0)]             // unknown kept length
+    [InlineData(double.NaN, 30, 0, 0)]
+    [InlineData(10.2, 0.1, 9.95, 10.2)]   // never below the minimum selection
+    public void KeptClipOpensAtTheRequestedInPoint(double kept, double requested, double start, double end)
+    {
+        var (s, e) = RewindRules.KeptClipTrim(kept, requested);
+        Assert.Equal(start, s, 9);
+        Assert.Equal(end, e, 9);
     }
 
     [Fact]
