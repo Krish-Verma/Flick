@@ -121,7 +121,7 @@ public class ClipExporterCompatibilityTests
             });
         }
 
-        protected override Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct)
+        protected override Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct, double mediaSeconds = 0)
         { DecodeCalls++; return Task.FromResult(DecodeClean); }
     }
 

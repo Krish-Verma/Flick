@@ -246,7 +246,7 @@ internal static class LibraryMutationAssertions
         protected override Task<ProbeResult> ProbeExportAsync(string path, CancellationToken ct) => Task.FromResult(new ProbeResult
         { IsValid = true, VideoCodec = "h264", DurationSeconds = 10, Width = 1920, Height = 1080,
             AudioTracks = [new AudioTrackInfo { Codec = "aac" }] });
-        protected override Task<bool> VerifyFullDecodeAsync(string path, CancellationToken ct) => Task.FromResult(true);
+        protected override Task<bool> VerifyFullDecodeAsync(string path, CancellationToken ct, double mediaSeconds = 0) => Task.FromResult(true);
     }
 
     private sealed class HeldProbe : MediaProber

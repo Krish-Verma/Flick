@@ -35,7 +35,6 @@ public class ClipExporter
     private readonly string _ffmpegPath;
     private readonly MediaProber _prober;
     private static readonly SemaphoreSlim ExportGate = new(1, 1);
-    private static double _verifyMediaSeconds; // media length of the export in flight
 
     public ClipExporter(string? ffmpegPath = null, MediaProber? prober = null)
     {
@@ -83,7 +82,6 @@ public class ClipExporter
         double startSec = trimRes.ValidatedStart;
         double endSec = trimRes.ValidatedEnd;
         double duration = trimRes.ValidatedDuration;
-        _verifyMediaSeconds = duration; // guarded by ExportGate
 
         string fingerprint = ExportFingerprint.Compute(
             clip.OriginalFilePath,
@@ -114,7 +112,7 @@ public class ClipExporter
             long existingSize = new FileInfo(clip.ExportedFilePath).Length;
             if (existingSize <= targetCapBytes &&
                 IsValidShareMedia(await ProbeExportAsync(clip.ExportedFilePath, ct), duration, clip.ExportAspectPreset) &&
-                await VerifyFullDecodeAsync(clip.ExportedFilePath, ct))
+                await VerifyFullDecodeAsync(clip.ExportedFilePath, ct, duration))
             {
                 return new ExportResult
                 {
@@ -257,7 +255,7 @@ public class ClipExporter
                 Attempt = attempt
             });
 
-            bool decodeClean = await VerifyFullDecodeAsync(tempExportPath, ct);
+            bool decodeClean = await VerifyFullDecodeAsync(tempExportPath, ct, duration);
             if (!decodeClean)
             {
                 try { File.Delete(tempExportPath); } catch { }
@@ -415,7 +413,7 @@ public class ClipExporter
             throw new InvalidOperationException("Failed to confine FFmpeg encode worker");
         }
         using var timeout = new CancellationTokenSource(ProcessTimeout.ForMedia(
-            durationSec, TimeSpan.FromMinutes(2), 6, TimeSpan.FromMinutes(60)));
+            durationSec, TimeSpan.FromMinutes(10), 6, TimeSpan.FromMinutes(60)));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         Task<string> stderr = proc.StandardError.ReadToEndAsync(linked.Token);
         using var registration = linked.Token.Register(() =>
@@ -437,7 +435,7 @@ public class ClipExporter
         }
     }
 
-    protected virtual async Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct)
+    protected virtual async Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct, double mediaSeconds = 0)
     {
         var psi = new ProcessStartInfo
         {
@@ -457,7 +455,7 @@ public class ClipExporter
             throw new InvalidOperationException("Failed to confine FFmpeg validation worker");
         }
         using var timeout = new CancellationTokenSource(ProcessTimeout.ForMedia(
-            _verifyMediaSeconds, TimeSpan.FromMinutes(1), 2, TimeSpan.FromMinutes(20)));
+            mediaSeconds, TimeSpan.FromMinutes(2), 2, TimeSpan.FromMinutes(20)));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         using var registration = linked.Token.Register(() =>
         {

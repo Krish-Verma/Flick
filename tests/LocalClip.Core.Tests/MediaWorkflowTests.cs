@@ -213,8 +213,8 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         }
         protected override Task<ProbeResult> ProbeExportAsync(string path, CancellationToken ct)
         { ProbeCalls++; return base.ProbeExportAsync(path, ct); }
-        protected override Task<bool> VerifyFullDecodeAsync(string path, CancellationToken ct)
-        { DecodeCalls++; return base.VerifyFullDecodeAsync(path, ct); }
+        protected override Task<bool> VerifyFullDecodeAsync(string path, CancellationToken ct, double mediaSeconds = 0)
+        { DecodeCalls++; return base.VerifyFullDecodeAsync(path, ct, mediaSeconds); }
     }
 
     private sealed class GeneratedMedia : IAsyncDisposable
