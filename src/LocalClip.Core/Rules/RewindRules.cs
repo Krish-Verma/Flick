@@ -1,0 +1,107 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+
+namespace LocalClip.Core.Rules;
+
+/// <summary>A file seen by the Rewind startup sweep.</summary>
+public sealed record RewindFileInfo(string Path, DateTime LastWriteUtc);
+
+/// <summary>
+/// Rewind (spec 5.3, feature 8). The capture host snapshots the live buffer into
+/// %LOCALAPPDATA%\LocalClip\rewind\Flick_{saveId}.mkv; while it moves the file it is named
+/// *.mkv.rewind-part in the originals folder. "Keep selection" stream-copies the selection
+/// into the originals folder and registers it as a normal clip; "Discard" deletes the snapshot.
+/// </summary>
+public static class RewindRules
+{
+    public const string PartExtension = ".rewind-part";
+    public const string SnapshotExtension = ".mkv";
+    public static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
+
+    /// <summary>The folder the capture host writes snapshots to (main.cpp rewind_directory()).</summary>
+    public static string Folder(string localAppData)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(localAppData);
+        return Path.Combine(localAppData, "LocalClip", "rewind");
+    }
+
+    /// <summary>Editor header: "Rewind · last 2:00".</summary>
+    public static string Header(double snapshotSeconds) => "Rewind · last " + ClipDisplay.Duration(snapshotSeconds);
+
+    /// <summary>
+    /// Files the startup sweep deletes: every *.rewind-part (an interrupted move), and snapshots
+    /// (.mkv) whose last write is more than 24 h ago. Other files are left alone, and so is
+    /// <paramref name="keepPath"/> (a snapshot open in the editor).
+    /// </summary>
+    public static IReadOnlyList<string> SelectForSweep(IEnumerable<RewindFileInfo> files, DateTime nowUtc, string? keepPath = null)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        var selected = new List<string>();
+        foreach (var file in files)
+        {
+            if (file is null || string.IsNullOrWhiteSpace(file.Path)) continue;
+            if (keepPath != null && string.Equals(file.Path, keepPath, StringComparison.OrdinalIgnoreCase)) continue;
+            if (file.Path.EndsWith(PartExtension, StringComparison.OrdinalIgnoreCase))
+            {
+                selected.Add(file.Path);
+                continue;
+            }
+            if (!file.Path.EndsWith(SnapshotExtension, StringComparison.OrdinalIgnoreCase)) continue;
+            DateTime written = file.LastWriteUtc.Kind == DateTimeKind.Local ? file.LastWriteUtc.ToUniversalTime() : file.LastWriteUtc;
+            if (nowUtc - written > MaxAge) selected.Add(file.Path);
+        }
+        return selected;
+    }
+
+    /// <summary>
+    /// Only *.rewind-part files from the originals folder: everything else there is the user's library.
+    /// </summary>
+    public static IReadOnlyList<string> SelectOriginalsLeftovers(IEnumerable<string> paths)
+    {
+        ArgumentNullException.ThrowIfNull(paths);
+        return paths.Where(path => !string.IsNullOrWhiteSpace(path) &&
+            path.EndsWith(PartExtension, StringComparison.OrdinalIgnoreCase)).ToArray();
+    }
+
+    /// <summary>Name for a kept selection in the originals folder, in the capture host's style.</summary>
+    public static string OriginalFileName(DateTime utc, Guid id) =>
+        "Flick_clip_" + utc.ToUniversalTime().ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_" + id.ToString("N") + ".mkv";
+
+    /// <summary>
+    /// The selection to keep, as (start, duration). An unset or invalid selection keeps the
+    /// whole snapshot; a valid one is clamped exactly as the trim timeline clamps it.
+    /// </summary>
+    public static (double Start, double Duration) KeepRange(double snapshotSeconds, double start, double end)
+    {
+        if (!double.IsFinite(snapshotSeconds) || snapshotSeconds <= 0) return (0, 0);
+        if (!TrimTimelineMath.TryCreate(snapshotSeconds, start, end, out double s, out double e)) return (0, snapshotSeconds);
+        return (s, e - s);
+    }
+
+    /// <summary>
+    /// Stream-copy trim into Matroska: every stream (all audio tracks) copied, no re-encode.
+    /// Input seeking starts the copy on the key frame at or before <paramref name="start"/>.
+    /// The output format is explicit because the caller writes to a temporary name first.
+    /// </summary>
+    public static IReadOnlyList<string> StreamCopyArguments(string input, string output, double start, double duration)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(input);
+        ArgumentException.ThrowIfNullOrWhiteSpace(output);
+        if (!double.IsFinite(duration) || duration <= 0) throw new ArgumentOutOfRangeException(nameof(duration));
+        double from = double.IsFinite(start) && start > 0 ? start : 0;
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostats", "-n" };
+        if (from > 0) args.AddRange(new[] { "-ss", from.ToString("F3", CultureInfo.InvariantCulture) });
+        args.AddRange(new[]
+        {
+            "-i", input,
+            "-t", duration.ToString("F3", CultureInfo.InvariantCulture),
+            "-map", "0", "-c", "copy",
+            "-avoid_negative_ts", "make_zero",
+            "-f", "matroska", output
+        });
+        return args;
+    }
+}

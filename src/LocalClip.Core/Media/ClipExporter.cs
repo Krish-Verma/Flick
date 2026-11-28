@@ -585,6 +585,46 @@ public class ClipExporter
         };
     }
 
+    /// <summary>
+    /// "Save frame as PNG": writes the frame at <paramref name="seconds"/> to <paramref name="outputPng"/>
+    /// (which must not exist). BelowNormal priority inside the worker job, 60 s limit.
+    /// </summary>
+    public virtual async Task<bool> SaveFrameAsync(string inputPath, double seconds, string outputPng, CancellationToken ct = default)
+    {
+        if (!File.Exists(inputPath)) throw new FileNotFoundException("The video is unavailable.", inputPath);
+        var (exitCode, _) = await RunConfinedFfmpegAsync(FrameGrab.FfmpegArguments(inputPath, seconds, outputPng), ct,
+            TimeSpan.FromSeconds(60), "Failed to confine FFmpeg frame worker", "Saving the frame timed out.");
+        if (exitCode == 0 && File.Exists(outputPng) && new FileInfo(outputPng).Length > 0) return true;
+        try { if (File.Exists(outputPng)) File.Delete(outputPng); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        return false;
+    }
+
+    /// <summary>
+    /// Rewind "Keep selection": stream-copies [start, start+duration) of <paramref name="inputPath"/>
+    /// into a new Matroska file at <paramref name="outputPath"/>. Writes to a temporary sibling first
+    /// (never a .mkv a library scan could pick up) and moves it into place without overwriting.
+    /// </summary>
+    public virtual async Task<bool> StreamCopyTrimAsync(string inputPath, string outputPath, double start, double duration,
+        CancellationToken ct = default)
+    {
+        if (!File.Exists(inputPath)) throw new FileNotFoundException("The Rewind snapshot is unavailable.", inputPath);
+        string partial = outputPath + ".partial";
+        try
+        {
+            if (File.Exists(partial)) File.Delete(partial);
+            var (exitCode, _) = await RunConfinedFfmpegAsync(RewindRules.StreamCopyArguments(inputPath, partial, start, duration), ct,
+                ProcessTimeout.ForMedia(duration, TimeSpan.FromMinutes(2), 2, TimeSpan.FromMinutes(20)),
+                "Failed to confine FFmpeg copy worker", "Keeping the selection timed out.");
+            if (exitCode != 0 || !File.Exists(partial) || new FileInfo(partial).Length == 0) return false;
+            File.Move(partial, outputPath, overwrite: false);
+            return true;
+        }
+        finally
+        {
+            try { if (File.Exists(partial)) File.Delete(partial); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
     private static (int Width, int Height) CanvasFor(ExportPlan plan, string aspectPreset) =>
         ExportAspectPresets.Canvas(aspectPreset, plan.Width, plan.Height);
 
