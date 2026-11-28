@@ -102,7 +102,7 @@
                     </Border>
                     <StackPanel Grid.Column="1" Margin="14,0,12,0" VerticalAlignment="Center">
                         <TextBlock Text="Start replay" Style="{StaticResource Flick.Text.BodyStrong}"/>
-                        <TextBlock Text="Recording stays off until you turn it on." Style="{StaticResource Flick.Text.Caption}" Margin="0,2,0,0"/>
+                        <TextBlock Text="Or turn it on yourself any time." Style="{StaticResource Flick.Text.Caption}" Margin="0,2,0,0"/>
                         <CheckBox x:Name="ChkAutoStartReplay" Style="{StaticResource Flick.Toggle}" IsChecked="True" Margin="0,12,0,0"
                                   Content="Start replay automatically when I launch a game"
                                   AutomationProperties.Name="Start replay automatically when I launch a game"/>

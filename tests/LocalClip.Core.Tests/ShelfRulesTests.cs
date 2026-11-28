@@ -40,19 +40,35 @@ public class SpriteStripTests
     }
 
     [Fact]
-    public void FfmpegArgumentsDecodeKeyFramesIntoATenFrameStrip()
+    public void FfmpegArgumentsTileTenFramesIntoOneImage()
     {
-        var args = SpriteStrip.FfmpegArguments(@"C:\clips\a b.mkv", @"C:\cache\sprites\x.jpg", 30);
-        int input = args.ToList().IndexOf("-i");
+        var args = SpriteStrip.FfmpegArguments(@"C:\clips\a b.mkv", @"C:\cache\sprites\x.jpg", 30).ToList();
+        int input = args.IndexOf("-i");
         Assert.Equal(@"C:\clips\a b.mkv", args[input + 1]);
-        Assert.True(args.ToList().IndexOf("-skip_frame") < input); // decoder option must precede the input
-        string filter = args[args.ToList().IndexOf("-vf") + 1];
+        string filter = args[args.IndexOf("-vf") + 1];
         Assert.StartsWith("fps=0.333333,", filter);
         Assert.Contains("scale=160:90", filter);
         Assert.EndsWith("tile=10x1", filter);
         Assert.Contains("-an", args);
-        Assert.Equal("1", args[args.ToList().IndexOf("-frames:v") + 1]);
+        Assert.Equal("1", args[args.IndexOf("-frames:v") + 1]);
+        Assert.Equal("1", args[args.IndexOf("-update") + 1]); // single image output
         Assert.Equal(@"C:\cache\sprites\x.jpg", args[^1]);
+    }
+
+    [Theory]
+    [InlineData(30, false)]
+    [InlineData(59.9, false)]  // short clips decode every frame: key frames can be seconds apart
+    [InlineData(60, true)]
+    [InlineData(600, true)]
+    public void OnlyLongClipsDecodeKeyFramesOnly(double seconds, bool keyFramesOnly)
+    {
+        var args = SpriteStrip.FfmpegArguments("a.mkv", "a.jpg", seconds).ToList();
+        Assert.Equal(keyFramesOnly, args.Contains("-skip_frame"));
+        if (keyFramesOnly)
+        {
+            Assert.Equal("nokey", args[args.IndexOf("-skip_frame") + 1]);
+            Assert.True(args.IndexOf("-skip_frame") < args.IndexOf("-i")); // decoder option precedes the input
+        }
     }
 
     [Fact]
@@ -299,13 +315,24 @@ public class ShellPresentationTests
     public void FirstRunShowsUntilConfirmedOrFirstClip(bool completed, bool hasClips, bool expected) =>
         Assert.Equal(expected, ShellPresentation.ShowFirstRun(completed, hasClips));
 
-    [Fact]
-    public void FirstRunLedeNamesTheReplayLength()
-    {
-        Assert.Equal("Flick keeps the last 30 seconds ready. Press your shortcut and it's saved.", ShellPresentation.FirstRunLede(30));
-        Assert.Contains("last 2 minutes", ShellPresentation.FirstRunLede(120));
-        Assert.Contains("last 1 minute ready", ShellPresentation.FirstRunLede(60));
-    }
+    [Theory]
+    [InlineData(30, "Flick keeps the last 30 seconds ready. Press your shortcut and it's saved.")]
+    [InlineData(60, "Flick keeps the last minute ready. Press your shortcut and it's saved.")]
+    [InlineData(90, "Flick keeps the last 90 seconds ready. Press your shortcut and it's saved.")]
+    [InlineData(120, "Flick keeps the last 2 minutes ready. Press your shortcut and it's saved.")]
+    public void FirstRunLedeNamesTheReplayLength(int seconds, string expected) =>
+        Assert.Equal(expected, ShellPresentation.FirstRunLede(seconds));
+
+    [Theory]
+    [InlineData(-90f, 0)]
+    [InlineData(-60f, 0)]
+    [InlineData(-30f, 0.5)]
+    [InlineData(0f, 1)]
+    [InlineData(6f, 1)]
+    [InlineData(float.NegativeInfinity, 0)]
+    [InlineData(float.NaN, 0)]
+    public void MeterFillMapsPeakDecibels(float db, double expected) =>
+        Assert.Equal(expected, ShellPresentation.MeterFill(db), 6);
 }
 
 public class ClipCardTextTests

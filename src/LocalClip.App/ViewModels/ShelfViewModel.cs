@@ -100,6 +100,15 @@ public sealed class ShelfCardItem : ShelfBindable, IDisposable
     public string PrepareText => _prepareProgress > 0
         ? $"Preparing for Discord… {(int)Math.Round(_prepareProgress * 100)}%" : "Preparing for Discord…";
 
+    /// <summary>Bumped when this clip's sprite strip lands, so its card can scrub or show a still.</summary>
+    public int SpriteRevision { get; private set; }
+
+    internal void NotifySpriteReady()
+    {
+        SpriteRevision++;
+        Raise(nameof(SpriteRevision));
+    }
+
     internal void Rebind(ClipMetadata clip)
     {
         if (ReferenceEquals(clip, _clip)) return;
@@ -154,11 +163,13 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     private Action? _snackbarCallback;
     private bool _showFirstRun;
     private bool _windowVisible = true;
+    private Task _commitTask = Task.CompletedTask;
 
     public ShelfViewModel(MainViewModel vm, SpriteService sprites, Dispatcher? dispatcher = null)
     {
         _vm = vm ?? throw new ArgumentNullException(nameof(vm));
         Sprites = sprites ?? throw new ArgumentNullException(nameof(sprites));
+        Sprites.SpriteReady += OnSpriteReady;
         _dispatcher = dispatcher ?? Dispatcher.CurrentDispatcher;
         _snackbarTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher) { Interval = SnackbarDuration };
         _snackbarTimer.Tick += (_, _) => DismissSnackbar(commit: true);
@@ -194,7 +205,10 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     /// <summary>The toolbar and rows give way to the first-run card (prototype "First run").</summary>
     public bool ShowToolbar => !_showFirstRun;
     public bool ShowEmptyState => _vm.LibraryIsEmpty && !_showFirstRun;
-    public bool HasPendingDeletes => _pendingDelete.Count > 0;
+    /// <summary>Hidden cards still waiting on Undo (not yet being deleted).</summary>
+    public bool HasPendingDeletes => _deleteBatch.Count > 0;
+    /// <summary>The running (or last) delete commit; quitting awaits it.</summary>
+    public Task PendingCommit => _commitTask;
     public string SnackbarText { get => _snackbarText; private set => Set(ref _snackbarText, value); }
     public string SnackbarAction { get => _snackbarAction; private set { if (Set(ref _snackbarAction, value)) Raise(nameof(HasSnackbarAction)); } }
     public bool HasSnackbarAction => _snackbarAction.Length > 0;
@@ -526,22 +540,44 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     }
 
     /// <summary>Deletes what the snackbar was holding (it closed, the window hid, or Flick is quitting).</summary>
-    public void CommitPendingDeletes()
+    public void CommitPendingDeletes() => _ = CommitPendingDeletesAsync();
+
+    /// <summary>
+    /// Starts deleting the Undo batch on a worker (one Recycle Bin operation, one index write).
+    /// The cards stay hidden until the library reloads. Commits run one after another.
+    /// </summary>
+    public Task CommitPendingDeletesAsync()
     {
-        if (_pendingDelete.Count == 0) return;
-        var ids = _pendingDelete.ToList();
-        _pendingDelete.Clear();
+        if (_deleteBatch.Count == 0) return _commitTask;
+        var ids = _deleteBatch.ToList();
         _deleteBatch.Clear();
-        DeletesCommitting?.Invoke();
-        _vm.DeleteClips(ids);
-        Rebuild();
         Raise(nameof(HasPendingDeletes));
+        DeletesCommitting?.Invoke();
+        _commitTask = CommitAsync(_commitTask, ids);
+        return _commitTask;
+    }
+
+    private async Task CommitAsync(Task previous, List<string> ids)
+    {
+        try { await previous; } catch { /* The earlier batch reported its own failure. */ }
+        try { await _vm.DeleteClipsAsync(ids); }
+        finally
+        {
+            foreach (string id in ids) _pendingDelete.Remove(id);
+            if (!_disposed) Rebuild();
+        }
     }
 
     // ---- Snackbar ----
 
+    /// <summary>
+    /// Shows one message. A message without an action replaces an Undo snackbar, so the deletes
+    /// it was holding are committed first: Undo is never silently lost (and never offered
+    /// for clips the user can no longer see being undone).
+    /// </summary>
     public void ShowSnackbar(string text, string action = "", Action? callback = null)
     {
+        if (callback == null) CommitPendingDeletes();
         _snackbarTimer.Stop();
         _snackbarCallback = callback;
         SnackbarAction = callback == null ? "" : action;
@@ -672,6 +708,13 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         return line.Length > 96 ? line[..95] + "…" : line;
     }
 
+    // ---- Sprites ----
+
+    private void OnSpriteReady(string clipId) => OnUi(() =>
+    {
+        if (_items.TryGetValue(clipId, out var item)) item.NotifySpriteReady();
+    });
+
     // ---- First run ----
 
     public void RefreshFirstRun() =>
@@ -683,6 +726,7 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         _disposed = true;
         _snackbarTimer.Stop();
         _lifetime.Cancel();
+        Sprites.SpriteReady -= OnSpriteReady;
         _vm.FilteredClips.CollectionChanged -= FilteredClipsChanged;
         _vm.PropertyChanged -= ViewModelChanged;
         foreach (var item in _items.Values) item.Dispose();

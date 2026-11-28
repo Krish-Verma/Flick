@@ -35,12 +35,26 @@ public static class ShellPresentation
     public static bool ShowFirstRun(bool hasCompletedFirstRun, bool libraryHasClips) =>
         !hasCompletedFirstRun && !libraryHasClips;
 
-    /// <summary>"Flick keeps the last 30 seconds ready…" with the configured length.</summary>
-    public static string FirstRunLede(int replaySeconds)
+    /// <summary>"Flick keeps the last 30 seconds ready…", "…the last minute…", "…the last 2 minutes…".</summary>
+    public static string FirstRunLede(int replaySeconds) =>
+        $"Flick keeps {ReplayLengthPhrase(replaySeconds)} ready. Press your shortcut and it's saved.";
+
+    /// <summary>"the last 30 seconds", "the last minute", "the last 2 minutes", "the last 90 seconds".</summary>
+    public static string ReplayLengthPhrase(int replaySeconds)
     {
-        string length = replaySeconds % 60 == 0 && replaySeconds >= 60
-            ? (replaySeconds / 60).ToString(CultureInfo.InvariantCulture) + (replaySeconds == 60 ? " minute" : " minutes")
-            : replaySeconds.ToString(CultureInfo.InvariantCulture) + " seconds";
-        return $"Flick keeps the last {length} ready. Press your shortcut and it's saved.";
+        if (replaySeconds == 60) return "the last minute";
+        if (replaySeconds > 60 && replaySeconds % 60 == 0)
+            return "the last " + (replaySeconds / 60).ToString(CultureInfo.InvariantCulture) + " minutes";
+        return "the last " + replaySeconds.ToString(CultureInfo.InvariantCulture) + " seconds";
+    }
+
+    /// <summary>
+    /// Pill meter bar fill from a peak level in dBFS: -60 dB or quieter (or no signal) is empty,
+    /// 0 dB is full, linear in dB between.
+    /// </summary>
+    public static double MeterFill(float peakDb)
+    {
+        if (!float.IsFinite(peakDb)) return 0;
+        return Math.Clamp((peakDb + 60d) / 60d, 0, 1);
     }
 }

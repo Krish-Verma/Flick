@@ -98,6 +98,12 @@ public partial class ClipCard : UserControl
     private void ItemChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(ShelfCardItem.ThumbnailPath)) LoadStillIfNeeded();
+        if (e.PropertyName is nameof(ShelfCardItem.SpriteRevision))
+        {
+            // The strip just landed: show it as the still, and start scrubbing if the pointer is here.
+            LoadStillIfNeeded();
+            if (ThumbHost.IsMouseOver && _scrubBrush == null) ThumbHost_MouseEnter(ThumbHost, null);
+        }
         if (e.PropertyName is nameof(ShelfCardItem.IsFavorite) or nameof(ShelfCardItem.IsPreparing) or nameof(ShelfCardItem.HasReady)
             or nameof(ShelfCardItem.IsSelected) or nameof(ShelfCardItem.ReadyText) or null)
             UpdateChrome();
@@ -117,6 +123,9 @@ public partial class ClipCard : UserControl
         ReadyChip.Visibility = _item?.HasReady == true ? Visibility.Visible : Visibility.Collapsed;
         DurationBadge.Visibility = preparing ? Visibility.Collapsed : Visibility.Visible;
         ThumbStroke.BorderBrush = (Brush)FindResource(hovered ? "Flick.Brush.StrokeHover" : "Flick.Brush.Stroke");
+        bool selected = _item?.IsSelected == true;
+        SelectionChrome.Background = selected ? (Brush)FindResource("Flick.Brush.Hover") : Brushes.Transparent;
+        SelectionChrome.BorderBrush = selected ? (Brush)FindResource("Flick.Brush.BorderStrong") : Brushes.Transparent;
     }
 
     private void ThumbHost_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -151,7 +160,7 @@ public partial class ClipCard : UserControl
 
     // ---- Hover scrub ----
 
-    private async void ThumbHost_MouseEnter(object sender, MouseEventArgs e)
+    private async void ThumbHost_MouseEnter(object sender, MouseEventArgs? e)
     {
         if (_item == null) return;
         int generation = ++_hoverGeneration;

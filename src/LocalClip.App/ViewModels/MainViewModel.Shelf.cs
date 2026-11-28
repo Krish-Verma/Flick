@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using LocalClip.App.Services;
 using LocalClip.Core.Models;
 using LocalClip.Core.Rules;
@@ -74,38 +75,31 @@ public partial class MainViewModel
 
     /// <summary>
     /// Deletes clips the shelf already hid behind its Undo snackbar: Flick originals go to
-    /// the Recycle Bin, imported clips leave the library (their files stay). The shell
-    /// releases the player first. Returns how many were removed.
+    /// the Recycle Bin, imported clips leave the library (their files stay). The work runs
+    /// on a worker as one Recycle Bin operation and one index write
+    /// (<see cref="ClipStorage.DeleteClips"/>); the library reloads on the UI thread after.
+    /// The shell releases the player first and awaits this before quitting. Returns how many were removed.
     /// </summary>
-    public int DeleteClips(IReadOnlyCollection<string> ids)
+    public async Task<int> DeleteClipsAsync(IReadOnlyCollection<string> ids)
     {
         if (ids.Count == 0) return 0;
         if (SelectedClip != null && ids.Contains(SelectedClip.Id)) SelectedClip = null;
-        int removed = 0, failed = 0, imported = 0;
-        foreach (string id in ids)
+        var storage = _storage;
+        var batch = ids.ToList();
+        ClipDeleteBatch? result = null;
+        try { result = await Task.Run(() => storage.DeleteClips(batch, moveToRecycleBin: true)); }
+        catch (Exception error)
         {
-            try
-            {
-                bool wasImported = _storage.GetClipById(id)?.IsImported == true;
-                if (_storage.DeleteClip(id))
-                {
-                    removed++;
-                    if (wasImported) imported++;
-                }
-                else failed++;
-            }
-            catch (Exception error)
-            {
-                failed++;
-                StatusDetails = "Couldn't change the library: " + error.Message;
-            }
+            StatusDetails = "Couldn't change the library: " + error.Message + " Your clips were kept.";
         }
         ReloadClips();
+        if (result == null) return 0;
+        int removed = result.Removed.Count, failed = result.Failed.Count;
         if (failed > 0)
             StatusDetails = failed == 1 ? "One clip couldn't be removed. Its original was kept."
                 : $"{failed} clips couldn't be removed. Their originals were kept.";
         else if (removed > 0)
-            StatusDetails = imported == removed
+            StatusDetails = result.ImportedRemoved == removed
                 ? (removed == 1 ? "Imported clip removed from library. Source file kept." : $"{removed} imported clips removed from library. Source files kept.")
                 : (removed == 1 ? "Original moved to the Recycle Bin." : $"{removed} clips moved to the Recycle Bin.");
         return removed;

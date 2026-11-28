@@ -82,6 +82,17 @@ public partial class StatusPill : UserControl
         Present(TxtCaptureStatus.Text, tone, TxtReplayLength.Text, "", "", BtnPillToggle.IsEnabled);
     }
 
+    /// <summary>Shows the game/mic meters (only while replay is on and the window is visible).</summary>
+    public void ShowMeters(bool visible)
+    {
+        Meters.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible) Meters.Reset();
+    }
+
+    public bool MetersVisible => Meters.Visibility == Visibility.Visible;
+
+    public void SetLevels(float gameDb, float micDb) => Meters.SetLevels(gameDb, micDb);
+
     private void Toggle_Click(object sender, RoutedEventArgs e) => ToggleRequested?.Invoke();
 
     private void Menu_Click(object sender, RoutedEventArgs e) => OpenMenu();

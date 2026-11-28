@@ -16,6 +16,9 @@ namespace LocalClip.Core.Storage;
 /// One local metadata index and one small folder registry. Linking a directory
 /// never copies media, deletes source files or runs a permanent watcher.
 /// </summary>
+/// <summary>Result of <see cref="ClipStorage.DeleteClips"/>: removed ids, ids that stayed, and how many removed were imported.</summary>
+public sealed record ClipDeleteBatch(IReadOnlyList<string> Removed, IReadOnlyList<string> Failed, int ImportedRemoved);
+
 public sealed class ClipStorage
 {
     private readonly string _metadataFile;
@@ -524,19 +527,94 @@ public sealed class ClipStorage
         }
     }
 
-    private static bool SendToRecycleBin(string path)
+    /// <summary>
+    /// Deletes several clips with one Recycle Bin operation and one index write (the shelf's
+    /// batch delete). Same contract as <see cref="DeleteClip"/>: Flick originals go to the
+    /// Recycle Bin (or are deleted) first, and a clip whose original is still on disk afterwards
+    /// keeps its entry and is reported as failed; imported clips leave the library and their
+    /// files stay. If the index (or folder registry) cannot be written, memory and files on
+    /// disk are restored to the previous library and the error is thrown.
+    /// </summary>
+    public ClipDeleteBatch DeleteClips(IEnumerable<string> ids, bool moveToRecycleBin = true)
     {
+        ArgumentNullException.ThrowIfNull(ids);
+        var requested = ids.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
+        lock (_lock)
+        {
+            var failed = new List<string>();
+            var found = new List<ClipMetadata>();
+            foreach (string id in requested)
+            {
+                var clip = _clips.FirstOrDefault(c => c.Id == id);
+                if (clip == null) failed.Add(id); else found.Add(clip);
+            }
+            var imported = found.Where(c => c.IsImported).ToList();
+            var owned = found.Where(c => !c.IsImported).ToList();
+
+            var onDisk = owned.Where(c => File.Exists(c.OriginalFilePath)).Select(c => c.OriginalFilePath).ToList();
+            if (onDisk.Count > 0)
+            {
+                if (moveToRecycleBin) SendToRecycleBin(onDisk);
+                else foreach (string path in onDisk)
+                    try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+            var ownedRemoved = new List<ClipMetadata>();
+            foreach (var clip in owned)
+            {
+                if (File.Exists(clip.OriginalFilePath)) { failed.Add(clip.Id); continue; }
+                ownedRemoved.Add(clip);
+                // Existing Flick-original deletion semantics, never applied to imports.
+                if (!string.IsNullOrEmpty(clip.ExportedFilePath) && File.Exists(clip.ExportedFilePath))
+                    try { File.Delete(clip.ExportedFilePath); } catch { }
+            }
+
+            var removed = ownedRemoved.Concat(imported).ToList();
+            if (removed.Count == 0) return new ClipDeleteBatch(Array.Empty<string>(), failed, 0);
+            var removedSet = new HashSet<ClipMetadata>(removed);
+            if (imported.Count > 0)
+            {
+                // One persistence step for the folder registry and the index, rolled back together.
+                PersistSourceMembershipChangeLocked(() =>
+                {
+                    foreach (var clip in imported) _ignoredImportedPaths.Add(SafeNormalize(clip.OriginalFilePath));
+                    _clips.RemoveAll(removedSet.Contains);
+                });
+            }
+            else
+            {
+                var before = _clips.ToArray();
+                _clips.RemoveAll(removedSet.Contains);
+                try { SaveIndexLocked(); }
+                catch { _clips.Clear(); _clips.AddRange(before); throw; }
+            }
+            foreach (var clip in removed)
+            {
+                IndexRemoveLocked(clip);
+                DeleteCacheFiles(clip);
+            }
+            return new ClipDeleteBatch(removed.Select(c => c.Id).ToList(), failed, imported.Count);
+        }
+    }
+
+    private static bool SendToRecycleBin(string path) => SendToRecycleBin(new[] { path }) && !File.Exists(path);
+
+    /// <summary>
+    /// One shell operation for every path (a double-null-terminated list), so a batch is one
+    /// Recycle Bin entry set and one undo step. The caller checks which files actually left.
+    /// </summary>
+    private static bool SendToRecycleBin(IReadOnlyCollection<string> paths)
+    {
+        if (paths.Count == 0) return true;
         try
         {
             var shf = new SHFILEOPSTRUCT
             {
                 wFunc = FoDelete,
-                pFrom = path + '\0' + '\0',
+                pFrom = string.Join('\0', paths) + '\0' + '\0',
                 fFlags = (short)(FofAllowUndo | FofNoConfirmation | FofNoErrorUi |
                                  FofSilent | FofWantNukeWarning)
             };
-            return SHFileOperation(ref shf) == 0 &&
-                   !shf.fAnyOperationsAborted && !File.Exists(path);
+            return SHFileOperation(ref shf) == 0 && !shf.fAnyOperationsAborted;
         }
         catch { return false; }
     }

@@ -31,6 +31,11 @@
             </Setter>
         </Style>
     </UserControl.Resources>
+    <Grid>
+    <!-- Selection: a Hover fill and a 1 px BorderStrong stroke around the whole card. Keyboard
+         focus keeps the only accent ring (Flick.FocusVisual.Card), so the two never double up. -->
+    <Border x:Name="SelectionChrome" Margin="-4" CornerRadius="16" BorderThickness="1" IsHitTestVisible="False"
+            Background="Transparent" BorderBrush="Transparent"/>
     <StackPanel>
         <Grid x:Name="ThumbOuter">
             <Grid x:Name="ThumbHost" Height="135" SizeChanged="ThumbHost_SizeChanged"
@@ -85,8 +90,6 @@
             </Grid>
             <Border x:Name="ThumbStroke" CornerRadius="{StaticResource Flick.Radius.Card}" BorderThickness="1" IsHitTestVisible="False"
                     BorderBrush="{DynamicResource Flick.Brush.Stroke}"/>
-            <Border x:Name="SelectionRing" Margin="-4" CornerRadius="16" BorderThickness="2" IsHitTestVisible="False"
-                    BorderBrush="{DynamicResource Flick.Brush.Accent}" Visibility="{Binding IsSelected, Converter={StaticResource BoolToVis}}"/>
         </Grid>
         <StackPanel Margin="2,8,2,0">
             <TextBlock Text="{Binding Title}" Style="{StaticResource Flick.Text.BodyStrong}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
@@ -95,4 +98,5 @@
                        Typography.NumeralAlignment="Tabular"/>
         </StackPanel>
     </StackPanel>
+    </Grid>
 </UserControl>

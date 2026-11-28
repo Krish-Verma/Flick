@@ -110,6 +110,7 @@ public partial class MainWindow : Window
         // Task 11's editor opens the live buffer; until then the request is only logged.
         _vm.RewindRequested += () => System.Diagnostics.Debug.WriteLine("[Flick] Rewind shortcut pressed.");
         _notificationService.ObserveAudioSilence(_vm.CaptureHost, _vm.BannerService, () => OnSettingsPageRequested("Audio"));
+        _vm.CaptureHost.LevelsReceived += OnLevelsReceived;
 
         _hotkeyManager = new HotkeyManager();
         _hotkeyManager.OnCaptureToggleHotkeyPressed += async () =>
@@ -167,6 +168,7 @@ public partial class MainWindow : Window
 
         Loaded += MainWindow_Loaded;
         SizeChanged += (_, _) => UpdateResponsiveTitleBar();
+        DpiChanged += (_, _) => UpdateMaximizedChrome();
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         StateChanged += (_, _) =>
         {
@@ -659,6 +661,7 @@ public partial class MainWindow : Window
             _traySaveItem.Enabled = ready && !testing;
         }
         UpdateTrayIconState(status);
+        UpdateMeters();
         if (_notifyIcon != null)
         {
             string tooltip = $"Flick — {text}";
@@ -691,6 +694,7 @@ public partial class MainWindow : Window
             _sprites.Resume();
             _shelf.OnWindowShown();
             _idleWorkTimer.Start();
+            UpdateMeters();
             if (_content == ShellContent.Editor) EditorPanel.RestorePosterAfterShow();
         }
         else
@@ -699,12 +703,62 @@ public partial class MainWindow : Window
             _sprites.Pause();
             _sprites.ClearCache();
             _idleWorkTimer.Stop();
+            UpdateMeters(); // Off while hidden: the helper stops sending levels.
             _shelf.OnWindowHidden();
             ShelfPanel.CloseQuickLook();
             EditorPanel.CancelPendingPreview();
             EditorPanel.SuspendPlayback(clearSource: true);
             EditorPanel.ReleasePosterWhileHidden();
         }
+    }
+
+    // ---- Pill meters (spec 5.1): live game/mic levels only while visible and replay is on ----
+
+    private bool _metersOn;
+    private int? _metersHostPid;
+    private float _pendingGameDb = float.NegativeInfinity, _pendingMicDb = float.NegativeInfinity;
+    private int _levelsQueued;
+
+    /// <summary>
+    /// Asks the helper for 10 Hz levels only while the window is on screen and replay runs;
+    /// turns them off when hidden or when replay stops. A restarted helper is asked again.
+    /// </summary>
+    private void UpdateMeters()
+    {
+        bool want = _backgroundWorkRunning && !_isRealClosing && !_vm.IsRecordingDiagnosticRunning &&
+                    _vm.CaptureStatus is "Buffering" or "Armed";
+        int? host = want ? _vm.CaptureHost.HostProcessId : null;
+        StatusPill.ShowMeters(want);
+        if (want == _metersOn && host == _metersHostPid) return;
+        bool wasOn = _metersOn;
+        _metersOn = want;
+        _metersHostPid = host;
+        if (want || wasOn) _ = SetMetersAsync(want);
+    }
+
+    private async System.Threading.Tasks.Task SetMetersAsync(bool enabled)
+    {
+        try { await _vm.CaptureHost.SetMetersAsync(enabled); }
+        catch (Exception error) { FlickLog.Write("Meters", "Couldn't switch level meters: " + error.Message); }
+    }
+
+    /// <summary>
+    /// IPC thread. Keeps only the latest levels and queues at most one UI update, so a busy
+    /// dispatcher never builds a backlog of meter frames.
+    /// </summary>
+    private void OnLevelsReceived(float gameDb, float micDb, float systemDb)
+    {
+        Volatile.Write(ref _pendingGameDb, gameDb);
+        Volatile.Write(ref _pendingMicDb, micDb);
+        if (Interlocked.Exchange(ref _levelsQueued, 1) == 1 || Dispatcher.HasShutdownStarted) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ApplyLevels));
+    }
+
+    private void ApplyLevels()
+    {
+        Interlocked.Exchange(ref _levelsQueued, 0);
+        if (!_metersOn || _isRealClosing) return;
+        StatusPill.SetLevels(Volatile.Read(ref _pendingGameDb), Volatile.Read(ref _pendingMicDb));
     }
 
     /// <summary>Idle sprite generation: evaluated every 5 s while the window is on screen.</summary>
@@ -759,10 +813,11 @@ public partial class MainWindow : Window
         bool wasEnabled = IsEnabled;
         IsEnabled = false;
         EditorPanel.SuspendPlayback(clearSource: true);
-        _shelf.CommitPendingDeletes();
         _vm.StatusDetails = "Finishing replay saves before quitting...";
         try
         {
+            // Clips waiting behind Undo are deleted (one worker batch) before quitting, and quit waits for it.
+            await _shelf.CommitPendingDeletesAsync();
             if (!await _vm.PrepareToQuitAsync())
             {
                 _vm.StatusDetails = "A replay save is still being finalized. Flick stayed open to protect it. Try quitting again after it finishes.";
@@ -810,7 +865,7 @@ public partial class MainWindow : Window
         _settingsPage = null;
         WorkspacePageHost.Content = null;
         _idleWorkTimer.Stop();
-        _shelf.CommitPendingDeletes();
+        _vm.CaptureHost.LevelsReceived -= OnLevelsReceived;
         EditorPanel.Shutdown();
         _shelf.Dispose();
         _sprites.Dispose();

@@ -27,7 +27,10 @@ public partial class MainWindow
     private const int HtMaxButton = 9;
     private const int SmCxPaddedBorder = 92;
 
-    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    private const int SmCxFrame = 32;
+    private const int SmCyFrame = 33;
+
+    [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int index, uint dpi);
 
     private bool _maximizePressed;
 
@@ -104,15 +107,24 @@ public partial class MainWindow
         bool maximized = WindowState == WindowState.Maximized;
         if (maximized)
         {
-            var frame = SystemParameters.WindowResizeBorderThickness;
-            double padded = 0;
+            // The overhang is the sizing frame plus the padded border, in physical pixels at
+            // this window's DPI (per-monitor), converted back to DIPs.
+            var dpi = VisualTreeHelper.GetDpi(this);
+            double horizontal, vertical;
             try
             {
-                var dpi = VisualTreeHelper.GetDpi(this);
-                padded = GetSystemMetrics(SmCxPaddedBorder) / dpi.DpiScaleX;
+                uint value = (uint)Math.Round(dpi.PixelsPerInchX);
+                int padded = GetSystemMetricsForDpi(SmCxPaddedBorder, value);
+                horizontal = (GetSystemMetricsForDpi(SmCxFrame, value) + padded) / dpi.DpiScaleX;
+                vertical = (GetSystemMetricsForDpi(SmCyFrame, value) + padded) / dpi.DpiScaleY;
             }
-            catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { padded = 4; }
-            WindowRoot.Margin = new Thickness(frame.Left + padded, frame.Top + padded, frame.Right + padded, frame.Bottom + padded);
+            catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+            {
+                var frame = SystemParameters.WindowResizeBorderThickness; // Before Windows 10 1607.
+                horizontal = frame.Left + 4;
+                vertical = frame.Top + 4;
+            }
+            WindowRoot.Margin = new Thickness(horizontal, vertical, horizontal, vertical);
         }
         else WindowRoot.Margin = new Thickness(0);
         MaximizeGlyph.Content = FindResource(maximized ? "Flick.Icon.Geometry.Restore" : "Flick.Icon.Geometry.Maximize");

@@ -32,9 +32,14 @@ public static class SpriteStrip
         return Math.Clamp(index, 0, frames - 1) / (double)frames;
     }
 
+    /// <summary>Clips shorter than this decode every frame, so their ten frames are evenly spaced.</summary>
+    public const double KeyFramesOnlyFromSeconds = 60;
+
     /// <summary>
-    /// FFmpeg arguments for one strip: key frames only, resampled to <see cref="FrameCount"/>
-    /// frames over the clip, letterboxed to 160x90 and tiled 10x1. No audio, one thread.
+    /// FFmpeg arguments for one strip: resampled to <see cref="FrameCount"/> frames over the clip,
+    /// letterboxed to 160x90 and tiled 10x1 into a single image (<c>-update 1</c>). Clips of a
+    /// minute or more decode key frames only, which keeps long imports cheap; shorter clips decode
+    /// every frame because their key frames can be seconds apart. No audio, one thread.
     /// </summary>
     public static IReadOnlyList<string> FfmpegArguments(string input, string output, double durationSeconds)
     {
@@ -45,13 +50,15 @@ public static class SpriteStrip
         string rate = (FrameCount / durationSeconds).ToString("0.######", CultureInfo.InvariantCulture);
         string filter = $"fps={rate},scale={FrameWidth}:{FrameHeight}:force_original_aspect_ratio=decrease:flags=fast_bilinear," +
                         $"pad={FrameWidth}:{FrameHeight}:(ow-iw)/2:(oh-ih)/2:color=black,tile={FrameCount}x1";
-        return new[]
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostats", "-y" };
+        if (durationSeconds >= KeyFramesOnlyFromSeconds) args.AddRange(new[] { "-skip_frame", "nokey" });
+        args.AddRange(new[]
         {
-            "-hide_banner", "-loglevel", "error", "-nostats", "-y",
-            "-skip_frame", "nokey", "-i", input,
+            "-i", input,
             "-an", "-sn", "-dn", "-threads", "1",
             "-vf", filter,
-            "-frames:v", "1", "-q:v", "5", output
-        };
+            "-frames:v", "1", "-update", "1", "-q:v", "5", output
+        });
+        return args;
     }
 }
