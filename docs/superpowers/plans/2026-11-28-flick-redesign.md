@@ -307,170 +307,202 @@
 - [ ] Build (Global Constraints). Expected: 0/0. Views that reference removed keys are fine at this stage, because Phase C replaces them. Keep `x:Key` aliases for any old key that `ToastOverlayWindow`, `SettingsWindow` or `MainWindow` still use, so the intermediate build renders.
 - [ ] Commit `feat(ui): sunset glass token theme and control styles`.
 
-## Phase C: App layer (sequential, main checkout, after A and B are merged)
+## Phase C: App layer (re-grounded on current main, 2026-11-28)
 
-### Task 8: App services, single instance, global handlers
+> Supersedes the earlier Tasks 8–12. The branch is rebased on `origin/main` 7e2c18c. Spec §12 is binding.
+>
+> Main's App has these large pieces:
+> - `MainWindow.xaml` (690 lines) and `.cs` (1679, plus partials);
+> - `MainViewModel.cs` (2285, plus 9 partials of about 1600);
+> - `SettingsWindow` (480 + 987, plus Audio and Games partials).
+>
+> Main's App.Tests (WPF, run on Windows CI) reflect on these. Rule: new behaviour goes into focused services and child view models. Existing MainViewModel partials may stay as the coordinating shell, but code is MOVED, never duplicated. App.Tests that assert removed UI or the draft settings model are updated or replaced in the same task. They must still compile (`dotnet build LocalClip.slnx`).
 
-**Files:**
+### Task 8: Zero-setup game detection and automatic game audio
+
+**Files**
+- Create `src/LocalClip.Core/GameDetection/AutoGameRecognizer.cs`.
+- Create `src/LocalClip.App/Services/ForegroundGameProbe.cs`. It P/Invokes `GetForegroundWindow`, `GetWindowThreadProcessId`, `QueryFullProcessImageName`, the window rect and DWM cloaked state.
+- Modify `MainViewModel.GameAutomation.cs`, `MainViewModel.BackgroundReplay.cs`, `Core/Models/Settings.cs` and `Core/Audio/AudioCapture.cs` (where the identity is chosen).
+- Test: `tests/LocalClip.Core.Tests/AutoGameRecognizerTests.cs`.
+
+**Interfaces**
+- `AutoGameRecognizer.Recognize(string exePath, string windowTitle, int width, int height, bool isFlick, bool isElevated) -> RecognizedGame?`
+  - `RecognizedGame` is `record RecognizedGame(string Name, string ExecutablePath, GameRecognitionSource Source)`.
+  - `GameRecognitionSource` is `{ KnownTitle, LauncherLibrary, ApprovedProfile }`.
+  - An approved profile wins. Otherwise use the `GameNameResolver` known map, otherwise the launcher-library roots. The folder name under the library root gives the name (for example `steamapps\common\Apex Legends\r5apex.exe` gives "Apex Legends").
+  - The launcher-library roots are matched case-insensitively, anywhere in the path:
+    - `\steamapps\common\`
+    - `\Epic Games\`
+    - `\Riot Games\`
+    - `\Battle.net\` and `\Blizzard\`
+    - `\EA Games\` and `\Electronic Arts\`
+    - `\Ubisoft Game Launcher\games\`
+    - `\XboxGames\`
+    - `\GOG Galaxy\Games\`
+  - Excluded exe names: launchers, overlays and anti-cheat, including `steam.exe`, `steamwebhelper.exe`, `EpicGamesLauncher.exe`, `RiotClientServices.exe`, `Battle.net.exe`, `EADesktop.exe`, `UbisoftConnect.exe`, `EasyAntiCheat*.exe`, `vgtray.exe`, `CrashReport*.exe` and `UnityCrashHandler*.exe`.
+  - The window must be at least 640×360, not Flick and not elevated.
+- New settings: `bool AutoStartReplayForGames = false` (turned on in first-run setup) and `bool SeparateGameAudioAutomatically = true`.
+  - `GameDetectionEnabled` stays as the master switch. Migrate it so that `AutoStartReplayForGames` mirrors it when it is already true.
+- Polling uses `ForegroundGameProbe` every 3 s, and only while `AutoStartReplayForGames` is on or replay is armed. It replaces the EnumWindows scan for auto-start. Main's eligibility, suppression and `AutomaticReplaySession` rules stay.
+- Automatic audio: when replay starts for a recognised game, `SeparateGameAudioAutomatically` is true and the user has no explicit `GameAudioSource`, use that process's `AudioProcessIdentity` for the Game role. The setting is not persisted. It is a session choice.
+
+**Steps**
+- [ ] Write the tests:
+  - `Recognize_KnownExe`
+  - `Recognize_SteamLibraryFolderName`
+  - `Recognize_ExcludesLaunchers`
+  - `Recognize_ApprovedProfileWins`
+  - `Recognize_RejectsSmallOrFlickOrElevated`
+- [ ] Confirm they fail (RED).
+- [ ] Implement until they pass (GREEN).
+- [ ] Wire the probe, the auto-start and the automatic audio.
+- [ ] Build 0/0. The full Core suite shows only main's baseline failures.
+- [ ] Commit.
+
+### Task 9: Services, instant-apply settings, never-fail-silently, hotkeys, storage cap
+
+**Files**
 - Create in `src/LocalClip.App/Services/`:
-  - `CaptureService.cs` (owns `CaptureHostClient`, the status poll with an in-flight guard, 1 s visible / 5 s hidden, hotkeys and markers)
-  - `LibraryService.cs` (`ClipStorage`, a debounced 500 ms background index writer, a thumbnail LRU of 200 entries keyed by path and mtime and decoded off-thread, sprite-strip jobs, the storage cap after each save)
-  - `ShareService.cs` (export queue, auto-prepare when idle, `CopyToClipboard(clip)`, `CreateDragData(clip) -> DataObject` with CF_HDROP and an `IDragSourceHelper.InitializeFromBitmap` thumbnail drag image)
-  - `IdleMonitor.cs` (uses `IdleRules`: `GetForegroundWindow`, the monitor rect for full screen, `GetLastInputInfo`, polled every 3 s only while the app is hidden or idle work is queued)
-  - `AppSettingsService.cs` (auto-save debounced 300 ms, raises `Changed`)
-  - `SingleInstance.cs` (named mutex plus a named `EventWaitHandle` "Local\\Flick.Activate" that calls `ShowAndRestoreWindow`)
-- Modify: `App.xaml.cs`
-  - Register `DispatcherUnhandledException`, `TaskScheduler.UnobservedTaskException` and `AppDomain.UnhandledException`. Log to `%LOCALAPPDATA%\LocalClip\logs\flick.log` and raise `NotificationService.ShowBanner(Danger, "Something went wrong. Flick recovered.", ...)`.
-- Modify: `Services/FlickNotificationService.cs`
-  - Banners plus toast.
-  - The chime plays after the save is acknowledged.
-  - A distinct failure sound.
-  - Webhook results go through the toast, never through `FlickDialog`.
-- Modify: `Hotkeys/HotkeyManager.cs`
-  - Register extra save-length hotkeys, Mark moment and Rewind.
-  - `RegisterResult` reports a failure per chord.
-  - Hotkeys are blocked only while `FlickDialog.IsOpen && dialog owner is visible`.
+  - `AppSettingsService.cs`: holds the live `AppSettings`. `Update(Action<AppSettings>)` validates, then saves with a 300 ms debounce through main's reviewed save path, and raises `Changed`. A load from `.bak` or `RequiresExplicitSettingsSave` puts up a banner, not a draft.
+  - `BannerService.cs`: an observable queue of `{ Kind, Text, ActionLabel, Action, Key }`, de-duplicated by `Key`.
+  - `StorageService.cs`:
+    - `Measure()` runs `StorageUsage` off-thread.
+    - `ApplyCapAsync()` runs `StorageCapPlanner` and sends the selected clips to the Recycle Bin via `ClipStorage.DeleteClip(moveToRecycleBin: true)`.
+    - A low-disk check runs on every save and at startup, with a threshold under 5 GB free.
+  - `ShareService.cs`, built from `MainViewModel.Share.cs` logic plus the new pieces:
+    - `EnsureShareFileAsync`
+    - `CopyForDiscordAsync`
+    - `CreateDragData(path, thumb)`: CF_HDROP plus an `IDragSourceHelper` drag image.
+    - Idle auto-prepare via `IdleRules`.
+- Modify:
+  - `Hotkeys/HotkeyManager.cs`: register `ExtraSaveHotkeys` (save, then set a non-destructive trim to the last N seconds), `MarkMomentHotkey` (record a UTC timestamp, then on save turn it into `ClipMarker`s via `MarkerMath`) and `RewindHotkey`. Report per-chord registration failures, replacing the MessageBox with a banner and a Shortcuts-page error.
+  - Tray, in `MainWindow.xaml.cs SetupSystemTray`: icon state (off / on / fault), with three icons generated from the logo (grey, normal, plus a red dot or amber badge) and cached.
+  - `FlickNotificationService`: on save failure, show a Danger toast and play the failure sound when `FailureSoundEnabled`. Subscribe `AudioSilenceChanged`, so a silent mic raises the banner "Your microphone hasn't picked up sound for 2 minutes." with the action "Check audio".
+  - Set `ClipExporter.PreferredCaptureEncoderId` from `CaptureHostClient.CurrentProfile`. Ledger carry: it is not wired yet.
+  - Saves registered from `ReplaySavedInfo.IsTemp == true` (Rewind) are NOT indexed as originals.
 
-**Interfaces (produces):**
-- `CaptureService`:
-  - properties `CaptureState State`, `double BufferSeconds`, `double BufferFill`, `string? FaultReason`, `float GameLevel`, `float MicLevel`;
-  - events `StateChanged`, `ClipSaved(ClipMetadata)`, `SaveFailed(string reason)`;
-  - methods `ToggleReplayAsync()`, `SaveClipAsync(int? lastSeconds = null)`, `RewindAsync() -> Task<ClipMetadata?>`.
-- `LibraryService`:
-  - `ObservableCollection<ClipMetadata> Clips`;
-  - `Task<ClipMetadata> RegisterSavedAsync(ReplaySavedInfo)` (resolves the game name, sets the auto title, applies markers);
-  - `RenameAsync`, `SetFavorite`, `DeleteAsync(IEnumerable<ClipMetadata>) -> UndoToken`, `UndoDelete(UndoToken)`;
-  - `GetThumbnailAsync(clip)`, `GetSpriteAsync(clip)`;
-  - `StorageBreakdown MeasureUsage()`.
-- `ShareService`:
-  - `Task<string?> EnsureShareFileAsync(ClipMetadata, int targetMb, IProgress<double>?, CancellationToken)`;
-  - `bool TryGetReady(ClipMetadata, int targetMb, out string path)`;
-  - `Task CopyForDiscordAsync(ClipMetadata)`;
-  - `DataObject CreateDragData(string path, BitmapSource? thumb)`.
-
-**Steps:**
-- [ ] Implement the services. Move the corresponding logic out of `MainViewModel` and `MainWindow.xaml.cs`. Do not duplicate it.
-- [ ] Fix audit App items 1, 3–9 (spec §7, App layer) inside these services. IPC handlers use `Dispatcher.BeginInvoke`.
-- [ ] Build: 0/0. Run the Core tests (baseline).
-- [ ] Commit.
-
-### Task 9: Shell window and Shelf
-
-**Files:**
-- Rewrite: `MainWindow.xaml(.cs)`
-  - WindowChrome title bar 52 high: brand, search (Ctrl+F), status pill, Rewind, Save clip, gear, caption buttons.
-  - `HorizonBand` bound to `BufferFill`.
-  - Banner host.
-  - A `ContentControl` that switches between Shelf, Editor and Settings.
-  - Mica via `FlickBackdropService`.
-- Create:
-  - `ViewModels/ShellViewModel.cs`, `ViewModels/ShelfViewModel.cs`
-  - `Views/ShelfView.xaml(.cs)`
-  - `Views/Components/ClipCard.xaml(.cs)`, `StatusPill.xaml(.cs)` (includes mini game/mic meters), `Banner.xaml(.cs)`, `LevelMeter.xaml(.cs)`
-- Modify: `Services/` tray icon state (off, on, fault) and menu (spec §5.6).
-- Delete:
-  - `ViewModels/MainViewModel.cs`, once its logic has moved to the services and view models;
-  - `Views/ConnectedFoldersWindow.*`, which is folded into Storage in Task 11.
-
-**Interfaces:**
-- **Consumes:** Task 8 services, Task 6 `ShelfGrouping`, Task 5 `ClipDisplay`.
-- **Produces:**
-  - `ShellViewModel.Navigate(Page page, ClipMetadata? clip = null)`, where `enum Page { Shelf, Editor, Settings }`;
-  - `ShellViewModel.ShowBanner(BannerKind kind, string text, string? actionLabel, Action? action)`.
-
-**Steps:**
-- [ ] Shelf (spec §5.2):
-  - Chips: All, Favorites, then games (max 6). Sort. Import folder.
-  - Virtualized grouped grid: a `ListBox` with `VirtualizingWrapPanel`-like behaviour. Use an `ItemsControl` per group inside a virtualizing `ScrollViewer` when the clip count is under 500, otherwise a flat virtualized list with headers.
-  - Card states: Ready chip, Preparing progress (HorizonBand), star, duration.
-  - Hover scrub from the sprite strip, falling back to the static thumbnail.
-  - Keys: Enter or double-click opens; Ctrl+C copies; Delete with Undo snackbar; F2 renames inline; Space quick-look.
-  - Multi-select. Context menu.
-  - Drag-out with a 4 px threshold. When ready, `DoDragDrop(CreateDragData)`. Otherwise call `EnsureShareFileAsync` and show progress on the card. Spec copy: "Preparing for Discord…".
-- [ ] First-run empty state (spec §5.2 copy, verbatim from the prototype). Set `HasCompletedFirstRun` once the first clip exists.
-- [ ] When the window is hidden: release the player, stop the timers, switch the poll to 5 s.
-- [ ] Build: 0/0.
-- [ ] Commit.
-
-### Task 10: Editor and Rewind
-
-**Files:**
-- Create:
-  - `ViewModels/EditorViewModel.cs`
-  - `Views/EditorView.xaml(.cs)`
-  - `Views/Components/TrimTimeline.xaml(.cs)`, replacing `TrimRangeControl`: a filmstrip of 12 frames from `GetSpriteAsync`, handles, sunset selection band, markers, playhead
-  - `Views/Components/DragTile.xaml(.cs)`
-- Delete: `Views/Components/TrimRangeControl.*`
-
-**Steps:**
-- [ ] Implement spec §5.3:
-  - Dragging a handle scrubs the video, and playback loops within the trim range.
-  - Keys: Space/K, J/L ±5 s, `,`/`.` frame step, I/O, Shift+arrows nudge 0.1 s, Ctrl+C, Enter = Export & copy, Esc = back.
-  - Speed 0.5×/1×/2× (preview only).
-  - Original/Export toggle.
-  - Share panel: segmented 10/20/50/Custom, Export & copy, DragTile ("Exporting… 62%", then "Drag to Discord · 18.4 MB"), Show in folder, a "Post with webhook" expander that reuses the existing webhook flow.
-  - Audio rows with the track name, a mute toggle and a gain slider. WPF can't expose playback levels, so the editor has no live meter. The default mix is Game + Mic when a "Game" track exists.
-  - Details.
-  - A stale export never closes the panel (audit item 2).
-- [ ] Rewind mode: header "Rewind · last {m:ss}". Keep selection = stream-copy trim into Originals, then register. Discard deletes the temp file. On startup, delete rewind files older than 24 h.
-- [ ] Build: 0/0.
-- [ ] Commit.
-
-### Task 11: Settings pages, toast, auto-arm
-
-**Files:**
-- Rewrite: `Views/SettingsWindow.xaml(.cs)` → `Views/Settings/SettingsView.xaml(.cs)`, plus one page per section:
-  - `RecordingPage`, `AudioPage`, `ShortcutsPage`, `StoragePage`, `SharingPage`, `GeneralPage`, `AboutPage`
-- Create:
-  - `Views/Components/SettingRow.xaml(.cs)` (Title, Description, Content)
-  - `KeyChip.xaml(.cs)`
-  - `StorageBar.xaml(.cs)`
-  - `ViewModels/SettingsViewModel.cs`
-- Rewrite: `Views/ToastOverlayWindow.xaml(.cs)`
-  - Acrylic (`DWMSBT_TRANSIENTWINDOW`), `WS_EX_NOACTIVATE`.
-  - Copy for Discord and Open actions.
-  - Shows for 4 s; hovering pauses it.
-  - Danger variant.
-  - Positioned on the game's monitor.
-  - Created lazily.
-- Delete: `Views/Components/FlickClipToast.*` if it is superseded.
-- Modify: `Services/FlickBackdropService.cs`: add `TryApplyAcrylic(Window)`.
-- Create: `Services/AutoArmService.cs`. Checks the foreground exe every 3 s, only when `AutoArmGameExes` is non-empty. Arms on match and disarms when the process exits.
-
-**Steps:**
-- [ ] Implement spec §5.4. Every page follows the hierarchy:
-  - Display title, then a one-line lede;
-  - a Subtitle group heading, then a Card of SettingRows.
-  - Changes apply instantly through `AppSettingsService`.
-  - No Save/Cancel. "Restore defaults" per page, with a confirmation.
-- [ ] Add the "Changes apply next time replay starts." note while replay is on.
-- [ ] Shortcuts:
-  - KeyChip records the chord.
-  - Duplicate chords within Flick show "Already used by {name}".
-  - A registration failure shows "{chord} is used by another app. Pick a different shortcut."
-- [ ] Storage: StorageBar plus legend, Locations, the linked-folder manage list inline, the storage cap toggle and slider, Clear cache.
-- [ ] Recording: the "Start replay automatically for…" game list, picked from `GameExe` values seen in the library.
-- [ ] Toast per spec §5.5.
-- [ ] Build: 0/0.
-- [ ] Commit.
-
-### Task 12: Render harness, docs, cleanup
-
-**Files:**
-- Modify: `tools/Flick.UiRender/**`. Render the following with synthetic fixtures, labelled synthetic:
-  - shelf (populated, first run, filtered);
-  - editor (normal, exporting, rewind);
-  - every settings page;
-  - toast (saved, failed);
-  - banner.
-- Modify: `docs/USER-GUIDE.md` and `README.md` feature list. Use only real capabilities; invent no benchmarks.
-- Modify: `scripts/check_gui_*.ps1`. Delete or retire checks that assert old XAML names, so CI stays green. Update `.github/workflows/ci.yml` only if a script it calls is removed.
-
-**Steps:**
+**Steps**
+- [ ] Add Core tests for any new pure logic you extract, such as save-length trim maths and the low-disk threshold.
 - [ ] Implement.
-- [ ] Build: 0/0. Run the Core tests.
-- [ ] Push the branch and run `gh workflow run render-ui.yml --ref feat/flick-redesign`.
-- [ ] Download the artifact and inspect every PNG.
+- [ ] Update the App.Tests affected by the MessageBox-to-banner change.
+- [ ] Build 0/0 and run the tests.
+- [ ] Commit.
+
+### Task 10: Shell and Shelf (spec §5.1, §5.2, §12; prototype screens "Shelf" and "First run")
+
+**Files**
+- Rewrite `MainWindow.xaml(.cs)` as the new shell:
+  - a WindowChrome title bar;
+  - the status pill, which opens a small menu with capture source, quality and Recording Health (main's `RecordingHealthPanel` stays reachable from it);
+  - the Rewind and Save clip buttons;
+  - the gear and caption buttons;
+  - a `HorizonBand` bound to buffer fill;
+  - the banner host;
+  - a content host switching between Shelf, Editor and Settings.
+- Create:
+  - `ViewModels/ShelfViewModel.cs`
+  - `Views/ShelfView.xaml(.cs)`
+  - `Views/Components/ClipCard.xaml(.cs)`, `StatusPill.xaml(.cs)`, `Banner.xaml(.cs)` and `FirstRunCard.xaml(.cs)`
+
+**What the shelf must do**
+- Use `ShelfGrouping` and `ClipDisplay`. Reconcile the title format: keep main's `ClipTitleRules` at registration, and make `ClipDisplay.Subtitle` recognise main's auto-titles.
+- Chips: All, Favorites, then games (max 6); a source filter; sort; search (Ctrl+F); Import folder (main's connected folders).
+- Cards: hover scrub from idle-generated sprites (`ClipLibraryPaths.SpritePathFor`; ffmpeg 10 frames at 160 px wide, at BelowNormal priority, one at a time, only while idle).
+  - Show a Ready chip, a Preparing progress bar (HorizonBand) and a star.
+  - Drag-out from any card.
+- Keys: Ctrl+C copies, Delete deletes with an Undo snackbar, F2 renames, Space opens quick look, Enter opens the clip.
+- Multi-select with batch delete, favorite and export.
+- A context menu that keeps main's Details (game label, tags).
+- First-run setup per the prototype:
+  - step 1: capture source;
+  - step 2: save shortcut;
+  - step 3: a "Start replay automatically when I launch a game" toggle, on by default, plus a Start replay button;
+  - the line "Everything stays on this PC. No account, no uploads, no ads."
+  - It sets `HasCompletedFirstRun`.
+- Every window root uses `Style="{StaticResource Flick.Window}"`.
+- While the window is hidden: release the player, stop timers, and poll every 5 s.
+
+**Steps**
+- [ ] Implement.
+- [ ] Update the App.Tests that reference removed controls.
+- [ ] Build 0/0.
+- [ ] Commit.
+
+### Task 11: Editor (spec §5.3, §12 item 14; prototype screen "Editor")
+
+**Files**
+- Create `ViewModels/EditorViewModel.cs` and `Views/EditorView.xaml(.cs)`.
+- Restyle or reuse main's `TrimRangeControl` with the filmstrip, the sunset selection band and markers.
+- Create `Views/Components/DragTile.xaml(.cs)`.
+
+**Steps**
+- [ ] Lay out the video, transport and timeline on the left, and a 320 px glass side panel on the right with three sections:
+  - Share: main's size and aspect presets plus "Fill (crop)" for 9:16; Export & copy; the drag tile; Show in folder; Recent exports; Post with webhook (advanced).
+  - Audio: main's per-track mute and volume, "Preview mix", and roles.
+  - Details: game label, tags, markers list, file info.
+- [ ] Keep main's keys (I/O, M, Ctrl+Z, arrows). Add:
+  - J/K/L, `,` and `.`, Space, Enter (Export & copy) and Esc (back);
+  - loop within the trim range;
+  - 0.5×/1×/2× preview speed;
+  - "Save frame as PNG": ffmpeg grabs the current frame into the exports folder.
+- [ ] Rewind mode:
+  - header "Rewind · last m:ss";
+  - Keep selection does a stream-copy trim into Originals and registers it;
+  - Discard deletes the temp file;
+  - at startup, sweep rewind temp files older than 24 h and every `*.rewind-part`.
+- [ ] A stale export never closes the panel.
+- [ ] Build 0/0.
+- [ ] Commit.
+
+### Task 12: Settings with instant apply, plus the toast
+
+**Files**
+- Rewrite `Views/SettingsWindow.*` as `Views/Settings/SettingsView.xaml(.cs)` plus one page per section:
+  - Recording, Games, Audio, Shortcuts, Storage, Sharing, General, About.
+- Create `Components/SettingRow`, `KeyChip` and `StorageBar`.
+- Rewrite `ToastOverlayWindow` (Acrylic, `WS_EX_NOACTIVATE`, Copy for Discord / Open, 4 s with hover-pause, Danger variant).
+- Fold `ConnectedFoldersWindow` into Storage, then delete it.
+
+**Steps**
+- [ ] Every page has the same hierarchy:
+  - Display title;
+  - a one-line lede;
+  - a Subtitle group heading;
+  - a Card of SettingRows, each with a Body-strong name and one Caption help line.
+- [ ] All changes go through `AppSettingsService` (instant). No Save or Cancel. Restore defaults per page, with a confirmation.
+- [ ] Show the note "Changes apply next time replay starts." while replay is on.
+- [ ] Games page:
+  - the detected-games list (from the recognizer plus the library's `GameExe` values), each with an Ignore toggle;
+  - per-game override rows (main's profile fields);
+  - an "Add a game Flick missed" picker.
+- [ ] Audio page:
+  - "Record game audio separately" (automatic);
+  - main's Separated/SystemFallback controls folded under an Advanced expander;
+  - live meters while the page is open (`SetMetersAsync`).
+- [ ] Shortcuts page: KeyChips for Save clip, the two save-length slots, Mark moment, Rewind and Start/stop replay, with inline conflict errors.
+- [ ] Storage page: StorageBar plus legend, locations, linked folders inline, the cap toggle and slider (with a warning when the cap can't be met because favorites or imported clips fill it), and Clear cache.
+- [ ] General page: startup and tray, notifications and sounds, updates (main's updater UI, restyled).
+- [ ] About page: version, licences, uninstall.
+- [ ] Replace the draft-model App.Tests (SettingsStagingTests and similar) with instant-apply tests.
+- [ ] Build 0/0.
+- [ ] Commit.
+
+### Task 13: Render harness, docs and cleanup
+
+**Files:** `tools/Flick.UiRender/**`, `docs/USER-GUIDE.md`, `README.md` and `scripts/check_gui_*.ps1`.
+
+**Steps**
+- [ ] Update the fixtures to render:
+  - Shelf: populated, first run, filtered, multi-select, banner.
+  - Editor: normal, exporting, rewind.
+  - Every settings page, at wide and minimum sizes.
+  - Toast: saved and failed.
+  - The status-pill menu.
+- [ ] Remove fixtures for views that no longer exist.
+- [ ] Update the docs. Real capabilities only.
+- [ ] Build all the tools.
+- [ ] Push, run `render-ui.yml`, then review every PNG.
 - [ ] Commit.
 
 ## Phase D: Verify and review (controller)
