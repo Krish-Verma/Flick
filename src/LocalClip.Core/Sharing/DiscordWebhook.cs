@@ -30,6 +30,13 @@ public class DiscordWebhookClient
         @"^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api(?:\/v\d+)?\/webhooks\/(\d+)\/([A-Za-z0-9_-]+)$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    /// <summary>15 s plus 1 s per 250 KB, clamped to 30 s .. 15 min.</summary>
+    public static TimeSpan TimeoutFor(long bytes)
+    {
+        double secs = 15.0 + Math.Max(0, bytes) / 250_000.0;
+        return TimeSpan.FromSeconds(Math.Clamp(secs, 30.0, 900.0));
+    }
+
     public DiscordWebhookClient(HttpClient? httpClient = null)
     {
         if (httpClient != null)
@@ -44,7 +51,7 @@ public class DiscordWebhookClient
             };
             _httpClient = new HttpClient(handler)
             {
-                Timeout = TimeSpan.FromSeconds(30)
+                Timeout = Timeout.InfiniteTimeSpan // per-request timeout via TimeoutFor
             };
         }
     }
@@ -137,9 +144,11 @@ public class DiscordWebhookClient
             fileContent.Headers.ContentType = new MediaTypeHeaderValue("video/mp4");
             form.Add(fileContent, "files[0]", Path.GetFileName(filePath));
 
-            var response = await _httpClient.PostAsync(uploadUrl, form, ct);
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(TimeoutFor(new FileInfo(filePath).Length));
+            var response = await _httpClient.PostAsync(uploadUrl, form, timeoutCts.Token);
             int statusCode = (int)response.StatusCode;
-            string responseText = await response.Content.ReadAsStringAsync(ct);
+            string responseText = await response.Content.ReadAsStringAsync(timeoutCts.Token);
 
             if (response.IsSuccessStatusCode)
             {
@@ -182,6 +191,16 @@ public class DiscordWebhookClient
                     IsRateLimited = true,
                     RetryAfterSeconds = retryAfter,
                     ErrorMessage = $"Rate limited by Discord. Retry after {retryAfter:F1}s."
+                };
+            }
+
+            if (statusCode == 413)
+            {
+                return new WebhookPostResult
+                {
+                    Success = false,
+                    StatusCode = 413,
+                    ErrorMessage = "Too large for this server. Pick a smaller size."
                 };
             }
 
