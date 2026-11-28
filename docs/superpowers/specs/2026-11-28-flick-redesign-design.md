@@ -221,7 +221,7 @@ No other decoration.
   - Show in folder;
   - an `Advanced ▸` disclosure containing the webhook "Post to channel" (unchanged behaviour, still needs confirmation).
 - **Audio:**
-  - one row per track: name, a live level meter during preview, a mute toggle and a gain slider;
+  - one row per track: name, a mute toggle and a gain slider (WPF exposes no playback levels; live meters live in the title bar and Settings → Audio);
   - the export mix defaults to Game + Mic when a game track exists, otherwise all tracks.
 - **Details:** file name, resolution and fps, original size, created time, and an "Open original" link.
 
