@@ -20,8 +20,7 @@
                                        Help="How much Flick keeps ready, from 15 to 120 seconds.">
                     <StackPanel Orientation="Horizontal">
                         <Slider x:Name="SldReplayLength" Style="{StaticResource Flick.Slider}" Width="180"
-                                Minimum="15" Maximum="120" SmallChange="5" LargeChange="15" TickFrequency="5"
-                                IsSnapToTickEnabled="True" VerticalAlignment="Center"
+                                Minimum="15" Maximum="120" SmallChange="5" LargeChange="15" VerticalAlignment="Center"
                                 AutomationProperties.Name="Replay length in seconds"
                                 ValueChanged="ReplayLengthSlider_ValueChanged"
                                 PreviewMouseUp="ReplayLengthSlider_Commit" KeyUp="ReplayLengthSlider_Commit"/>
