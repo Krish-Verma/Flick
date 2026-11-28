@@ -422,3 +422,63 @@ No other decoration.
 - The sprite strip resolution (≤ 160 px wide frames, JPEG).
 - How the services are wired (constructor injection without a DI container is fine).
 - Backwards compatibility: existing `clips_index.json` and settings must load. New fields are optional with defaults.
+
+---
+
+## 12. Amendment, 2026-11-28: rebased on current `main` and final feature list
+
+The branch is rebased onto `origin/main` (7e2c18c). Main's existing mechanisms take precedence where they already covered the same problem:
+
+- per-process audio (`AudioMode` / `AudioProcessIdentity`, with Game/Voice/System/Microphone roles);
+- game detection and auto-replay (`GameDetectionPolicy`, `ApprovedGameProfiles`, `AutomaticReplaySession`);
+- monitor identity (`MonitorDevice`);
+- markers (`List<ClipMarker>`);
+- title rules (`ClipTitleRules`);
+- the theme interaction contract (`FlickHoverFeedback`, 2 px reserved focus boundaries, opaque `BorderStrong`).
+
+The §7 game-audio, `CaptureMonitorId`, `AutoArmGameExes` and `MarkerSeconds` designs are superseded by main's.
+
+### User decisions (2026-11-28)
+
+- **Settings apply instantly.** There is no draft or Save/Cancel. Main's damaged-file recovery is kept: a settings file restored from `.bak` shows a one-line banner. `RequiresExplicitSettingsSave` becomes a one-time "Review and keep these settings" banner, not a blocking draft.
+- **Game audio is automatic.** When a game is detected, Separated audio uses that game's process identity without a prompt. A single switch, Settings → Audio → "Record game audio separately", turns it off.
+- **Game detection is zero-setup:**
+  - A game is recognised when either (a) the foreground exe matches the built-in `GameNameResolver` map, or (b) the exe lives under a known launcher library: Steam `steamapps\common`, Epic, Riot Games, Battle.net, EA Games, Ubisoft, or XboxGames / WindowsApps game packages. In both cases the window must be eligible (visible, ≥ 640×360, not Flick, not elevated).
+  - `ApprovedGameProfiles` remain as optional per-game overrides for quality, duration and mic, and as a way to add a game Flick missed.
+  - "Ignore this game" adds a suppression.
+  - Detection checks only the foreground window every 3 s, replacing the EnumWindows scan. It is off while Flick is fully idle (replay off and the auto-start setting off).
+- **Auto start/stop replay for detected games** is offered in first-run setup and defaults on once the user confirms there.
+
+### Final feature list
+
+1. Zero-setup game detection.
+2. Auto start/stop replay.
+3. Automatic separated game audio.
+4. Game auto-naming with a shelf grouped by day.
+5. One-gesture share:
+   - drag any card;
+   - Ctrl+C on a card;
+   - "Copy for Discord" in the toast;
+   - the share file is prepared ahead of time while idle.
+6. Save-length hotkeys.
+7. Global mark-moment hotkey, wired to main's `ClipMarker` via `MarkerMath`.
+8. Rewind UI.
+9. Never-fail-silently:
+   - a failed-save toast and failure sound;
+   - a low-disk banner (< 5 GB);
+   - a silent-mic banner (from `AudioSilenceChanged`);
+   - a tray icon that shows recording state.
+10. Storage visualizer and opt-in cap.
+11. First-run setup.
+12. Instant-apply Settings with a strict hierarchy.
+13. Hover-scrub previews, generated only while idle.
+14. Editor polish:
+    - J/K/L scrubbing and frame step;
+    - loop the trim range;
+    - 0.5×/2× preview speed;
+    - Enter = Export & copy;
+    - "Save frame as PNG".
+15. Batch select, delete with Undo, and a Favorites chip.
+16. A 9:16 "Fill (crop)" option beside main's letterbox "Fit".
+
+**Skipped:** AI event detection and auto-clipping, cloud links and accounts, in-game overlay, GIF export, watermarks, speed-ramped export.
