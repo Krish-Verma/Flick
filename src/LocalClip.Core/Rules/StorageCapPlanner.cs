@@ -14,7 +14,7 @@ public static class StorageCapPlanner
         if (remaining <= capBytes) return result;
 
         foreach (var c in clips
-                     .Where(c => string.Equals(c.SourceKind, "Flick", StringComparison.OrdinalIgnoreCase) && !c.IsFavorite)
+                     .Where(c => string.Equals(c.SourceKind, "Flick", StringComparison.OrdinalIgnoreCase) && !c.IsFavorite && !c.IsImported)
                      .OrderBy(c => c.CreatedAt))
         {
             if (remaining <= capBytes) break;

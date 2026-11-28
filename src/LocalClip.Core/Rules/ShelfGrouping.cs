@@ -22,14 +22,14 @@ public static class ShelfGrouping
         var today = nowLocal.Date;
         return clips
             .OrderByDescending(c => c.CreatedAt)
-            .GroupBy(c => c.CreatedAt.Date)
+            .GroupBy(c => c.CreatedAt.Date > today ? today : c.CreatedAt.Date) // future (clock skew) folds into Today
             .OrderByDescending(g => g.Key)
             .Select(g => new ShelfGroup(Header(g.Key, today), g.ToList()))
             .ToList();
     }
 
     private static string Header(DateTime day, DateTime today)
-        => day == today ? "Today"
+        => day >= today ? "Today"
          : day == today.AddDays(-1) ? "Yesterday"
          : day.ToString("ddd d MMM", Culture);
 }

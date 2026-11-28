@@ -30,4 +30,20 @@ public class StorageCapPlannerTests
     [Fact]
     public void SelectForRemoval_UnderCap_ReturnsNothing()
         => Assert.Empty(StorageCapPlanner.SelectForRemoval(new[] { C("a", 1, 100) }, 100, 100));
+
+    [Fact]
+    public void SelectForRemoval_SkipsLinkedFolderClipsEvenIfSourceKindFlick()
+    {
+        var linked = C("linked", 1, 100);
+        linked.ConnectedFolderId = "x";
+        var r = StorageCapPlanner.SelectForRemoval(new[] { linked, C("own", 2, 100) }, 200, 0);
+        Assert.Equal(new[] { "own" }, r.Select(x => x.Id).ToArray());
+    }
+
+    [Fact]
+    public void SelectForRemoval_ZeroExportBytesCountsOriginalOnly()
+    {
+        var r = StorageCapPlanner.SelectForRemoval(new[] { C("a", 1, 100, 0), C("b", 2, 100, 0) }, 200, 100);
+        Assert.Equal(new[] { "a" }, r.Select(x => x.Id).ToArray());
+    }
 }
