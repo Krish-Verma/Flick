@@ -1,3 +1,4 @@
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,7 +15,8 @@ namespace LocalClip.App.Tests;
 /// Task 10 shell and shelf, in the existing unshown single-Application fixture: the status
 /// pill and horizon band follow replay state, banners render and act, the shelf lays the
 /// library out as virtualizable rows with chips and selection, delete waits behind Undo,
-/// and the hidden-window poll slows to 5 s. No capture, codec process, clipboard or file deletion.
+/// and the hidden-window poll slows to 5 s. No capture, codec process or clipboard; the only
+/// deletes remove the fixture's imported entry from its owned temporary library (files stay).
 /// </summary>
 internal static class ShellAssertions
 {
@@ -28,6 +30,13 @@ internal static class ShellAssertions
         BannerRendersAndActs(window, vm);
         using (var fixture = new ResearchPresentationAssertions.OwnedLibrary(window, vm))
             ShelfLaysOutChipsSelectsAndUndoes(window, vm, fixture);
+        using (var fixture = new ResearchPresentationAssertions.OwnedLibrary(window, vm))
+            LaterMessageCommitsTheUndoBatch(window, vm, fixture);
+        using (var fixture = new ResearchPresentationAssertions.OwnedLibrary(window, vm))
+            LeavingTheShelfClosesTheUndo(window, vm, fixture);
+        using (var fixture = new ResearchPresentationAssertions.OwnedLibrary(window, vm))
+            HidingTheWindowCommitsPendingDeletes(window, vm, fixture);
+        MetersShowOnlyWhileReplayRunsOnScreen(window, vm);
         HiddenWindowSlowsThePoll(vm);
         Assert.False(vm.CaptureHost.IsRunning);
     }
@@ -139,6 +148,115 @@ internal static class ShellAssertions
         // Card text recognises main's automatic titles; the shelf keeps the user's title.
         Assert.Equal("Arena finish", first.Title);
         Assert.Equal("0:10", first.DurationText);
+    }
+
+    private static ShelfViewModel ShelfModel(MainWindow window) =>
+        Assert.IsType<ShelfViewModel>(typeof(MainWindow).GetProperty("ShelfModel", Hidden)!.GetValue(window));
+
+    // A message without an action replaces the Undo snackbar, so its deletes commit first:
+    // Undo is never silently lost while the card stays hidden.
+    private static void LaterMessageCommitsTheUndoBatch(MainWindow window, MainViewModel vm, ResearchPresentationAssertions.OwnedLibrary fixture)
+    {
+        var shelf = ShelfModel(window);
+        Drain(window.Dispatcher);
+        shelf.BeginDelete(new[] { shelf.Find(fixture.Offline.Id)! });
+        Assert.True(shelf.HasPendingDeletes);
+        Assert.True(shelf.HasSnackbarAction);
+        shelf.ShowSnackbar("Copied, paste in Discord");
+        Assert.False(shelf.HasPendingDeletes);
+        Assert.False(shelf.HasSnackbarAction); // No Undo is offered for a batch that is already going.
+        Assert.Equal("Copied, paste in Discord", shelf.SnackbarText);
+        LibraryObservationAssertions.Pump(shelf.PendingCommit);
+        Drain(window.Dispatcher);
+        Assert.Null(Storage(vm).GetClipById(fixture.Offline.Id));
+        Assert.DoesNotContain(shelf.OrderedItems, item => item.Id == fixture.Offline.Id);
+        Assert.NotNull(Storage(vm).GetClipById(fixture.First.Id));
+        Assert.True(File.Exists(fixture.First.OriginalFilePath)); // Only the imported entry left; media untouched.
+        shelf.DismissSnackbar(commit: false);
+    }
+
+    // Opening the editor (or Rewind) commits pending deletes and closes their Undo snackbar.
+    private static void LeavingTheShelfClosesTheUndo(MainWindow window, MainViewModel vm, ResearchPresentationAssertions.OwnedLibrary fixture)
+    {
+        var shelf = ShelfModel(window);
+        Drain(window.Dispatcher);
+        shelf.BeginDelete(new[] { shelf.Find(fixture.Offline.Id)! });
+        Assert.True(shelf.IsSnackbarVisible);
+        shelf.CommitAndCloseUndo();
+        Assert.False(shelf.IsSnackbarVisible);
+        Assert.False(shelf.HasPendingDeletes);
+        LibraryObservationAssertions.Pump(shelf.PendingCommit);
+        Drain(window.Dispatcher);
+        Assert.Null(Storage(vm).GetClipById(fixture.Offline.Id));
+        // A plain message is left alone when nothing is pending.
+        shelf.ShowSnackbar("Copied, paste in Discord");
+        shelf.CommitAndCloseUndo();
+        Assert.True(shelf.IsSnackbarVisible);
+        shelf.DismissSnackbar(commit: false);
+    }
+
+    // Spec 6.1: hiding the window stops timers, so a pending delete is committed then, not left waiting.
+    private static void HidingTheWindowCommitsPendingDeletes(MainWindow window, MainViewModel vm, ResearchPresentationAssertions.OwnedLibrary fixture)
+    {
+        var shelf = ShelfModel(window);
+        Drain(window.Dispatcher);
+        shelf.BeginDelete(new[] { shelf.Find(fixture.Offline.Id)! });
+        Assert.NotNull(Storage(vm).GetClipById(fixture.Offline.Id));
+        Assert.False(window.IsVisible);
+        var poll = Assert.IsType<DispatcherTimer>(typeof(MainViewModel).GetField("_pollTimer", Hidden)!.GetValue(vm));
+        try
+        {
+            // The unshown fixture is "present"; running the visibility handler sees it hidden.
+            typeof(MainWindow).GetMethod("UpdateBackgroundWorkVisibility", Hidden)!.Invoke(window, null);
+            Assert.False(shelf.HasPendingDeletes);
+            Assert.False(shelf.IsSnackbarVisible);
+            LibraryObservationAssertions.Pump(shelf.PendingCommit);
+            Drain(window.Dispatcher);
+            Assert.Null(Storage(vm).GetClipById(fixture.Offline.Id));
+            Assert.Equal(TimeSpan.FromSeconds(5), poll.Interval);
+        }
+        finally
+        {
+            // Back to the fixture's "never shown but present" state.
+            typeof(MainWindow).GetField("_windowPresent", Hidden)!.SetValue(window, true);
+            vm.SetWindowPresence(true);
+            shelf.OnWindowShown();
+            poll.Stop();
+        }
+    }
+
+    // Meters appear on the pill only while replay runs and the window is on screen; the
+    // unshown fixture's helper is not running, so set_meters reaches no process.
+    private static void MetersShowOnlyWhileReplayRunsOnScreen(MainWindow window, MainViewModel vm)
+    {
+        var update = typeof(MainWindow).GetMethod("UpdateStatusBadgeColor", Hidden)!;
+        var running = typeof(MainWindow).GetField("_backgroundWorkRunning", Hidden)!;
+        var metersOn = typeof(MainWindow).GetField("_metersOn", Hidden)!;
+        var pill = ShellParts.Pill(window);
+        string before = vm.CaptureStatus;
+        Assert.False(vm.CaptureHost.IsRunning);
+        try
+        {
+            vm.CaptureStatus = "Armed";
+            update.Invoke(window, null);
+            Assert.False(pill.MetersVisible); // Not on screen.
+            Assert.False((bool)metersOn.GetValue(window)!);
+            running.SetValue(window, true);
+            update.Invoke(window, null);
+            Assert.True(pill.MetersVisible);
+            Assert.True((bool)metersOn.GetValue(window)!);
+            vm.CaptureStatus = "Off";
+            update.Invoke(window, null);
+            Assert.False(pill.MetersVisible);
+            Assert.False((bool)metersOn.GetValue(window)!);
+        }
+        finally
+        {
+            running.SetValue(window, false);
+            vm.CaptureStatus = before;
+            update.Invoke(window, null);
+            metersOn.SetValue(window, false);
+        }
     }
 
     private static void HiddenWindowSlowsThePoll(MainViewModel vm)

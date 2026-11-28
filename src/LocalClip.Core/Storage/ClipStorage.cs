@@ -16,7 +16,10 @@ namespace LocalClip.Core.Storage;
 /// One local metadata index and one small folder registry. Linking a directory
 /// never copies media, deletes source files or runs a permanent watcher.
 /// </summary>
-/// <summary>Result of <see cref="ClipStorage.DeleteClips"/>: removed ids, ids that stayed, and how many removed were imported.</summary>
+/// <summary>Result of <see cref="ClipStorage.DeleteClips"/>.</summary>
+/// <param name="Removed">Ids taken out of the library (and persisted).</param>
+/// <param name="Failed">Ids that stayed: unknown, already being deleted, original still on disk, or changed meanwhile.</param>
+/// <param name="ImportedRemoved">How many of <paramref name="Removed"/> were imported clips (their files stay).</param>
 public sealed record ClipDeleteBatch(IReadOnlyList<string> Removed, IReadOnlyList<string> Failed, int ImportedRemoved);
 
 public sealed class ClipStorage
@@ -25,6 +28,10 @@ public sealed class ClipStorage
     private readonly string _sourcesFile;
     private readonly string _thumbnailsDir;
     private readonly string _root;
+    // Clips a batch delete is working on outside the lock (see DeleteClips).
+    private readonly HashSet<string> _pendingRemoval = new(StringComparer.Ordinal);
+    /// <summary>Test hook: runs between the snapshot and the shell operation, with the lock released.</summary>
+    internal Action<IReadOnlyList<string>>? BeforeBatchFileOperation;
     private readonly MediaProber _prober;
     private readonly List<ClipMetadata> _clips = new();
     // Full normalized path -> clip, kept in step with _clips on every mutation.
@@ -488,7 +495,7 @@ public sealed class ClipStorage
         lock (_lock)
         {
             var clip = _clips.FirstOrDefault(c => c.Id == id);
-            if (clip is null) return false;
+            if (clip is null || _pendingRemoval.Contains(id)) return false;
             if (clip.IsImported)
             {
                 string key = SafeNormalize(clip.OriginalFilePath);
@@ -529,70 +536,103 @@ public sealed class ClipStorage
 
     /// <summary>
     /// Deletes several clips with one Recycle Bin operation and one index write (the shelf's
-    /// batch delete). Same contract as <see cref="DeleteClip"/>: Flick originals go to the
-    /// Recycle Bin (or are deleted) first, and a clip whose original is still on disk afterwards
-    /// keeps its entry and is reported as failed; imported clips leave the library and their
-    /// files stay. If the index (or folder registry) cannot be written, memory and files on
-    /// disk are restored to the previous library and the error is thrown.
+    /// batch delete), without holding the library lock during the shell operation:
+    /// <list type="number">
+    /// <item>Under the lock, the targets are snapshotted and marked as pending removal (a
+    /// concurrent <see cref="DeleteClip"/> or <see cref="DeleteClips"/> skips them).</item>
+    /// <item>Outside the lock, Flick originals go to the Recycle Bin (or are deleted).</item>
+    /// <item>Under the lock again, entries whose original is really gone, and imported entries,
+    /// are removed and persisted once; anything else keeps its entry and is reported as failed.</item>
+    /// </list>
+    /// Imported clips only leave the library; their files stay. If the index (or the folder
+    /// registry) cannot be written, both are restored in memory and on disk and the error is
+    /// thrown. Originals already moved to the Recycle Bin or deleted are not restored, which
+    /// is the same contract as <see cref="DeleteClip"/>.
     /// </summary>
     public ClipDeleteBatch DeleteClips(IEnumerable<string> ids, bool moveToRecycleBin = true)
     {
         ArgumentNullException.ThrowIfNull(ids);
         var requested = ids.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
+        var failed = new List<string>();
+        var owned = new List<(ClipMetadata Clip, string Original, string Export)>();
+        var imported = new List<(ClipMetadata Clip, string Original)>();
+        var marked = new List<string>();
+
+        // 1. Snapshot and mark, under the lock.
         lock (_lock)
         {
-            var failed = new List<string>();
-            var found = new List<ClipMetadata>();
             foreach (string id in requested)
             {
                 var clip = _clips.FirstOrDefault(c => c.Id == id);
-                if (clip == null) failed.Add(id); else found.Add(clip);
+                if (clip == null || _pendingRemoval.Contains(id)) { failed.Add(id); continue; }
+                _pendingRemoval.Add(id);
+                marked.Add(id);
+                if (clip.IsImported) imported.Add((clip, clip.OriginalFilePath));
+                else owned.Add((clip, clip.OriginalFilePath, clip.ExportedFilePath ?? ""));
             }
-            var imported = found.Where(c => c.IsImported).ToList();
-            var owned = found.Where(c => !c.IsImported).ToList();
+        }
 
-            var onDisk = owned.Where(c => File.Exists(c.OriginalFilePath)).Select(c => c.OriginalFilePath).ToList();
+        if (marked.Count == 0) return new ClipDeleteBatch(Array.Empty<string>(), failed, 0);
+        var removed = new List<ClipMetadata>();
+        try
+        {
+            // 2. The shell operation, with the lock released.
+            BeforeBatchFileOperation?.Invoke(marked);
+            var onDisk = owned.Where(t => File.Exists(t.Original)).Select(t => t.Original).ToList();
             if (onDisk.Count > 0)
             {
                 if (moveToRecycleBin) SendToRecycleBin(onDisk);
                 else foreach (string path in onDisk)
                     try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
-            var ownedRemoved = new List<ClipMetadata>();
-            foreach (var clip in owned)
+            var ownedGone = new List<(ClipMetadata Clip, string Original)>();
+            foreach (var target in owned)
             {
-                if (File.Exists(clip.OriginalFilePath)) { failed.Add(clip.Id); continue; }
-                ownedRemoved.Add(clip);
+                if (File.Exists(target.Original)) { failed.Add(target.Clip.Id); continue; }
+                ownedGone.Add((target.Clip, target.Original));
                 // Existing Flick-original deletion semantics, never applied to imports.
-                if (!string.IsNullOrEmpty(clip.ExportedFilePath) && File.Exists(clip.ExportedFilePath))
-                    try { File.Delete(clip.ExportedFilePath); } catch { }
+                if (target.Export.Length > 0 && File.Exists(target.Export))
+                    try { File.Delete(target.Export); } catch { }
             }
 
-            var removed = ownedRemoved.Concat(imported).ToList();
-            if (removed.Count == 0) return new ClipDeleteBatch(Array.Empty<string>(), failed, 0);
-            var removedSet = new HashSet<ClipMetadata>(removed);
-            if (imported.Count > 0)
+            // 3. Commit what is really gone, under the lock; anything that changed meanwhile stays.
+            lock (_lock)
             {
-                // One persistence step for the folder registry and the index, rolled back together.
-                PersistSourceMembershipChangeLocked(() =>
+                bool Current(ClipMetadata clip, string original) =>
+                    _clips.Contains(clip) && string.Equals(clip.OriginalFilePath, original, StringComparison.OrdinalIgnoreCase);
+                var ownedRemoved = ownedGone.Where(t => Current(t.Clip, t.Original)).Select(t => t.Clip).ToList();
+                var importedRemoved = imported.Where(t => Current(t.Clip, t.Original)).ToList();
+                failed.AddRange(ownedGone.Where(t => !Current(t.Clip, t.Original)).Select(t => t.Clip.Id));
+                failed.AddRange(imported.Where(t => !Current(t.Clip, t.Original)).Select(t => t.Clip.Id));
+                removed.AddRange(ownedRemoved);
+                removed.AddRange(importedRemoved.Select(t => t.Clip));
+                if (removed.Count == 0) return new ClipDeleteBatch(Array.Empty<string>(), failed, 0);
+                var removedSet = new HashSet<ClipMetadata>(removed);
+                if (importedRemoved.Count > 0)
                 {
-                    foreach (var clip in imported) _ignoredImportedPaths.Add(SafeNormalize(clip.OriginalFilePath));
+                    // One persistence step for the folder registry and the index, rolled back together.
+                    PersistSourceMembershipChangeLocked(() =>
+                    {
+                        foreach (var target in importedRemoved) _ignoredImportedPaths.Add(SafeNormalize(target.Original));
+                        _clips.RemoveAll(removedSet.Contains);
+                    });
+                }
+                else
+                {
+                    var before = _clips.ToArray();
                     _clips.RemoveAll(removedSet.Contains);
-                });
+                    try { SaveIndexLocked(); }
+                    catch { _clips.Clear(); _clips.AddRange(before); throw; }
+                }
+                foreach (var clip in removed) IndexRemoveLocked(clip);
             }
-            else
-            {
-                var before = _clips.ToArray();
-                _clips.RemoveAll(removedSet.Contains);
-                try { SaveIndexLocked(); }
-                catch { _clips.Clear(); _clips.AddRange(before); throw; }
-            }
-            foreach (var clip in removed)
-            {
-                IndexRemoveLocked(clip);
-                DeleteCacheFiles(clip);
-            }
-            return new ClipDeleteBatch(removed.Select(c => c.Id).ToList(), failed, imported.Count);
+            foreach (var clip in removed) DeleteCacheFiles(clip); // Cache cleanup needs no lock.
+            return new ClipDeleteBatch(removed.Select(c => c.Id).ToList(), failed,
+                removed.Count(c => c.IsImported));
+        }
+        finally
+        {
+            lock (_lock) foreach (string id in marked) _pendingRemoval.Remove(id);
         }
     }
 

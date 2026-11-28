@@ -949,7 +949,7 @@ public partial class MainWindow : Window
     private void ShowEditor(ShelfOpenTarget target = ShelfOpenTarget.Editor)
     {
         if (_vm.SelectedClip == null) return;
-        _shelf.CommitPendingDeletes();
+        _shelf.CommitAndCloseUndo();
         ShowContent(ShellContent.Editor);
         if (target == ShelfOpenTarget.Details) EditorPanel.OpenClipDetails();
         else if (target == ShelfOpenTarget.Share) EditorPanel.OpenShareTool();
@@ -988,7 +988,7 @@ public partial class MainWindow : Window
             return;
         }
         _vm.BannerService.Remove(RewindFailedBannerKey);
-        _shelf.CommitPendingDeletes();
+        _shelf.CommitAndCloseUndo();
         if (!IsVisible || WindowState == WindowState.Minimized) ShowAndRestoreWindow();
         if (_content == ShellContent.Settings) ReturnToClipWorkspace();
         EditorPanel.OpenRewind(session);

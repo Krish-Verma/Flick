@@ -603,6 +603,16 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         if (commit) CommitPendingDeletes();
     }
 
+    /// <summary>
+    /// Leaving the shelf (opening the editor or Rewind): pending deletes commit, and an Undo
+    /// snackbar closes with them so no dead Undo stays on screen. Other messages stay.
+    /// </summary>
+    public void CommitAndCloseUndo()
+    {
+        if (HasSnackbarAction && HasPendingDeletes) DismissSnackbar(commit: true);
+        else CommitPendingDeletes();
+    }
+
     /// <summary>Spec 6.1: no timers while hidden. Pending deletes are committed rather than left waiting.</summary>
     public void OnWindowHidden()
     {

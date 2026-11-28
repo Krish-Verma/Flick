@@ -91,6 +91,57 @@ public sealed class ClipStorageBatchDeleteTests : IDisposable
     }
 
     [Fact]
+    public void FileOperationRunsWithoutTheLibraryLockAndPendingClipsAreSkipped()
+    {
+        var storage = new ClipStorage(_settings, metadataDirectory: _metadata);
+        var target = new ClipMetadata { OriginalFilePath = Media("target.mkv") };
+        var other = new ClipMetadata { OriginalFilePath = Media("other.mkv") };
+        storage.AddOrUpdateClip(target);
+        storage.AddOrUpdateClip(other);
+        bool hookRan = false;
+        storage.BeforeBatchFileOperation = marked =>
+        {
+            hookRan = true;
+            Assert.Equal(new[] { target.Id }, marked);
+            // Another thread can use the library while the shell operation would run.
+            var read = Task.Run(() => storage.GetAllClips().Count);
+            Assert.True(read.Wait(TimeSpan.FromSeconds(5)), "The library lock was held during the file operation.");
+            Assert.Equal(2, read.Result);
+            // The pending clip cannot be deleted twice, by either path.
+            Assert.False(Task.Run(() => storage.DeleteClip(target.Id, moveToRecycleBin: false)).Result);
+            Assert.Equal(new[] { target.Id }, Task.Run(() => storage.DeleteClips(new[] { target.Id }, moveToRecycleBin: false)).Result.Failed);
+            Assert.True(File.Exists(target.OriginalFilePath)); // Nothing moved before the shell operation.
+        };
+
+        var result = storage.DeleteClips(new[] { target.Id }, moveToRecycleBin: false);
+
+        Assert.True(hookRan);
+        Assert.Equal(new[] { target.Id }, result.Removed);
+        Assert.False(File.Exists(target.OriginalFilePath));
+        Assert.Equal(other.Id, Assert.Single(storage.GetAllClips()).Id);
+        storage.BeforeBatchFileOperation = null;
+        Assert.True(storage.DeleteClip(other.Id, moveToRecycleBin: false)); // The pending mark was released.
+    }
+
+    [Fact]
+    public void AnEntryChangedDuringTheFileOperationStays()
+    {
+        var storage = new ClipStorage(_settings, metadataDirectory: _metadata);
+        var clip = new ClipMetadata { OriginalFilePath = Media("moving.mkv") };
+        storage.AddOrUpdateClip(clip);
+        string relocated = Media("relocated.mkv");
+        storage.BeforeBatchFileOperation = _ =>
+            Assert.True(storage.TryUpdateExistingClip(clip, clip.OriginalFilePath, clip.ConnectedFolderId, c => c.OriginalFilePath = relocated));
+
+        var result = storage.DeleteClips(new[] { clip.Id }, moveToRecycleBin: false);
+
+        Assert.Empty(result.Removed);
+        Assert.Equal(new[] { clip.Id }, result.Failed); // The entry now points at another file; it is kept.
+        Assert.Single(storage.GetAllClips());
+        Assert.True(File.Exists(relocated));
+    }
+
+    [Fact]
     public void NothingToRemoveWritesNothing()
     {
         var storage = new ClipStorage(_settings, metadataDirectory: _metadata);
