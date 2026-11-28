@@ -37,7 +37,7 @@ body{font:400 14px/20px var(--font);color:var(--t1);min-height:100vh;
 .frame{width:1280px;max-width:100%;height:800px;margin:0 auto;border-radius:10px;overflow:hidden;position:relative;
   border:1px solid rgba(255,255,255,.1);box-shadow:0 30px 80px rgba(0,0,0,.55),0 4px 14px rgba(0,0,0,.4);
   /* Mica stand-in: heavily blurred, darkened desktop tint */
-  background:linear-gradient(rgba(13,10,20,.86),rgba(13,10,20,.9)),radial-gradient(700px 500px at 20% 0,#2e1538,transparent 70%),radial-gradient(600px 500px at 100% 100%,#251a63,transparent 70%),#0D0A14;
+  background:linear-gradient(rgba(13,10,20,.86),rgba(13,10,20,.9)),radial-gradient(700px 500px at 20% 0,#2e1538,transparent 70%),radial-gradient(600px 500px at 100% 100%,#1a1440,transparent 70%),#0D0A14;
   display:flex;flex-direction:column}
 .screen{display:none}.screen.on{display:flex}
 svg.i{width:16px;height:16px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none}
@@ -153,8 +153,8 @@ h2.day small{font:400 12px var(--font);color:var(--t3)}
 .panel{border-radius:var(--r-card);background:var(--surface);border:1px solid var(--stroke);backdrop-filter:blur(24px);
   display:flex;flex-direction:column;overflow:auto}
 .psec{padding:16px}.psec+.psec{border-top:1px solid var(--divider)}
-.psec h3{font:600 16px/22px var(--font-d);margin-bottom:12px;display:flex;align-items:center}
-.psec h3 .btn{margin-left:auto;height:26px;font-size:12px}
+.psec .ph{font:600 16px/22px var(--font-d);margin-bottom:12px;display:flex;align-items:center}
+.psec .ph .btn{margin-left:auto;height:26px;font-size:12px}
 .seg.full{display:flex}.seg.full span{flex:1;text-align:center;padding:6px 0;font-size:13px}
 .dragtile{margin-top:12px;border-radius:var(--r-card);border:1px dashed rgba(199,125,255,.5);background:rgba(199,125,255,.07);
   padding:12px;display:flex;align-items:center;gap:12px;cursor:grab}
@@ -353,7 +353,7 @@ h2.day small{font:400 12px var(--font);color:var(--t3)}
     </div>
     <aside class="panel">
       <div class="psec">
-        <h3>Share</h3>
+        <h2 class="ph">Share</h2>
         <div class="seg full"><span>10 MB</span><span class="on">20 MB</span><span>50 MB</span><span>Custom</span></div>
         <button class="btn primary" style="width:100%;margin-top:12px"><svg class="i"><use href="#copy"/></svg>Export &amp; copy</button>
         <div class="dragtile" title="Drag this file into Discord">
@@ -364,13 +364,13 @@ h2.day small{font:400 12px var(--font);color:var(--t3)}
         <div class="disclose"><svg class="i"><use href="#chevr"/></svg>Post with webhook</div>
       </div>
       <div class="psec">
-        <h3>Audio</h3>
+        <h2 class="ph">Audio</h2>
         <div class="row"><span class="lbl">Game</span><span class="lvl"><i class="on"></i><i class="on"></i><i class="on"></i><i></i></span><button class="btn icon subtle" title="Mute"><svg class="i"><use href="#spk"/></svg></button><div class="slider"><i style="width:80%"></i><b style="left:80%"></b></div></div>
         <div class="row"><span class="lbl">Mic</span><span class="lvl"><i class="on"></i><i></i><i></i><i></i></span><button class="btn icon subtle" title="Mute"><svg class="i"><use href="#spk"/></svg></button><div class="slider"><i style="width:65%"></i><b style="left:65%"></b></div></div>
         <div class="row muted"><span class="lbl">System</span><span class="lvl"><i></i><i></i><i></i><i></i></span><button class="btn icon subtle" title="Unmute"><svg class="i"><use href="#mute"/></svg></button><div class="slider"><i style="width:50%"></i><b style="left:50%"></b></div></div>
       </div>
       <div class="psec">
-        <h3>Details</h3>
+        <h2 class="ph">Details</h2>
         <dl class="kv"><dt>Game</dt><dd>Valorant</dd><dt>Recorded</dt><dd>Today, 9:41 PM</dd><dt>Original</dt><dd>1920×1080 · 60 fps · 41.2 MB</dd></dl>
       </div>
     </aside>
