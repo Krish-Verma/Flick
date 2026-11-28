@@ -97,6 +97,9 @@ internal static class Program
             settings.StartMinimizedToTray = false;
             settings.KeepReplayReadyInBackground = false;
             settings.GameDetectionEnabled = false;
+            // The 1.1 shelf shows first-run setup instead of the rows while the library is empty
+            // and setup is unfinished; the matched comparison measures the rows. Baseline has no such property.
+            typeof(AppSettings).GetProperty("HasCompletedFirstRun")?.SetValue(settings, true);
             settings.SaveToFile(AppSettings.GetSettingsFilePath());
             Checkpoint("throwaway-profile-created");
 
@@ -146,7 +149,8 @@ internal static class Program
                 ShowInTaskbar = false, Title = "Flick synthetic WPF benchmark",
                 Content = root, DataContext = vm, Resources = main.Resources, Background = main.Background
             };
-            var list = (ListBox)main.FindName("ClipList");
+            // Baseline's ClipList ListBox or the 1.1 shelf rows: the same library, its virtualized host.
+            var list = LibraryUnderTest.Find(main);
             var search = (TextBox)main.FindName("TxtClipSearch");
             // Same 64 bounded, deterministic PNGs exercise the production synchronous
             // baseline and asynchronous candidate row-still paths. No video exists.
@@ -171,7 +175,7 @@ internal static class Program
             storedClips.AddRange(clips);
             vm.ReloadClips();
             Checkpoint("library-seeded", new { count = storedClips.Count });
-            typeof(MainWindow).GetMethod("ApplyWorkspaceLayout", Private)!.Invoke(main, null);
+            typeof(MainWindow).GetMethod("ApplyWorkspaceLayout", Private)?.Invoke(main, null); // Baseline only.
             Checkpoint("show-inert-host");
             host.Show();
             Settle();
@@ -181,17 +185,17 @@ internal static class Program
             Require(!Descendants<MediaElement>(root).Any(media => media.Source != null), "A media source was loaded");
             Require(vm.SelectedClip == null && vm.CaptureHost.HostProcessId == null,
                 "Benchmark must not select media or start a capture host");
-            Require(list.IsVisible && list.Items.Count == rowCount && storedClips.Count == rowCount,
+            Require(list.Host.IsVisible && list.Count == rowCount && storedClips.Count == rowCount,
                 "Production library binding/storage is not visible/current");
-            Require(VirtualizingPanel.GetIsVirtualizing(list) &&
-                VirtualizingPanel.GetVirtualizationMode(list) == VirtualizationMode.Recycling,
+            Require(VirtualizingPanel.GetIsVirtualizing(list.Host) &&
+                VirtualizingPanel.GetVirtualizationMode(list.Host) == VirtualizationMode.Recycling,
                 "Production library must retain virtualization and recycling");
-            Require(Descendants<VirtualizingStackPanel>(list).Any(), "No actual virtualizing items panel");
+            Require(Descendants<VirtualizingStackPanel>(list.Host).Any(), "No actual virtualizing items panel");
             int initialContainers = CheckContainers(list, rowCount);
             var inputBinding = BindingOperations.GetBindingExpression(search, TextBox.TextProperty);
             Require(inputBinding is { Status: BindingStatus.Active } && inputBinding.ParentBinding.Delay == 180,
                 "Actual delayed search binding is not active");
-            var scroll = Descendants<ScrollViewer>(list).First();
+            var scroll = Descendants<ScrollViewer>(list.Host).First();
             Require(scroll.CanContentScroll, "Library logical scrolling is disabled");
 
             // Warm production bindings/templates, a query, a scroll and a Settings
@@ -239,8 +243,8 @@ internal static class Program
                         Wait(TimeSpan.FromMilliseconds(10));
                     }
                     Settle();
-                    query.Add(new { term, milliseconds = watch.Elapsed.TotalMilliseconds, expected, actual = list.Items.Count });
-                    Require(list.Items.Count == expected, "Search returned an incorrect deterministic count");
+                    query.Add(new { term, milliseconds = watch.Elapsed.TotalMilliseconds, expected, actual = list.Count });
+                    Require(list.Count == expected, "Search returned an incorrect deterministic count");
                     Checkpoint("query-filter-layout", new { repetition, term, bindingStatus = inputBinding!.Status.ToString() });
                     watch.Restart();
                     Volatile.Write(ref _phase, "query-filter-apply");
@@ -251,7 +255,7 @@ internal static class Program
                     queryPostDebounce.Add(watch.Elapsed.TotalMilliseconds);
                     Checkpoint("query-filter-layout-settled", new { repetition, term, synchronousFilterMs,
                         totalMs = watch.Elapsed.TotalMilliseconds, filteredItems = vm.FilteredClips.Count,
-                        actualItems = list.Items.Count, root.IsMeasureValid, root.IsArrangeValid,
+                        actualItems = list.Count, root.IsMeasureValid, root.IsArrangeValid,
                         dispatcher = DispatcherDiagnostics() });
                     WaitForRowStills(list, expected, $"query-{repetition}-{term}");
                     containers.Add(CheckContainers(list, expected));
@@ -326,7 +330,7 @@ internal static class Program
                     profile = "fresh-marker-owned-directory", forcedGc = false,
                     seedMethod = "single in-memory storage AddRange plus production ReloadClips; no index persistence" },
                 limitations = "Synthetic offline originals with real bounded local PNG still decoding and inert host; process includes harness instrumentation; no normal app polling, capture, gameplay FPS, video decoding/playback, audio, hotkeys, Narrator or full per-monitor DPI acceptance. Timings are dispatcher/layout completion, not presented frame times. Hosted-runner noise is not a statistical performance claim.",
-                maximumRealizedContainers = containers.Max(), containerLimit = ContainerLimit,
+                libraryLayout = list.Layout, maximumRealizedContainers = containers.Max(), containerLimit = ContainerLimit,
                 queryKeystrokeToSettled = query, filterAndLayoutAfterDebounceMs = queryPostDebounce,
                 scrollAndLayoutMs = scrollMs, scrollAndStillsReadyMs, layoutMs, settingsConstructionAndLayoutMs = settingsMs,
                 syntheticStills = new
@@ -444,7 +448,7 @@ internal static class Program
             throw new InvalidOperationException("An unobserved background operation faulted in the synthetic process", error);
     }
 
-    private static object RowStillDiagnostics(ListBox list, int expectedItems)
+    private static object RowStillDiagnostics(LibraryUnderTest list, int expectedItems)
     {
         var type = typeof(MainWindow).Assembly.GetType("LocalClip.App.Services.AsyncThumbnail");
         var stateProperty = type?.GetField("StateProperty", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null) as DependencyProperty;
@@ -452,13 +456,13 @@ internal static class Program
         var images = RowImages(list);
         return new
         {
-            expectedItems, actualItems = list.Items.Count, realizedContainers = Descendants<ListBoxItem>(list).Count(),
+            expectedItems, actualItems = list.Count, realizedContainers = list.RealizedContainers(),
             rowImages = images.Length, pendingRequests = PendingRowStills(),
             cacheEntries = loader?.GetType().GetProperty("CacheEntryCount")?.GetValue(loader),
             visibleConsumers = type?.GetField("_visibleConsumers", BindingFlags.Static | BindingFlags.NonPublic)?.GetValue(null),
             rows = images.Take(ContainerLimit + 1).Select(image =>
             {
-                var clip = (ClipMetadata)image.DataContext;
+                var clip = ClipOf(image.DataContext)!;
                 var bitmap = image.Source as BitmapSource;
                 var state = stateProperty == null ? null : image.GetValue(stateProperty);
                 var cancellation = state?.GetType().GetField("Cancellation")?.GetValue(state) as CancellationTokenSource;
@@ -507,8 +511,12 @@ internal static class Program
         (byte)(48 + (x + y * 3 + index * 7) % 160), 255
     ];
 
-    private static Image[] RowImages(ListBox list) => Descendants<Image>(list)
-        .Where(image => image.IsLoaded && image.IsVisible && image.DataContext is ClipMetadata).ToArray();
+    private static Image[] RowImages(LibraryUnderTest list) => Descendants<Image>(list.Host)
+        .Where(image => image.IsLoaded && image.IsVisible && ClipOf(image.DataContext) != null).ToArray();
+
+    /// <summary>A row's clip: baseline rows bind the clip itself, 1.1 cards bind a ShelfCardItem with a Clip.</summary>
+    private static ClipMetadata? ClipOf(object? dataContext) => dataContext as ClipMetadata ??
+        dataContext?.GetType().GetProperty("Clip", BindingFlags.Instance | BindingFlags.Public)?.GetValue(dataContext) as ClipMetadata;
 
     // Observe the optional candidate loader without linking the common harness
     // against a type absent from baseline. Never call its snapshot/load methods.
@@ -524,7 +532,7 @@ internal static class Program
         return loader?.GetType().GetField("_pending", Private)?.GetValue(loader) as int?;
     }
 
-    private static void WaitForRowStills(ListBox list, int items, string phase = "row-stills")
+    private static void WaitForRowStills(LibraryUnderTest list, int items, string phase = "row-stills")
     {
         // The parent phase checkpoint is already durable. Update the watchdog
         // phase without adding file/console IO inside measured readiness timing.
@@ -549,14 +557,14 @@ internal static class Program
         }
     }
 
-    private static object ObserveRowStills(ListBox list, int items, string phase)
+    private static object ObserveRowStills(LibraryUnderTest list, int items, string phase)
     {
         WaitForRowStills(list, items, phase);
         var images = RowImages(list);
         var rows = new List<object>();
         foreach (var image in images)
         {
-            var clip = (ClipMetadata)image.DataContext;
+            var clip = ClipOf(image.DataContext)!;
             var source = (BitmapSource)image.Source;
             int index = int.Parse(Path.GetFileNameWithoutExtension(clip.ThumbnailPath)["still-".Length..]);
             Require(index is >= 0 and < 64, "Unexpected row still fixture path");
@@ -598,32 +606,106 @@ internal static class Program
     {
         Checkpoint("settings-construct");
         var watch = Stopwatch.StartNew();
-        // Instant-apply Settings (Task 12) over an owned service whose writer refuses to save.
-        var service = new LocalClip.App.Services.AppSettingsService(settings, System.IO.Path.Combine(System.IO.Path.GetTempPath(), "flick-benchmark-settings.json"),
-            reviewedSave: _ => throw new InvalidOperationException("Benchmark must not save preferences"));
-        var page = new LocalClip.App.Views.Settings.SettingsView(new LocalClip.App.Views.Settings.SettingsContext(service)
-        {
-            LoadAudioSources = () => Task.FromResult(new TargetList()),
-            LoadAudioEndpoints = _ => Array.Empty<AudioEndpoint>(),
-            ApplyWindowsStartup = (_, _) => throw new InvalidOperationException("Benchmark must not write Windows startup"),
-            ReadWindowsStartupStatus = _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Synthetic startup disabled"),
-        });
+        var page = CreateSettingsPage(settings, out Action leave);
         Volatile.Write(ref _phase, "settings-show");
         host.Content = page;
         Settle();
         double milliseconds = watch.Elapsed.TotalMilliseconds;
-        Checkpoint("settings-shown", new { milliseconds });
+        Checkpoint("settings-shown", new { milliseconds, page = page.GetType().FullName });
         Checkpoint("settings-leave");
-        page.LeavePage();
+        leave();
         host.Content = workspace;
         Settle();
         Checkpoint("settings-workspace-restored");
         return milliseconds;
     }
 
-    private static int CheckContainers(ListBox list, int items)
+    /// <summary>
+    /// The same harness source builds against the pinned baseline and the candidate, so the
+    /// version-specific Settings types are constructed by reflection: baseline's draft-model
+    /// SettingsWindow, or the 1.1 instant-apply SettingsView over an owned settings service. Both
+    /// refuse to save preferences or touch Windows startup and read no audio devices.
+    /// </summary>
+    private static FrameworkElement CreateSettingsPage(AppSettings settings, out Action leave)
     {
-        int realized = Descendants<ListBoxItem>(list).Count();
+        var assembly = typeof(MainWindow).Assembly;
+        Func<Task<TargetList>> sources = () => Task.FromResult(new TargetList());
+        Func<AudioEndpointFlow, IReadOnlyList<AudioEndpoint>> endpoints = _ => Array.Empty<AudioEndpoint>();
+        Action<AppSettings> refuseSave = _ => throw new InvalidOperationException("Benchmark must not save preferences");
+        Action<bool, bool> refuseStartup = (_, _) => throw new InvalidOperationException("Benchmark must not write Windows startup");
+        Func<bool, WindowsStartupStatus> startupStatus = _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Synthetic startup disabled");
+        if (assembly.GetType("LocalClip.App.Views.Settings.SettingsView") is { } viewType)
+        {
+            var serviceType = assembly.GetType("LocalClip.App.Services.AppSettingsService", throwOnError: true)!;
+            var contextType = assembly.GetType("LocalClip.App.Views.Settings.SettingsContext", throwOnError: true)!;
+            object service = Activator.CreateInstance(serviceType, settings,
+                Path.Combine(Path.GetTempPath(), "flick-benchmark-settings.json"), null, refuseSave)!;
+            object context = Activator.CreateInstance(contextType, service)!;
+            void Set(string name, object value) => (contextType.GetProperty(name)
+                ?? throw new MissingMemberException(contextType.Name, name)).SetValue(context, value);
+            Set("LoadAudioSources", sources);
+            Set("LoadAudioEndpoints", endpoints);
+            Set("ApplyWindowsStartup", refuseStartup);
+            Set("ReadWindowsStartupStatus", startupStatus);
+            var view = (FrameworkElement)Activator.CreateInstance(viewType, context)!;
+            leave = () =>
+            {
+                viewType.GetMethod("LeavePage")!.Invoke(view, null);
+                (service as IDisposable)?.Dispose();
+            };
+            return view;
+        }
+        var windowType = assembly.GetType("LocalClip.App.Views.SettingsWindow", throwOnError: true)!;
+        Func<bool> captureActive = () => false;
+        var page = (FrameworkElement)Activator.CreateInstance(windowType, settings, captureActive, sources, endpoints,
+            refuseSave, refuseStartup, startupStatus)!;
+        leave = () => windowType.GetMethod("LeavePage")!.Invoke(page, null);
+        return page;
+    }
+
+    /// <summary>
+    /// The virtualized clip library in either build: baseline's ClipList ListBox (rows are
+    /// ListBoxItems) or the 1.1 shelf's ShelfRows (rows of ClipCards; the count is the shelf's
+    /// ordered cards). Both are the production bound views over the same MainViewModel query.
+    /// </summary>
+    private sealed class LibraryUnderTest
+    {
+        private readonly Func<int> _count;
+        private readonly Func<DependencyObject, bool> _isContainer;
+
+        private LibraryUnderTest(ItemsControl host, string layout, Func<int> count, Func<DependencyObject, bool> isContainer)
+        {
+            Host = host;
+            Layout = layout;
+            _count = count;
+            _isContainer = isContainer;
+        }
+
+        public ItemsControl Host { get; }
+        public string Layout { get; }
+        public int Count => _count();
+        public int RealizedContainers() => Descendants<DependencyObject>(Host).Count(_isContainer);
+
+        public static LibraryUnderTest Find(MainWindow main)
+        {
+            if (main.FindName("ClipList") is ListBox list)
+                return new(list, "baseline ClipList ListBox", () => list.Items.Count, element => element is ListBoxItem);
+            var shelfView = typeof(MainWindow).GetProperty("Shelf", Private)?.GetValue(main) as FrameworkElement
+                ?? throw new InvalidOperationException("Neither ClipList nor the shelf view exists");
+            var rows = shelfView.FindName("ShelfRows") as ItemsControl
+                ?? throw new InvalidOperationException("The shelf has no ShelfRows host");
+            object shelf = typeof(MainWindow).GetProperty("ShelfModel", Private)?.GetValue(main)
+                ?? throw new InvalidOperationException("The shelf view model is missing");
+            var ordered = shelf.GetType().GetProperty("OrderedItems") ?? throw new MissingMemberException("ShelfViewModel", "OrderedItems");
+            return new(rows, "1.1 shelf rows of clip cards",
+                () => ((System.Collections.ICollection)ordered.GetValue(shelf)!).Count,
+                element => element.GetType().Name == "ClipCard");
+        }
+    }
+
+    private static int CheckContainers(LibraryUnderTest list, int items)
+    {
+        int realized = list.RealizedContainers();
         Require(realized <= Math.Min(items, ContainerLimit), $"Virtualization bound exceeded: {realized}/{items}");
         Require(items == 0 || realized > 0, "Non-empty library has no realized row containers");
         return realized;
