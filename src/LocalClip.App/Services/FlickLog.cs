@@ -20,8 +20,27 @@ public static class FlickLog
 
     public static string FilePath => Path.Combine(DirectoryPath, "flick.log");
 
-    public static void Error(string source, Exception? error) =>
-        Write(source, error == null ? "Unknown error" : error.ToString());
+    public static void Error(string source, Exception? error) => Write(source, Describe(error));
+
+    /// <summary>The full text of an exception. A throwing ToString falls back to the type name.</summary>
+    public static string Describe(Exception? error)
+    {
+        if (error == null) return "Unknown error";
+        try { return error.ToString(); }
+        catch (Exception)
+        {
+            try { return error.GetType().FullName + " (details unavailable)"; }
+            catch (Exception) { return "Unknown error (details unavailable)"; }
+        }
+    }
+
+    /// <summary>Type and message only, for de-duplicating repeats. Never throws.</summary>
+    public static string KeyFor(Exception? error)
+    {
+        if (error == null) return "null|";
+        try { return LocalClip.Core.Rules.ErrorReportThrottle.KeyFor(error.GetType().FullName, error.Message); }
+        catch (Exception) { return LocalClip.Core.Rules.ErrorReportThrottle.KeyFor(error.GetType().FullName, "(message unavailable)"); }
+    }
 
     public static void Write(string source, string message)
     {

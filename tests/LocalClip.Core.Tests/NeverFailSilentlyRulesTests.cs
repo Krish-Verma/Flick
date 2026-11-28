@@ -202,3 +202,42 @@ public class SettingsValidationTests : IDisposable
         Assert.False(loaded.RecoveredFromBackup);
     }
 }
+
+public class ErrorReportThrottleTests
+{
+    private static readonly DateTime T0 = new(2026, 11, 28, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void FirstSightingIsLoggedInFullAndRepeatsBecomeACounter()
+    {
+        var throttle = new ErrorReportThrottle();
+        string key = ErrorReportThrottle.KeyFor("System.InvalidOperationException", "boom");
+        Assert.Equal(new ErrorLogDecision(true, null), throttle.Observe(key, T0));
+        for (int i = 1; i <= 5; i++)
+            Assert.Equal(new ErrorLogDecision(false, null), throttle.Observe(key, T0.AddSeconds(i)));
+        // The sixth repeat crosses the 10 s summary interval.
+        Assert.Equal(new ErrorLogDecision(false, "(repeated 6 times)"), throttle.Observe(key, T0.AddSeconds(10)));
+        Assert.Equal(new ErrorLogDecision(false, null), throttle.Observe(key, T0.AddSeconds(11)));
+    }
+
+    [Fact]
+    public void ADifferentErrorIsLoggedInFullAndFlushesThePreviousCount()
+    {
+        var throttle = new ErrorReportThrottle();
+        throttle.Observe("A|x", T0);
+        throttle.Observe("A|x", T0.AddSeconds(1));
+        throttle.Observe("A|x", T0.AddSeconds(2));
+        Assert.Equal(new ErrorLogDecision(true, "Previous error (repeated 2 times)"), throttle.Observe("B|y", T0.AddSeconds(3)));
+        Assert.Equal(new ErrorLogDecision(true, null), throttle.Observe("A|x", T0.AddSeconds(4)));
+    }
+
+    [Fact]
+    public void BannerIsPostedAtMostOncePerTenSeconds()
+    {
+        var throttle = new ErrorReportThrottle();
+        Assert.True(throttle.TryPostBanner(T0));
+        Assert.False(throttle.TryPostBanner(T0.AddSeconds(9.9)));
+        Assert.True(throttle.TryPostBanner(T0.AddSeconds(10)));
+        Assert.False(throttle.TryPostBanner(T0.AddSeconds(12)));
+    }
+}

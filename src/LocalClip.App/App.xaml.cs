@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
 using LocalClip.App.Services;
+using LocalClip.Core.Rules;
 
 namespace LocalClip.App;
 
@@ -101,38 +102,60 @@ public partial class App : System.Windows.Application
         or AccessViolationException or InvalidProgramException or BadImageFormatException
         or System.Runtime.InteropServices.SEHException;
 
+    // Flood and re-entry protection: an error inside a handler (logging, posting the
+    // banner) must not recurse, and an exception thrown in a loop logs one full stack
+    // plus "(repeated N times)" counters and at most one banner per 10 s.
+    private static readonly ErrorReportThrottle ErrorThrottle = new();
+    [ThreadStatic] private static bool _handlingError;
+
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        FlickLog.Error("Dispatcher", e.Exception);
-        if (IsFatal(e.Exception)) return; // Let the process end; the log has the cause.
-        e.Handled = true;
-        PostRecoveredBanner();
+        bool fatal = IsFatal(e.Exception);
+        if (!fatal) e.Handled = true; // Fatal errors end the process; the log has the cause.
+        HandleError("Dispatcher", e.Exception, postBanner: !fatal);
     }
 
     private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
     {
-        FlickLog.Error("Task", e.Exception);
         e.SetObserved();
-        PostRecoveredBanner();
+        HandleError("Task", e.Exception, postBanner: true);
     }
 
-    private static void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e) =>
-        FlickLog.Error(e.IsTerminating ? "AppDomain (terminating)" : "AppDomain", e.ExceptionObject as Exception);
+    private void OnAppDomainUnhandledException(object sender, UnhandledExceptionEventArgs e) =>
+        HandleError(e.IsTerminating ? "AppDomain (terminating)" : "AppDomain", e.ExceptionObject as Exception, postBanner: false);
+
+    private void HandleError(string source, Exception? error, bool postBanner)
+    {
+        if (_handlingError) return; // Re-entered from our own logging or banner code.
+        _handlingError = true;
+        try
+        {
+            var decision = ErrorThrottle.Observe(FlickLog.KeyFor(error), DateTime.UtcNow);
+            if (decision.Summary != null) FlickLog.Write(source, decision.Summary);
+            if (decision.WriteFull) FlickLog.Error(source, error);
+            if (postBanner && ErrorThrottle.TryPostBanner(DateTime.UtcNow)) PostRecoveredBanner();
+        }
+        catch (Exception)
+        {
+            // Never let error reporting raise a second error.
+        }
+        finally { _handlingError = false; }
+    }
 
     private void PostRecoveredBanner()
     {
-        try
+        if (Dispatcher.HasShutdownStarted) return;
+        // BannerService de-duplicates by key; MainWindow is read on the UI thread only.
+        _ = Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (Dispatcher.HasShutdownStarted) return;
-            // BannerService marshals to the UI thread itself; MainWindow may be read off-thread only via the dispatcher.
-            _ = Dispatcher.BeginInvoke(new Action(() =>
+            try
             {
                 if (MainWindow is LocalClip.App.MainWindow main)
                     main.ViewModel.BannerService.Post(RecoveredErrorBannerKey, BannerKind.Danger,
                         "Something went wrong. Flick recovered.", "Open log", FlickLog.Open);
-            }));
-        }
-        catch (Exception error) { FlickLog.Error("Banner", error); }
+            }
+            catch (Exception error) { FlickLog.Write("Banner", FlickLog.Describe(error)); }
+        }));
     }
 
     protected override void OnExit(ExitEventArgs e)

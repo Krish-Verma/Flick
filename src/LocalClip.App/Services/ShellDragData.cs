@@ -178,18 +178,26 @@ internal static class ShellDragData
         IntPtr dib = CreateDIBSection(IntPtr.Zero, header, 0, out IntPtr bits, IntPtr.Zero, 0);
         if (dib == IntPtr.Zero) return IntPtr.Zero;
         if (bits == IntPtr.Zero) { DeleteObject(dib); return IntPtr.Zero; }
-        var locked = scaled.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
         try
         {
-            int rowBytes = width * 4;
-            var row = new byte[rowBytes];
-            for (int y = 0; y < height; y++)
+            var locked = scaled.LockBits(new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+            try
             {
-                Marshal.Copy(locked.Scan0 + y * locked.Stride, row, 0, rowBytes);
-                Marshal.Copy(row, 0, bits + y * rowBytes, rowBytes);
+                int rowBytes = width * 4;
+                var row = new byte[rowBytes];
+                for (int y = 0; y < height; y++)
+                {
+                    Marshal.Copy(locked.Scan0 + y * locked.Stride, row, 0, rowBytes);
+                    Marshal.Copy(row, 0, bits + y * rowBytes, rowBytes);
+                }
             }
+            finally { scaled.UnlockBits(locked); }
+            return dib;
         }
-        finally { scaled.UnlockBits(locked); }
-        return dib;
+        catch
+        {
+            DeleteObject(dib); // Never leak the HBITMAP when LockBits or a copy fails.
+            throw;
+        }
     }
 }
