@@ -598,12 +598,16 @@ internal static class Program
     {
         Checkpoint("settings-construct");
         var watch = Stopwatch.StartNew();
-        var page = new SettingsWindow(settings, () => false,
-            loadAudioSources: () => Task.FromResult(new TargetList()),
-            loadAudioEndpoints: _ => Array.Empty<AudioEndpoint>(),
-            saveReviewedSettings: _ => throw new InvalidOperationException("Benchmark must not save preferences"),
-            applyWindowsStartup: (_, _) => throw new InvalidOperationException("Benchmark must not write Windows startup"),
-            readWindowsStartupStatus: _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Synthetic startup disabled"));
+        // Instant-apply Settings (Task 12) over an owned service whose writer refuses to save.
+        var service = new LocalClip.App.Services.AppSettingsService(settings, System.IO.Path.Combine(System.IO.Path.GetTempPath(), "flick-benchmark-settings.json"),
+            reviewedSave: _ => throw new InvalidOperationException("Benchmark must not save preferences"));
+        var page = new LocalClip.App.Views.Settings.SettingsView(new LocalClip.App.Views.Settings.SettingsContext(service)
+        {
+            LoadAudioSources = () => Task.FromResult(new TargetList()),
+            LoadAudioEndpoints = _ => Array.Empty<AudioEndpoint>(),
+            ApplyWindowsStartup = (_, _) => throw new InvalidOperationException("Benchmark must not write Windows startup"),
+            ReadWindowsStartupStatus = _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Synthetic startup disabled"),
+        });
         Volatile.Write(ref _phase, "settings-show");
         host.Content = page;
         Settle();

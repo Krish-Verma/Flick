@@ -37,9 +37,10 @@ internal enum ShellContent { Shelf, Editor, Settings }
 
 /// <summary>
 /// The Flick 1.1 shell (spec 5.1): custom title bar, horizon band, banners and one content
-/// host for the Shelf, the Editor (main's editor, interim until Task 11) and Settings (main's
-/// SettingsWindow page, interim until Task 12). Tray, hotkeys, replay routing, Recording
-/// health, quit and update installation are unchanged from main.
+/// host for the Shelf, the Editor and Settings (the instant-apply SettingsView, Task 12).
+/// Tray, hotkeys, replay routing, Recording health, quit and update installation are
+/// unchanged from main. Settings changes reach the running app through
+/// <see cref="OnSettingsServiceChanged"/>, which diffs each change for its side effects.
 /// </summary>
 public partial class MainWindow : Window
 {
@@ -57,11 +58,11 @@ public partial class MainWindow : Window
     private readonly SpriteService _sprites;
     private readonly ShelfViewModel _shelf;
     private bool _trayHintShown;
-    private SettingsWindow? _settingsPage;
-    private ConnectedFoldersWindow? _foldersPage;
-    private bool _foldersReturnToSettings;
-    private bool _settingsMicrophoneWasEnabled;
-    private string _settingsAudioSnapshot = "";
+    private Views.Settings.SettingsView? _settingsPage;
+    // The settings the running app last reacted to; each change is diffed against it.
+    private AppSettings _appliedSettings;
+    // Who wants live levels: the pill always, the Audio settings page while it is open.
+    private readonly MeterDemand _meterDemand = new();
     private bool _isRealClosing = false;
     private ShellContent _content = ShellContent.Shelf;
     private ShellContent _clipView = ShellContent.Shelf;
@@ -118,6 +119,10 @@ public partial class MainWindow : Window
         Activated += (_, _) => OpenPendingRewind();
         _notificationService.ObserveAudioSilence(_vm.CaptureHost, _vm.BannerService, () => OnSettingsPageRequested("Audio"));
         _vm.CaptureHost.LevelsReceived += OnLevelsReceived;
+        _meterDemand.Set(MeterDemand.Pill, true);
+        // Instant apply (spec 12): every settings change, from any surface, is diffed here.
+        _appliedSettings = AppSettingsService.Clone(_vm.Settings);
+        _vm.SettingsService.Changed += OnSettingsServiceChanged;
 
         _hotkeyManager = new HotkeyManager();
         _hotkeyManager.OnCaptureToggleHotkeyPressed += async () =>
@@ -145,7 +150,7 @@ public partial class MainWindow : Window
         _shelf.DeletesCommitting += () => { EditorPanel.CancelPendingPreview(); EditorPanel.SuspendPlayback(clearSource: true); };
         ShelfPanel.Initialize(_shelf);
         ShelfPanel.OpenRequested += OnShelfOpenRequested;
-        ShelfPanel.ImportFolderRequested += OpenConnectedFolders;
+        ShelfPanel.ImportFolderRequested += OpenLinkedFolders;
         ShelfPanel.ClearSearchRequested += () => ClearClipSearch_Click(this, new RoutedEventArgs());
         ShelfPanel.SettingsRequested += category => OpenSettings(category);
         ShelfPanel.FirstRunStartRequested += OnFirstRunStart;
@@ -594,11 +599,12 @@ public partial class MainWindow : Window
         // Only the verified, indexed file produces a success indication.
         try
         {
-            _notificationService.NotifySaved(
-                clip.DurationSeconds,
-                _vm.Settings.ShowClipSavedOverlay,
-                _vm.Settings.PlayClipSavedSound,
-                _vm.Settings.ClipSavedSoundTone, _vm.Settings.ClipSavedSoundPath);
+            // Spec 5.5: "Clip saved", "{Game} · m:ss", Copy for Discord (primary) and Open.
+            _notificationService.NotifyClipSaved(clip.GameName, clip.DurationSeconds,
+                _vm.Settings.ShowClipSavedOverlay, _vm.Settings.PlayClipSavedSound,
+                _vm.Settings.ClipSavedSoundTone, _vm.Settings.ClipSavedSoundPath,
+                copy: () => _vm.ShareService.CopyForDiscordAsync(clip, _vm.TargetSizeMb),
+                open: () => OpenClipFromToast(clip));
         }
         catch (Exception)
         {
@@ -608,6 +614,16 @@ public partial class MainWindow : Window
                     NotificationWaveRules.DurationText(clip.DurationSeconds),
                     System.Windows.Forms.ToolTipIcon.Info);
         }
+    }
+
+    /// <summary>"Open" on the clip-saved toast: that click is the user's request to bring Flick forward.</summary>
+    private void OpenClipFromToast(ClipMetadata clip)
+    {
+        if (_quitInProgress || _isRealClosing || _updateInstallInProgress) return;
+        ShowAndRestoreWindow();
+        var current = _vm.AllClips.FirstOrDefault(candidate => candidate.Id == clip.Id) ?? clip;
+        if (!ReferenceEquals(_vm.SelectedClip, current)) _vm.SelectedClip = current;
+        if (ReferenceEquals(_vm.SelectedClip, current)) ShowEditor(ShelfOpenTarget.Editor);
     }
 
     private void OnReplaySaveFailed(string reason)
@@ -671,6 +687,7 @@ public partial class MainWindow : Window
         }
         UpdateTrayIconState(status);
         UpdateMeters();
+        _settingsPage?.OnCaptureStateChanged();
         if (_notifyIcon != null)
         {
             string tooltip = $"Flick — {text}";
@@ -703,6 +720,7 @@ public partial class MainWindow : Window
             _sprites.Resume();
             _shelf.OnWindowShown();
             _idleWorkTimer.Start();
+            _settingsPage?.SetWindowVisible(true);
             UpdateMeters();
             if (_content == ShellContent.Editor) EditorPanel.RestorePosterAfterShow();
             EditorPanel.OnWindowShown();
@@ -714,6 +732,7 @@ public partial class MainWindow : Window
             _sprites.Pause();
             _sprites.ClearCache();
             _idleWorkTimer.Stop();
+            _settingsPage?.SetWindowVisible(false); // Settings pages stop meters, measurements and key recording.
             UpdateMeters(); // Off while hidden: the helper stops sending levels.
             _shelf.OnWindowHidden();
             ShelfPanel.CloseQuickLook();
@@ -728,7 +747,7 @@ public partial class MainWindow : Window
 
     private bool _metersOn;
     private int? _metersHostPid;
-    private float _pendingGameDb = float.NegativeInfinity, _pendingMicDb = float.NegativeInfinity;
+    private float _pendingGameDb = float.NegativeInfinity, _pendingMicDb = float.NegativeInfinity, _pendingSystemDb = float.NegativeInfinity;
     private int _levelsQueued;
 
     /// <summary>
@@ -737,10 +756,12 @@ public partial class MainWindow : Window
     /// </summary>
     private void UpdateMeters()
     {
-        bool want = _backgroundWorkRunning && !_isRealClosing && !_vm.IsRecordingDiagnosticRunning &&
-                    _vm.CaptureStatus is "Buffering" or "Armed";
+        // One helper switch, two viewers (the pill and Settings → Audio): the reasons set
+        // keeps either from turning the other's levels off.
+        bool want = !_isRealClosing && _meterDemand.ShouldEnable(_backgroundWorkRunning, _vm.CaptureStatus,
+            _vm.IsRecordingDiagnosticRunning);
         int? host = want ? _vm.CaptureHost.HostProcessId : null;
-        StatusPill.ShowMeters(want);
+        StatusPill.ShowMeters(want && _meterDemand.Has(MeterDemand.Pill));
         if (want == _metersOn && host == _metersHostPid) return;
         bool wasOn = _metersOn;
         _metersOn = want;
@@ -762,6 +783,7 @@ public partial class MainWindow : Window
     {
         Volatile.Write(ref _pendingGameDb, gameDb);
         Volatile.Write(ref _pendingMicDb, micDb);
+        Volatile.Write(ref _pendingSystemDb, systemDb);
         if (Interlocked.Exchange(ref _levelsQueued, 1) == 1 || Dispatcher.HasShutdownStarted) return;
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ApplyLevels));
     }
@@ -771,6 +793,7 @@ public partial class MainWindow : Window
         Interlocked.Exchange(ref _levelsQueued, 0);
         if (!_metersOn || _isRealClosing) return;
         StatusPill.SetLevels(Volatile.Read(ref _pendingGameDb), Volatile.Read(ref _pendingMicDb));
+        _settingsPage?.SetLevels(Volatile.Read(ref _pendingGameDb), Volatile.Read(ref _pendingMicDb), Volatile.Read(ref _pendingSystemDb));
     }
 
     /// <summary>Idle sprite generation: evaluated every 5 s while the window is on screen.</summary>
@@ -876,11 +899,10 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (_foldersPage != null) _foldersPage.LeavePage();
-        _foldersPage = null;
         _settingsPage?.LeavePage();
         _settingsPage = null;
         WorkspacePageHost.Content = null;
+        _vm.SettingsService.Changed -= OnSettingsServiceChanged;
         _idleWorkTimer.Stop();
         _vm.CaptureHost.LevelsReceived -= OnLevelsReceived;
         EditorPanel.Shutdown();
@@ -1100,7 +1122,7 @@ public partial class MainWindow : Window
 
     private void UpdateWorkspaceNavigation()
     {
-        BtnNavSettings.Background = _content == ShellContent.Settings && _foldersPage == null
+        BtnNavSettings.Background = _content == ShellContent.Settings
             ? (Brush)FindResource("Flick.Brush.ControlFill")
             : Brushes.Transparent;
     }
@@ -1108,56 +1130,27 @@ public partial class MainWindow : Window
     private void ReturnToClipWorkspace()
     {
         _hotkeyManager.IsShortcutEditing = false;
-        if (_foldersPage != null)
-        {
-            _foldersPage.CloseRequested -= CloseConnectedFolders;
-            _foldersPage.LeavePage(); // Cancel only the current import scan.
-            _foldersPage = null;
-            _vm.ReloadClips();
-            _vm.RefreshConnectedFolders();
-        }
         if (_settingsPage != null)
         {
-            _settingsPage.CloseRequested -= CloseSettingsPage;
-            _settingsPage.InstallUpdateRequested -= InstallUpdateAsync;
-            _settingsPage.LeavePage();
-            _settingsPage = null; // Unsaved staged settings are discarded.
+            var page = _settingsPage;
+            _settingsPage = null;
+            page.CloseRequested -= CloseSettingsPage;
+            page.InstallUpdateRequested -= InstallUpdateAsync;
+            page.LeavePage(); // Changes are already applied; this only stops scans, downloads and meters.
+            if (_meterDemand.Set(MeterDemand.AudioSettings, false)) UpdateMeters();
+            _vm.RefreshConnectedFolders();
         }
         WorkspacePageHost.Content = null; // Do not retain invisible page UI.
         ShowContent(_vm.SelectedClip == null ? ShellContent.Shelf : _clipView);
     }
 
-    private void BtnImportFolder_Click(object sender, RoutedEventArgs e) => OpenConnectedFolders();
+    private void BtnImportFolder_Click(object sender, RoutedEventArgs e) => OpenLinkedFolders();
 
-    private void OpenConnectedFolders()
+    /// <summary>"Import folder" opens Settings → Storage, where linked folders now live (spec 5.4).</summary>
+    private void OpenLinkedFolders()
     {
-        if (FlickDialog.IsOpen) return;
-        if (_foldersPage != null)
-        {
-            ShowWorkspacePage(_foldersPage);
-            return;
-        }
-        _foldersReturnToSettings = _settingsPage != null;
-        var folders = new ConnectedFoldersWindow(_vm);
-        folders.CloseRequested += CloseConnectedFolders;
-        _foldersPage = folders;
-        ShowWorkspacePage(folders);
-    }
-
-    private void CloseConnectedFolders()
-    {
-        if (_foldersPage == null) return;
-        _foldersPage.CloseRequested -= CloseConnectedFolders;
-        _foldersPage.LeavePage();
-        _foldersPage = null;
-        _vm.ReloadClips();
-        _vm.RefreshConnectedFolders();
-        if (_foldersReturnToSettings && _settingsPage != null)
-        {
-            ShowWorkspacePage(_settingsPage); // Keep unsaved Settings edits.
-            return;
-        }
-        ReturnToClipWorkspace();
+        OpenSettings("Storage");
+        if (_settingsPage?.CurrentPage is Views.Settings.StoragePage storage) storage.FocusLinkedFolders();
     }
 
     // ---- First run (spec 5.2, 12) ----
@@ -1288,31 +1281,87 @@ public partial class MainWindow : Window
     private void OpenSettings(string? category = null)
     {
         if (FlickDialog.IsOpen || _updateInstallInProgress || _quitInProgress) return;
-        if (_foldersPage != null) CloseConnectedFolders();
         if (_settingsPage != null)
         {
             ShowWorkspacePage(_settingsPage);
             if (category != null) _settingsPage.ShowCategory(category);
             return;
         }
-        _settingsMicrophoneWasEnabled = _vm.Settings.EnableMicrophone;
-        _settingsAudioSnapshot = AudioSettingsSnapshot();
-        // The interim page's reviewed save goes through the settings service, the
-        // single write path, so it supersedes any pending instant-apply write.
-        var settings = new SettingsWindow(_vm.Settings,
-            () => _vm.IsCaptureActive, _vm.GetAudioSourcesAsync,
-            saveReviewedSettings: _vm.SettingsService.SaveReviewedSnapshot);
+        var settings = new Views.Settings.SettingsView(CreateSettingsContext());
         settings.CloseRequested += CloseSettingsPage;
         settings.InstallUpdateRequested += InstallUpdateAsync;
+        settings.UninstallRequested += OnUninstallRequested;
         settings.ShortcutEditingChanged += editing => _hotkeyManager.IsShortcutEditing = editing;
-        settings.ManageFoldersRequested += (_, _) => OpenConnectedFolders();
-        settings.PreviewNotificationRequested += (show, sound, tone, path) =>
+        settings.PreviewNotificationRequested += (sound, tone, path) =>
         {
             try { _notificationService.Preview(sound, tone, path); } catch { }
         };
+        settings.MetersRequested += wanted => { if (_meterDemand.Set(MeterDemand.AudioSettings, wanted)) UpdateMeters(); };
+        settings.RecordingHealthRequested += () => BtnRecordingHealth_Click(this, new RoutedEventArgs());
+        settings.DiagnosticsRequested += () => BtnExportDiagnostics_Click(this, new RoutedEventArgs());
         _settingsPage = settings;
+        settings.SetWindowVisible(_windowPresent);
         ShowWorkspacePage(settings);
         if (category != null) settings.ShowCategory(category);
+    }
+
+    /// <summary>What the Settings pages may use: the settings service (the only write path) and the live app.</summary>
+    internal Views.Settings.SettingsContext CreateSettingsContext() => new(_vm.SettingsService)
+    {
+        ViewModel = _vm,
+        Storage = _vm.StorageService,
+        IsCaptureActive = () => _vm.IsCaptureActive,
+        CaptureStatus = () => _vm.IsRecordingDiagnosticRunning ? "Testing" : _vm.CaptureStatus,
+        LoadAudioSources = _vm.GetAudioSourcesAsync,
+        HotkeyFailures = () => _vm.HotkeyFailures,
+        LibraryGames = () => Views.Settings.SettingsContext.GamesOf(_vm.AllClips),
+        ClearCache = async () =>
+        {
+            _sprites.ClearCache();
+            return await _vm.StorageService.ClearPreviewCacheAsync();
+        },
+    };
+
+    /// <summary>
+    /// Instant apply (spec 12): the side effects of a settings change, wherever it came from.
+    /// Each change is diffed against the last one the app reacted to. Hotkeys re-register,
+    /// export and resource preferences refresh, game detection and background replay re-apply,
+    /// and turning the microphone off during replay stops it so the device is released.
+    /// Everything that only matters when replay starts waits for the next start.
+    /// </summary>
+    private async void OnSettingsServiceChanged(AppSettings current)
+    {
+        if (_isRealClosing || Dispatcher.HasShutdownStarted) return;
+        var effects = SettingsChangeRules.Diff(_appliedSettings, current);
+        _appliedSettings = AppSettingsService.Clone(current);
+        if (effects == SettingsEffects.None) return;
+        // A fixture window is never loaded: no hotkeys, no helper and no game polling there.
+        if (effects.HasFlag(SettingsEffects.Hotkeys) && _runtimeInitialized) RegisterHotkeys();
+        if (effects.HasFlag(SettingsEffects.Export))
+        {
+            _vm.RefreshExportPreferences();
+            EditorPanel.UpdateSharePresetSelection();
+        }
+        if (effects.HasFlag(SettingsEffects.ResourceUsage)) _vm.RefreshResourceUsagePreferences();
+        PresentFirstRun();
+        UpdateStatusBadgeColor();
+        if (!_runtimeInitialized) return;
+        if (effects.HasFlag(SettingsEffects.MicrophoneTurnedOff) && _vm.IsCaptureActive)
+        {
+            // The Audio page asked first; the microphone must not stay open.
+            if (!await StopCaptureForMicPrivacyAsync()) return;
+        }
+        if (effects.HasFlag(SettingsEffects.GameDetection) || effects.HasFlag(SettingsEffects.BackgroundReplay))
+        {
+            try
+            {
+                if (effects.HasFlag(SettingsEffects.GameDetection))
+                    await _vm.ApplyGameDetectionPreferencesAsync(allowResourceRetry: true);
+                await ApplyBackgroundReplayIntentAsync();
+            }
+            catch (Exception) { _vm.StatusDetails = "Check recording health to resume replay."; }
+            UpdateStatusBadgeColor();
+        }
     }
 
     private bool UpdateRequiresFinishingWork() =>
@@ -1348,8 +1397,8 @@ public partial class MainWindow : Window
                 !ReferenceEquals(WorkspacePageHost.Content, originatingSettings))
                 return "Open Software Updates again to install the update.";
             string warning = prepared.IsUnsignedPreview
-                ? $"Install Flick {download.Release.Version}? This preview installer is unsigned. Its download checksum matches this GitHub release, but Windows has not verified its publisher. Smart App Control may block it. Continue only if you trust this release; Flick will not disable or bypass Windows protections. Flick will close and restart after installation. Pending Settings edits are not saved."
-                : $"Install Flick {download.Release.Version} and restart? Windows verified the installer's signature. Flick will close while the update is installed. Saved clips and preferences are kept; pending Settings edits are not saved.";
+                ? $"Install Flick {download.Release.Version}? This preview installer is unsigned. Its download checksum matches this GitHub release, but Windows has not verified its publisher. Smart App Control may block it. Continue only if you trust this release; Flick will not disable or bypass Windows protections. Flick will close and restart after installation."
+                : $"Install Flick {download.Release.Version} and restart? Windows verified the installer's signature. Flick will close while the update is installed. Saved clips and preferences are kept.";
             if (FlickDialog.Show(warning, prepared.IsUnsignedPreview ? "Install unsigned preview" : "Install Flick update",
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return "Installation cancelled. The downloaded update is ready when you are.";
@@ -1383,64 +1432,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void CloseSettingsPage(bool saved)
-    {
-        bool uninstall = _settingsPage?.UninstallRequested == true;
-        string saveWarning = _settingsPage?.LastSaveWarning ?? "";
-        if (saved) CompleteSavedSettingsNavigation();
-        else ReturnToClipWorkspace();
-        if (uninstall)
-        {
-            if (UpdateRequiresFinishingWork())
-            {
-                _vm.StatusDetails = "Stop recording and wait for clip saving and background work before uninstalling Flick.";
-                return;
-            }
-            if (FlickUninstallLauncher.TryLaunch(out string error))
-                RealQuit();
-            else
-                LocalClip.App.Services.FlickDialog.Show(this, error, "Uninstall Flick",
-                    MessageBoxButton.OK, MessageBoxImage.Error);
-            return;
-        }
-        if (!saved) return;
-        _notificationService.StopSound();
-        _vm.SettingsService.NotifyReviewedSaveCompleted();
+    /// <summary>Back to clips. Nothing to save: every change already applied.</summary>
+    private void CloseSettingsPage() => ReturnToClipWorkspace();
 
-        RegisterHotkeys();
-        _vm.RefreshExportPreferences();
-        _vm.RefreshResourceUsagePreferences();
-        EditorPanel.UpdateSharePresetSelection();
-        UpdateStatusBadgeColor();
-        bool captureActive = _vm.IsCaptureActive;
-        if (captureActive && (_settingsAudioSnapshot != AudioSettingsSnapshot() || (_settingsMicrophoneWasEnabled &&
-            !_vm.Settings.EnableMicrophone)))
-        {
-            if (!await StopCaptureForMicPrivacyAsync()) return;
-        }
-        _vm.StatusDetails = "Settings saved.";
-        try
-        {
-            await _vm.ApplyGameDetectionPreferencesAsync(allowResourceRetry: true);
-            await ApplyBackgroundReplayIntentAsync();
-        }
-        catch (Exception) { _vm.StatusDetails = "Settings saved. Check recording health to resume replay."; }
-        if (saveWarning.Length > 0) _vm.StatusDetails = saveWarning;
-        UpdateStatusBadgeColor();
-    }
-
-    // Kept separate from OS shortcut/replay work so the real navigation can
-    // also be verified in inert WPF fixtures without registering hotkeys.
-    private void CompleteSavedSettingsNavigation()
+    /// <summary>About → Uninstall, after the page's confirmation (main's flow).</summary>
+    private void OnUninstallRequested()
     {
         ReturnToClipWorkspace();
-        EditorPanel.CloseEditorContext();
-        ShowContent(ShellContent.Shelf);
+        if (UpdateRequiresFinishingWork())
+        {
+            _vm.StatusDetails = "Stop recording and wait for clip saving and background work before uninstalling Flick.";
+            return;
+        }
+        if (FlickUninstallLauncher.TryLaunch(out string error))
+            RealQuit();
+        else
+            LocalClip.App.Services.FlickDialog.Show(this, error, "Uninstall Flick",
+                MessageBoxButton.OK, MessageBoxImage.Error);
     }
-
-    private string AudioSettingsSnapshot() => System.Text.Json.JsonSerializer.Serialize(new {
-        _vm.Settings.AudioMode, _vm.Settings.GameAudioSource, _vm.Settings.VoiceAudioSource,
-        _vm.Settings.EnableMicrophone, _vm.Settings.MicrophoneDeviceId, _vm.Settings.SystemAudioDeviceId });
 
     private async System.Threading.Tasks.Task<bool> StopCaptureForMicPrivacyAsync()
     {

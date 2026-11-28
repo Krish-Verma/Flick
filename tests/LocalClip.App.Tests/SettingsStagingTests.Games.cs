@@ -21,36 +21,44 @@ public partial class SettingsStagingTests
     private static void VerifyGameSettingsAndReservations(MainViewModel vm, MainWindow window)
     {
         const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        // Instant apply: a profile edit applies to the live settings at once (no draft, no
+        // Cancel), and the window's change handler never touches native game automation in an
+        // unshown fixture (the suppression store stays unopened, asserted below).
         var approved = new ApprovedGameProfile { Id = Guid.NewGuid(), Enabled = true, Name = "Synthetic approved game", ExecutablePath = @"C:\Synthetic\Game.exe" };
-        var settings = AppSettings.CreateDefault(); settings.ApprovedGameProfiles = [approved];
-        string originalPreferences = JsonSerializer.Serialize(settings);
-        var page = new SettingsWindow(settings, () => false);
-        Assert.False(page.HasUnsavedChanges);
-        Assert.False(page.CanSaveDraft);
-        var list = Assert.IsType<ComboBox>(page.FindName("LstApprovedGames"));
-        var staged = Assert.IsType<ObservableCollection<ApprovedGameProfile>>(list.ItemsSource);
-        Assert.False(Assert.IsType<CheckBox>(page.FindName("ChkGameDetectionEnabled")).IsChecked);
-        Assert.NotSame(approved, Assert.Single(staged));
-        list.SelectedIndex = 0;
-        Assert.False(page.HasUnsavedChanges); // Merely reviewing a profile is not an edit.
-        Assert.IsType<TextBox>(page.FindName("TxtGameName")).Text = "Staged rename";
-        Assert.IsType<CheckBox>(page.FindName("ChkGameMicrophone")).IsChecked = true;
-        typeof(SettingsWindow).GetMethod("ApplyGameProfile_Click", hidden)!.Invoke(page, [page, new RoutedEventArgs()]);
-        Assert.Equal("Staged rename", Assert.Single(staged).Name);
-        Assert.True(staged[0].AllowMicrophone);
-        Assert.True(page.HasUnsavedChanges);
-        Assert.True(page.CanSaveDraft);
-        Assert.True(Assert.IsType<Button>(page.FindName("BtnSaveSettings")).IsEnabled);
-        Assert.Equal(approved.Id, Assert.IsType<ApprovedGameProfile>(list.SelectedItem).Id);
-        Assert.Equal("Synthetic approved game", settings.ApprovedGameProfiles[0].Name);
-        Assert.False(settings.ApprovedGameProfiles[0].AllowMicrophone);
-        bool cancelled = false;
-        page.CloseRequested += saved => { Assert.False(saved); cancelled = true; };
-        typeof(SettingsWindow).GetMethod("Cancel_Click", hidden)!.Invoke(page, [page, new RoutedEventArgs()]);
-        Assert.True(cancelled);
-        Assert.Equal(originalPreferences, JsonSerializer.Serialize(settings));
-        Assert.False(settings.GameDetectionEnabled);
-        Assert.False(settings.ApprovedGameProfiles[0].AllowMicrophone);
+        var context = (LocalClip.App.Views.Settings.SettingsContext)typeof(MainWindow).GetMethod("CreateSettingsContext", hidden)!.Invoke(window, null)!;
+        Assert.Same(vm.SettingsService, context.Service);
+        string originalProfiles = JsonSerializer.Serialize(vm.Settings.ApprovedGameProfiles);
+        bool originalDetection = vm.Settings.GameDetectionEnabled;
+        // This fixture's view model uses the real settings path: swap in an owned writer first.
+        var writerField = typeof(LocalClip.App.Services.AppSettingsService).GetField("_reviewedSave", hidden)!;
+        var realWriter = writerField.GetValue(vm.SettingsService);
+        int writes = 0;
+        writerField.SetValue(vm.SettingsService, new Action<AppSettings>(_ => writes++));
+        var page = new LocalClip.App.Views.Settings.SettingsView(context);
+        try
+        {
+            vm.SettingsService.Update(settings => settings.ApprovedGameProfiles = [approved]);
+            page.ShowCategory("Games");
+            var games = page.Page<LocalClip.App.Views.Settings.GamesPage>("Games");
+            var item = Assert.Single(((ItemsControl)games.FindName("GameProfilesList")).ItemsSource!
+                .Cast<LocalClip.App.Views.Settings.GameProfileItem>());
+            Assert.True(games.UpdateProfile(item, profile => profile with { Name = "Live rename", AllowMicrophone = true }, _ => { }));
+            Assert.Equal("Live rename", Assert.Single(vm.Settings.ApprovedGameProfiles).Name);
+            Assert.True(vm.Settings.ApprovedGameProfiles[0].AllowMicrophone);
+            Assert.False(vm.Settings.GameDetectionEnabled); // Automatic replay stays off until switched on.
+        }
+        finally
+        {
+            page.LeavePage();
+            vm.SettingsService.Update(settings =>
+            {
+                settings.ApprovedGameProfiles = JsonSerializer.Deserialize<List<ApprovedGameProfile>>(originalProfiles)!;
+                settings.GameDetectionEnabled = originalDetection;
+            });
+            vm.SettingsService.Flush(); // Pending writes go to the owned writer, never the profile.
+            writerField.SetValue(vm.SettingsService, realWriter);
+        }
+        Assert.True(writes > 0);
 
         var busy = typeof(MainViewModel).GetField("_gameAutomationBusy", hidden)!;
         var operation = typeof(MainViewModel).GetField("_gameOperationTask", hidden)!;

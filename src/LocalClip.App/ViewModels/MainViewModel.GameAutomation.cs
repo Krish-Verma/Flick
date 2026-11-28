@@ -62,7 +62,7 @@ public partial class MainViewModel
         _automaticReplaySession.RetryFailedGames();
         _gameReplayWaitingHint = "";
         string preferences = JsonSerializer.Serialize(new { _settings.GameDetectionEnabled, _settings.AutoStartReplayForGames,
-            _settings.ApprovedGameProfiles });
+            _settings.ApprovedGameProfiles, _settings.IgnoredGameExes });
         if (_appliedGamePreferences == preferences && !_gameStateUnavailable)
         {
             UpdateAutomaticReplayTimer();
@@ -128,6 +128,17 @@ public partial class MainViewModel
     }
 
     private async void GameTimerTick(object? sender, EventArgs e) => await RunAutomaticReplayTickAsync();
+
+    /// <summary>
+    /// Adds a recognised game to Settings → Games ("Detected games"). Writes only for a new game,
+    /// a new name or a day-old sighting, so a running game costs no settings writes.
+    /// </summary>
+    private void RecordDetectedGame(RecognizedGame game)
+    {
+        var history = DetectedGames.Record(_settings.DetectedGames, game, DateTime.UtcNow);
+        if (history == null) return;
+        _settingsService.TryUpdate(settings => settings.DetectedGames = history.ToList(), out _);
+    }
 
     private async Task RunAutomaticReplayTickAsync()
     {
@@ -225,7 +236,7 @@ public partial class MainViewModel
             _gameSuppressed.Clear(); _gameSuppressed.AddRange(retained);
         }
         var decision = AutoGameRecognizer.Evaluate(modes, profiles, foreground, checked((uint)Environment.ProcessId),
-            Environment.ProcessPath ?? "", _gameSuppressed);
+            Environment.ProcessPath ?? "", _gameSuppressed, _settings.IgnoredGameExes.ToArray());
         _lastGameDetectionReason = decision.Reason;
         _gameReplayWaitingHint = decision.Reason switch
         {
@@ -239,6 +250,7 @@ public partial class MainViewModel
         };
         PublishGameAutomation(decision.StatusText);
         if (decision.Reason != GameDetectionReason.Eligible || decision.Window == null || decision.Game is not { } game) return;
+        RecordDetectedGame(game);
         if (!_automaticReplaySession.CanTryGame(decision.Window.Process))
         {
             _gameReplayWaitingHint = "Start replay to retry";

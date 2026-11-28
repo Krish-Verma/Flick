@@ -1,0 +1,52 @@
+<local:SettingsPage x:Class="LocalClip.App.Views.Settings.AboutPage"
+                    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:LocalClip.App.Views.Settings"
+                    xmlns:components="clr-namespace:LocalClip.App.Views.Components">
+    <StackPanel x:Name="PageRoot">
+        <TextBlock Text="About" Style="{StaticResource Flick.Settings.PageTitle}"/>
+        <TextBlock Text="Version, privacy and licences." Style="{StaticResource Flick.Settings.Lede}"/>
+
+        <TextBlock Text="Flick" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowVersion" Title="Version" Help="Game clips that stay on this PC.">
+                    <StackPanel Orientation="Horizontal">
+                        <Image Style="{StaticResource Flick.Image.BrandMark}" Width="28" Height="28" Margin="0,0,10,0"
+                               VerticalAlignment="Center" AutomationProperties.Name="Flick"/>
+                        <TextBlock x:Name="TxtVersion" Style="{StaticResource Flick.Text.NumericStrong}" FontSize="14" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowPrivacy" Title="Privacy" Help="Everything stays on this PC. No account, no uploads, no ads.">
+                    <Button x:Name="BtnPrivacy" Content="Read more" Style="{StaticResource Flick.Button.Subtle}" Click="Privacy_Click"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowLicences" Title="Licences" Help="Flick is open source and builds on OBS Studio and FFmpeg.">
+                    <Button x:Name="BtnLicences" Content="View licences" Click="Licences_Click"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <TextBlock Text="Troubleshooting" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowLog" Title="Log file" Help="Problems Flick ran into and recovered from.">
+                    <Button x:Name="BtnOpenLog" Content="Open log" Style="{StaticResource Flick.Button.Subtle}" Click="OpenLog_Click"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowDiagnostics" Title="Diagnostics"
+                                       Help="A ZIP of recent recording details to attach to a bug report.">
+                    <Button x:Name="BtnExportDiagnostics" Content="Export…" Click="ExportDiagnostics_Click"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <TextBlock Text="App management" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowUninstall" Title="Uninstall Flick" Help="Your videos and exports are kept.">
+                    <Button x:Name="BtnUninstallFlick" Content="Uninstall…" Style="{StaticResource Flick.Button.Danger}"
+                            Click="UninstallFlick_Click"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+    </StackPanel>
+</local:SettingsPage>

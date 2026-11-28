@@ -60,21 +60,24 @@ internal static class TrayGlobalAssertions
             client.StateChanged += typeof(MainViewModel).GetMethod("OnHostStateChanged", Hidden)!.CreateDelegate<Action<string>>(vm);
             client.CaptureConfigured += typeof(MainViewModel).GetMethod("OnCaptureConfigured", Hidden)!.CreateDelegate<Action<CaptureEncodingProfile>>(vm);
 
-            // Actual edit/cancel handlers preserve the existing draft and release
-            // the transient suspension even without a keyboard-focus event.
-            var settings = new SettingsWindow(vm.Settings, () => vm.IsCaptureActive,
-                loadAudioEndpoints: _ => [], saveReviewedSettings: _ => throw new InvalidOperationException("No settings write authorized in fixture."),
-                applyWindowsStartup: (_, _) => throw new InvalidOperationException("No startup change authorized in fixture."),
-                readWindowsStartupStatus: _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Owned fixture"));
+            // A recording key chip suspends global shortcuts; hiding the window ends the
+            // recording and releases the suspension without changing the shortcut.
+            var context = (LocalClip.App.Views.Settings.SettingsContext)typeof(MainWindow)
+                .GetMethod("CreateSettingsContext", Hidden)!.Invoke(window, null)!;
+            var settings = new LocalClip.App.Views.Settings.SettingsView(context);
             Set(window, "_settingsPage", settings);
             settings.ShortcutEditingChanged += editing => keys.IsShortcutEditing = editing;
-            string chord = ((TextBox)settings.FindName("TxtToggleHotkey")).Text;
-            Invoke(settings, "ChangeShortcut_Click", new Button { Tag = "Toggle" }, new RoutedEventArgs());
+            settings.ShowCategory("Shortcuts");
+            var shortcuts = settings.Page<LocalClip.App.Views.Settings.ShortcutsPage>("Shortcuts");
+            var chip = (LocalClip.App.Views.Components.KeyChip)shortcuts.FindName("ChipToggleReplay");
+            string chord = vm.Settings.CaptureToggleHotkey;
+            chip.StartRecording();
             Assert.True(keys.IsShortcutEditing);
             Invoke(window, "PrepareWindowForBackground");
             Assert.False(keys.IsShortcutEditing);
-            Assert.Equal(chord, ((TextBox)settings.FindName("TxtToggleHotkey")).Text);
-            Assert.Equal(Visibility.Collapsed, ((StackPanel)settings.FindName("ShortcutEditor")).Visibility);
+            Assert.False(chip.IsRecording);
+            Assert.Equal(chord, chip.Chord);
+            Assert.Equal(chord, vm.Settings.CaptureToggleHotkey);
             Assert.False(vm.CaptureHost.IsRunning); // Hiding never starts capture by itself.
             Set(window, "_settingsPage", null); settings.LeavePage();
 

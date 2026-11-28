@@ -52,111 +52,61 @@ public partial class SettingsStagingTests
                     Volatile.Write(ref phase, name);
                     action();
                 }
-                RunPhase(nameof(ResourceUsageSettingsAssertions), ResourceUsageSettingsAssertions.Run);
                 RunPhase(nameof(CaptureStartupAssertions), CaptureStartupAssertions.Run);
                 RunPhase(nameof(TrayGlobalAssertions), TrayGlobalAssertions.Run);
                 Assert.Same(baselineMain, app.MainWindow);
                 RunPhase(nameof(BugAuditUiAssertions), BugAuditUiAssertions.Run);
                 Assert.Same(baselineMain, app.MainWindow);
                 RunPhase(nameof(LibraryMutationAssertions), () => LibraryMutationAssertions.Run(name => Volatile.Write(ref phase, "Library mutation: " + name)));
-                RunPhase(nameof(SettingsPersistenceAssertions), () => SettingsPersistenceAssertions.Run());
-                RunPhase(nameof(ShortcutCaptureAssertions), () => ShortcutCaptureAssertions.Run());
+                RunPhase(nameof(SettingsInstantApplyAssertions), SettingsInstantApplyAssertions.Run);
                 RunPhase(nameof(TrimHandleAssertions), () => TrimHandleAssertions.Run());
                 RunPhase(nameof(FlickHoverStyleAssertions), () => FlickHoverStyleAssertions.Run());
                 RunPhase(nameof(ScrollRoutingAssertions), () => ScrollRoutingAssertions.Run());
                 Volatile.Write(ref phase, "Existing settings and workspace assertions");
-                var settings = AppSettings.CreateDefault();
-                var page = new SettingsWindow(settings, () => false);
-                T Find<T>(string name) => (T)page.FindName(name);
-                void Invoke(string method, object sender) => typeof(SettingsWindow)
-                    .GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!
-                    .Invoke(page, new[] { sender, new RoutedEventArgs() });
-                Assert.Equal(Visibility.Collapsed, Find<Button>("BtnInstallUpdate").Visibility);
-                Assert.True(Find<Button>("BtnCheckUpdates").IsEnabled);
-                Assert.True(Find<CheckBox>("ChkPreviewUpdates").IsChecked);
-                Assert.True(Find<CheckBox>("ChkSoftwareFallback").IsChecked);
-                Assert.True(settings.AllowSoftwareFallback);
-                // Audio choices are staged, preserve exact process provenance,
-                // and never enable a microphone or commit live preferences.
-                var audioPreferences = new AppSettings { AudioMode = "Separated",
-                    GameAudioSource = new LocalClip.Core.Audio.AudioProcessIdentity(42, 123, @"C:\Synthetic\game.exe", "Generated game") };
-                typeof(SettingsWindow).GetMethod("PopulateAudio", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, new object[] { audioPreferences });
-                Assert.Equal("SystemFallback", settings.AudioMode);
-                var audioStaged = new AppSettings();
-                typeof(SettingsWindow).GetMethod("StageAudio", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, new object[] { audioStaged });
-                Assert.Equal("Separated", audioStaged.AudioMode);
-                Assert.Equal(audioPreferences.GameAudioSource, audioStaged.GameAudioSource);
-                Assert.False(audioStaged.EnableMicrophone);
-                Assert.Null(settings.GameAudioSource);
-                typeof(SettingsWindow).GetMethod("PopulateAudio", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(page, new object[] { settings });
-
-                // The actual WPF playback/microphone selectors stage exact
-                // Windows endpoint IDs without changing user settings or
-                // turning on a microphone before an explicit saved opt-in.
-                var outputPicker = Find<ComboBox>("CmbSystemAudioDevice");
-                var inputPicker = Find<ComboBox>("CmbMicrophoneDevice");
-                Assert.Equal("default", Assert.IsType<AudioEndpointChoice>(outputPicker.SelectedItem).Id);
-                Assert.Equal("default", Assert.IsType<AudioEndpointChoice>(inputPicker.SelectedItem).Id);
-                var outputChoices = AudioEndpointChoices.ForSelection(AudioEndpointFlow.Output, "test-output",
-                    new[] { new AudioEndpoint("test-output", "Test USB headphones", false) });
-                var inputChoices = AudioEndpointChoices.ForSelection(AudioEndpointFlow.Input, "test-input",
-                    new[] { new AudioEndpoint("test-input", "Test USB microphone", false) });
-                outputPicker.ItemsSource = outputChoices;
-                inputPicker.ItemsSource = inputChoices;
-                outputPicker.SelectedItem = outputChoices.First(x => x.Id == "test-output");
-                inputPicker.SelectedItem = inputChoices.First(x => x.Id == "test-input");
-                Find<CheckBox>("ChkMicrophone").IsChecked = true;
-                var endpointsStaged = AppSettings.CreateDefault();
-                typeof(SettingsWindow).GetMethod("StageAudio", BindingFlags.NonPublic | BindingFlags.Instance)!
-                    .Invoke(page, new object[] { endpointsStaged });
-                Assert.Equal("test-output", endpointsStaged.SystemAudioDeviceId);
-                Assert.Equal("test-input", endpointsStaged.MicrophoneDeviceId);
-                Assert.Equal("default", settings.SystemAudioDeviceId);
-                Assert.Equal("default", settings.MicrophoneDeviceId);
-                Assert.False(settings.EnableMicrophone);
-                Find<CheckBox>("ChkMicrophone").IsChecked = false;
-                typeof(SettingsWindow).GetMethod("PopulateAudio", BindingFlags.NonPublic | BindingFlags.Instance)!
-                    .Invoke(page, new object[] { settings });
-                // Exercise the actual disclosure template: its keyboard-focusable
-                // toggle must update the Expander and reveal/hide its content.
-                var disclosure = Find<Expander>("WebhookExpander");
-                disclosure.ApplyTemplate();
-                var header = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(
-                    disclosure.Template.FindName("HeaderSite", disclosure));
-                var disclosureContent = Assert.IsType<ContentPresenter>(
-                    disclosure.Template.FindName("ExpandSite", disclosure));
-                header.IsChecked = true;
-                DrainBindings();
-                Assert.True(disclosure.IsExpanded);
-                Assert.True(LocalClip.App.Services.FlickHoverFeedback.GetEnabled(header));
-                Assert.Equal(Visibility.Visible, disclosureContent.Visibility);
-                header.IsChecked = false;
-                DrainBindings();
-                Assert.False(disclosure.IsExpanded);
-                Assert.Equal(Visibility.Collapsed, disclosureContent.Visibility);
-                var toggle = Find<TextBox>("TxtToggleHotkey");
-                var save = Find<TextBox>("TxtSaveHotkey");
-                Assert.True(toggle.IsReadOnly);
-                Assert.True(save.IsReadOnly);
-                bool editing = false;
-                page.ShortcutEditingChanged += value => editing = value;
-                Invoke("ChangeShortcut_Click", new Button { Tag = "Toggle" });
-                Assert.True(editing);
-                Assert.Equal(Visibility.Visible, Find<StackPanel>("ShortcutEditor").Visibility);
-                Invoke("CancelShortcut_Click", page);
-                Assert.False(editing);
-                Assert.Equal("Ctrl+Shift+F9", toggle.Text);
-                Assert.Equal("Ctrl+Shift+F9", settings.CaptureToggleHotkey);
-                Find<ComboBox>("CmbNotificationTone").SelectedIndex = 1;
-                Find<CheckBox>("ChkSoftwareFallback").IsChecked = false;
-                bool closed = false;
-                page.CloseRequested += saved => { Assert.False(saved); closed = true; };
-                Invoke("Cancel_Click", page);
-                Assert.True(closed);
-                Assert.Equal("Chime", settings.ClipSavedSoundTone);
-                Assert.True(settings.AllowSoftwareFallback);
+                // Instant-apply Settings (Task 12): the production view over an isolated service.
+                using (var settingsFixture = new SettingsInstantApplyAssertions.Fixture())
+                {
+                    var settings = settingsFixture.Settings;
+                    settingsFixture.Context = new LocalClip.App.Views.Settings.SettingsContext(settingsFixture.Service)
+                    {
+                        LoadAudioEndpoints = _ => [],
+                    };
+                    var view = settingsFixture.View();
+                    view.ShowCategory("General");
+                    var general = view.Page<LocalClip.App.Views.Settings.GeneralPage>("General");
+                    T Find<T>(string name) => (T)general.FindName(name);
+                    Assert.Equal(Visibility.Collapsed, Find<Button>("BtnInstallUpdate").Visibility);
+                    Assert.True(Find<Button>("BtnCheckUpdates").IsEnabled);
+                    Assert.True(Find<CheckBox>("ChkPreviewUpdates").IsChecked);
+                    view.ShowCategory("Recording");
+                    Assert.True(((CheckBox)view.CurrentPage!.FindName("ChkSoftwareFallback")).IsChecked);
+                    Assert.True(settings.AllowSoftwareFallback);
+                    // Exercise the real Advanced disclosure template: its keyboard-focusable toggle
+                    // must update the Expander and reveal or hide its rows.
+                    view.ShowCategory("Sharing");
+                    var disclosure = (Expander)view.CurrentPage!.FindName("WebhookExpander");
+                    disclosure.ApplyTemplate();
+                    var header = Assert.IsType<System.Windows.Controls.Primitives.ToggleButton>(
+                        disclosure.Template.FindName("HeaderSite", disclosure));
+                    var disclosureContent = Assert.IsType<ContentPresenter>(
+                        disclosure.Template.FindName("ExpandSite", disclosure));
+                    header.IsChecked = true;
+                    DrainBindings();
+                    Assert.True(disclosure.IsExpanded);
+                    Assert.True(LocalClip.App.Services.FlickHoverFeedback.GetEnabled(header));
+                    Assert.Equal(Visibility.Visible, disclosureContent.Visibility);
+                    header.IsChecked = false;
+                    DrainBindings();
+                    Assert.False(disclosure.IsExpanded);
+                    Assert.Equal(Visibility.Collapsed, disclosureContent.Visibility);
+                    // The tone applies at once; there is no Cancel to undo it.
+                    view.ShowCategory("General");
+                    Find<ComboBox>("CmbNotificationTone").SelectedIndex = 1;
+                    Assert.Equal("Quiet", settings.ClipSavedSoundTone);
+                    view.LeavePage();
+                }
                 // No overlay/sound requested, even with a missing configured file.
-                using var notification = new FlickNotificationService(page.Dispatcher);
+                using var notification = new FlickNotificationService(app.Dispatcher);
                 notification.NotifySaved(30, false, false, "Custom", @"Z:\missing.wav");
                 Assert.False(FlickDialog.IsOpen);
 
@@ -560,7 +510,7 @@ public partial class SettingsStagingTests
                             Rect noBeforeScroll = ClientBounds(no), yesBeforeScroll = ClientBounds(yes);
                             consentBody.ScrollToBottom();
                             client.UpdateLayout();
-                            page.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
+                            client.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Render);
                             client.UpdateLayout();
                             Assert.True(consentBody.VerticalOffset > 0);
                             Assert.Equal(noBeforeScroll, ClientBounds(no));
@@ -604,11 +554,12 @@ public partial class SettingsStagingTests
                     PublishRecordingTest();
                     try
                     {
-                        typeof(MainWindow).GetMethod("OpenSettings", hidden)!.Invoke(window, null);
-                        var activeSettings = Assert.IsType<SettingsWindow>(typeof(MainWindow).GetField("_settingsPage", hidden)!.GetValue(window));
-                        var captureActive = Assert.IsType<Func<bool>>(typeof(SettingsWindow).GetField("_isCaptureActive", hidden)!.GetValue(activeSettings));
-                        Assert.True(captureActive()); // The real Settings callback recognizes the private test.
-                        typeof(MainWindow).GetMethod("CloseSettingsPage", hidden)!.Invoke(window, new object[] { false });
+                        typeof(MainWindow).GetMethod("OpenSettings", hidden)!.Invoke(window, new object?[] { null });
+                        var activeSettings = Assert.IsType<LocalClip.App.Views.Settings.SettingsView>(
+                            typeof(MainWindow).GetField("_settingsPage", hidden)!.GetValue(window));
+                        Assert.True(activeSettings.Context.IsCaptureActive()); // The real Settings callback recognizes the private test.
+                        typeof(MainWindow).GetMethod("CloseSettingsPage", hidden)!.Invoke(window, null);
+                        Assert.Null(typeof(MainWindow).GetField("_settingsPage", hidden)!.GetValue(window));
                         var stopMicrophone = typeof(MainWindow).GetMethod("StopCaptureForMicPrivacyAsync", hidden)!;
                         var stoppingMicrophone = Assert.IsAssignableFrom<Task>(stopMicrophone.Invoke(window, null));
                         Assert.True(testCancellation.IsCancellationRequested);

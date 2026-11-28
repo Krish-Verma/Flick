@@ -1,0 +1,112 @@
+<local:SettingsPage x:Class="LocalClip.App.Views.Settings.GeneralPage"
+                    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:LocalClip.App.Views.Settings"
+                    xmlns:components="clr-namespace:LocalClip.App.Views.Components">
+    <StackPanel x:Name="PageRoot">
+        <TextBlock Text="General" Style="{StaticResource Flick.Settings.PageTitle}"/>
+        <TextBlock Text="Startup, notifications and updates." Style="{StaticResource Flick.Settings.Lede}"/>
+
+        <TextBlock Text="Startup" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowStartWithWindows" Title="Start with Windows" Help="Opens Flick when you sign in.">
+                    <CheckBox x:Name="ChkStartWithWindows" Style="{StaticResource Flick.Toggle}"
+                              Checked="StartWithWindows_Changed" Unchecked="StartWithWindows_Changed"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowStartMinimized" Title="Start in the tray"
+                                       Help="Flick opens hidden and minimizing sends it back to the tray.">
+                    <CheckBox x:Name="ChkStartMinimized" Style="{StaticResource Flick.Toggle}"
+                              Checked="StartMinimized_Changed" Unchecked="StartMinimized_Changed"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowKeepReplayReady" Title="Keep replay ready in the background"
+                                       Help="Starts replay from your saved source when Flick runs in the tray.">
+                    <CheckBox x:Name="ChkKeepReplayReadyInBackground" Style="{StaticResource Flick.Toggle}"
+                              Checked="KeepReplayReady_Changed" Unchecked="KeepReplayReady_Changed"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <TextBlock Text="Notifications" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowClipSavedOverlay" Title="Show clip saved"
+                                       Help="A small notice in the corner, with Copy for Discord.">
+                    <CheckBox x:Name="ChkClipSavedOverlay" Style="{StaticResource Flick.Toggle}"
+                              Checked="ClipSavedOverlay_Changed" Unchecked="ClipSavedOverlay_Changed"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowClipSavedSound" Title="Play a sound" Help="Plays after the clip is safely saved.">
+                    <CheckBox x:Name="ChkClipSavedSound" Style="{StaticResource Flick.Toggle}"
+                              Checked="ClipSavedSound_Changed" Unchecked="ClipSavedSound_Changed"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowSoundTone" Title="Sound" Help="Preview plays the sound and shows the notice.">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnPreviewNotification" Content="Preview" Style="{StaticResource Flick.Button.Subtle}"
+                                Margin="0,0,8,0" Click="PreviewNotification_Click"/>
+                        <ComboBox x:Name="CmbNotificationTone" Style="{StaticResource Flick.ComboBox}" Width="180"
+                                  SelectionChanged="NotificationTone_SelectionChanged">
+                            <ComboBoxItem Content="Minimal chime"/>
+                            <ComboBoxItem Content="Quiet tone"/>
+                            <ComboBoxItem Content="Custom sound"/>
+                        </ComboBox>
+                    </StackPanel>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowCustomSound" Title="Custom sound" Help="No sound chosen">
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnResetSound" Content="Reset" Style="{StaticResource Flick.Button.Subtle}" Margin="0,0,8,0"
+                                Click="ResetSound_Click" AutomationProperties.Name="Reset sound"/>
+                        <Button x:Name="BtnChooseSound" Content="Choose WAV…" Click="ChooseSound_Click"/>
+                    </StackPanel>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowFailureSound" Title="Failure sound" Help="A different sound when a clip can't be saved.">
+                    <CheckBox x:Name="ChkFailureSound" Style="{StaticResource Flick.Toggle}"
+                              Checked="FailureSound_Changed" Unchecked="FailureSound_Changed"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <TextBlock Text="Display" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowShowResourceUsage" Title="Show RAM and CPU"
+                                       Help="Shown in the title bar. Turning it off stops the sampling.">
+                    <CheckBox x:Name="ChkShowResourceUsage" Style="{StaticResource Flick.Toggle}"
+                              AutomationProperties.Name="Show RAM and CPU"
+                              Checked="ShowResourceUsage_Changed" Unchecked="ShowResourceUsage_Changed"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <TextBlock Text="Software updates" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowUpdates" Title="Flick" Help="Updates download only when you choose.">
+                    <components:SettingRow.Detail>
+                        <components:HorizonBand x:Name="UpdateProgress" Visibility="Collapsed"
+                                                AutomationProperties.Name="Update download progress"/>
+                    </components:SettingRow.Detail>
+                    <StackPanel Orientation="Horizontal">
+                        <Button x:Name="BtnCancelUpdate" Content="Cancel" Style="{StaticResource Flick.Button.Subtle}" Margin="0,0,8,0"
+                                Visibility="Collapsed" Click="CancelUpdate_Click"/>
+                        <Button x:Name="BtnCheckUpdates" Content="Check for updates" Click="CheckUpdates_Click"/>
+                        <Button x:Name="BtnDownloadUpdate" Content="Download update" Style="{StaticResource Flick.Button.Primary}"
+                                Margin="8,0,0,0" Visibility="Collapsed" Click="DownloadUpdate_Click"/>
+                        <Button x:Name="BtnInstallUpdate" Content="Install and restart" Style="{StaticResource Flick.Button.Primary}"
+                                Margin="8,0,0,0" Visibility="Collapsed" Click="InstallUpdate_Click"/>
+                    </StackPanel>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowPreviewUpdates" Title="Preview releases" Help="New features early. They may be less polished.">
+                    <CheckBox x:Name="ChkPreviewUpdates" Style="{StaticResource Flick.Toggle}"
+                              Checked="PreviewUpdates_Changed" Unchecked="PreviewUpdates_Changed"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowReleaseNotes" Title="Release notes">
+                    <Button x:Name="BtnReleaseNotes" Content="Release notes" Style="{StaticResource Flick.Button.Subtle}"
+                            Click="UpdateReleaseNotes_Click"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <Button x:Name="BtnRestoreDefaults" Content="Restore defaults" Style="{StaticResource Flick.Settings.Footer}"
+                Click="RestoreDefaults_Click"/>
+    </StackPanel>
+</local:SettingsPage>

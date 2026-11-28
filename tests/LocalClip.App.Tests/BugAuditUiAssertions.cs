@@ -57,27 +57,38 @@ internal static class BugAuditUiAssertions
         using var entered = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         int reads = 0;
-        var page = new SettingsWindow(new AppSettings(), () => false,
-            loadAudioEndpoints: _ => {
+        using var fixture = new SettingsInstantApplyAssertions.Fixture();
+        fixture.Context = new LocalClip.App.Views.Settings.SettingsContext(fixture.Service)
+        {
+            LoadAudioEndpoints = _ =>
+            {
                 Interlocked.Increment(ref reads); entered.Set();
                 if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Owned device read was not released.");
                 return Array.Empty<AudioEndpoint>();
-            }, saveReviewedSettings: _ => throw new InvalidOperationException("No profile write in fixture"),
-            applyWindowsStartup: (_, _) => throw new InvalidOperationException("No startup write in fixture"),
-            readWindowsStartupStatus: _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Owned fixture"));
+            },
+            ApplyWindowsStartup = (_, _) => throw new InvalidOperationException("No startup write in fixture"),
+        };
+        var view = fixture.View();
         try
         {
-            var work = (Task)Invoke(page, "RefreshAudioDevicesAsync")!;
+            view.ShowCategory("Audio"); // Showing the page starts the read-only device refresh.
+            var page = view.Page<LocalClip.App.Views.Settings.AudioPage>("Audio");
             Assert.True(entered.Wait(TimeSpan.FromSeconds(2)));
             Assert.False(((Button)page.FindName("BtnRefreshAudioDevices")).IsEnabled);
-            page.LeavePage(); // Manage folders retains and later reattaches this exact page.
-            release.Set(); Pump(work);
-            Assert.True(((Button)page.FindName("BtnRefreshAudioDevices")).IsEnabled);
+            view.ShowCategory("General"); // Leaving the page invalidates the pending read.
+            release.Set();
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            while (!((Button)page.FindName("BtnRefreshAudioDevices")).IsEnabled)
+            {
+                if (timer.Elapsed > TimeSpan.FromSeconds(8)) throw new TimeoutException("Refresh never released its button.");
+                Application.Current.Dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle);
+                Thread.Sleep(1);
+            }
             int before = reads;
-            Pump((Task)Invoke(page, "RefreshAudioDevicesAsync")!);
+            Pump(page.RefreshDevicesAsync());
             Assert.True(reads > before);
         }
-        finally { release.Set(); page.LeavePage(); }
+        finally { release.Set(); view.LeavePage(); }
     }
 
     private static void PreviewOriginAndPromptDefault()

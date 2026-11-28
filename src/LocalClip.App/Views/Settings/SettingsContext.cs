@@ -1,0 +1,85 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading.Tasks;
+using LocalClip.App.Hotkeys;
+using LocalClip.App.Services;
+using LocalClip.App.ViewModels;
+using LocalClip.Core.Audio;
+using LocalClip.Core.Models;
+
+namespace LocalClip.App.Views.Settings;
+
+/// <summary>
+/// Everything the Settings pages need from the running app. Every change goes through
+/// <see cref="Service"/> (instant apply, spec 12); the shell reacts to its Changed event.
+/// Tests build one with an isolated service and fakes, and leave <see cref="ViewModel"/> null.
+/// </summary>
+public sealed class SettingsContext
+{
+    public SettingsContext(AppSettingsService service)
+    {
+        Service = service ?? throw new ArgumentNullException(nameof(service));
+    }
+
+    public AppSettingsService Service { get; }
+    public AppSettings Settings => Service.Current;
+
+    /// <summary>True while a page's own change is being applied, so the view doesn't reload the page under it.</summary>
+    public bool IsPageApplying { get; private set; }
+
+    /// <summary>The pages' single write path: <see cref="AppSettingsService.TryUpdate"/>, marked as the page's own change.</summary>
+    public bool TryUpdate(Action<AppSettings> change, out string error)
+    {
+        bool outer = IsPageApplying;
+        IsPageApplying = true;
+        try { return Service.TryUpdate(change, out error); }
+        finally { IsPageApplying = outer; }
+    }
+
+    /// <summary>The shell's view model (capture sources, linked folders, library games). Null in isolated tests.</summary>
+    public MainViewModel? ViewModel { get; init; }
+    public StorageService? Storage { get; init; }
+
+    /// <summary>Replay or a recording test owns the helper (main's _isCaptureActive callback).</summary>
+    public Func<bool> IsCaptureActive { get; init; } = () => false;
+    /// <summary>"Off", "Starting", "Buffering", "Armed"…, for the "Changes apply next time replay starts." note.</summary>
+    public Func<string> CaptureStatus { get; init; } = () => "Off";
+    public Func<Task<TargetList>>? LoadAudioSources { get; init; }
+    public Func<AudioEndpointFlow, IReadOnlyList<AudioEndpoint>> LoadAudioEndpoints { get; init; } = WindowsAudioEndpointEnumerator.Enumerate;
+    public Action<bool, bool> ApplyWindowsStartup { get; init; } = WindowsStartupRegistration.Apply;
+    public Func<bool, WindowsStartupStatus> ReadWindowsStartupStatus { get; init; } = WindowsStartupRegistration.ReadStatus;
+    /// <summary>Per-chord registration failures after the last hotkey change (Task 9's HotkeyManager results).</summary>
+    public Func<IReadOnlyList<HotkeyRegistrationFailure>> HotkeyFailures { get; init; } = () => Array.Empty<HotkeyRegistrationFailure>();
+    /// <summary>Games of saved clips (ClipMetadata.GameExe, GameName) for the Detected games list.</summary>
+    public Func<IEnumerable<(string Exe, string Name)>> LibraryGames { get; init; } = () => [];
+    /// <summary>Asks before a change stops live replay (privacy: turning the microphone off). Tests answer it.</summary>
+    public Func<string, string, bool> Confirm { get; init; } = (message, title) =>
+        FlickDialog.Show(message, title, System.Windows.MessageBoxButton.YesNo, System.Windows.MessageBoxImage.Warning,
+            System.Windows.MessageBoxResult.No) == System.Windows.MessageBoxResult.Yes;
+    /// <summary>Clears the hover-preview cache; returns the bytes freed. Null hides the row's action.</summary>
+    public Func<Task<long>>? ClearCache { get; init; }
+    /// <summary>Picks an .exe for "Add a game Flick missed". Tests return a path.</summary>
+    public Func<string?> PickGameExecutable { get; init; } = () =>
+    {
+        var picker = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Choose the game's .exe", Filter = "Programs (*.exe)|*.exe", CheckFileExists = true, Multiselect = false
+        };
+        return picker.ShowDialog() == true ? picker.FileName : null;
+    };
+    /// <summary>Picks a folder (clips, exports, linked folders). Tests return a path.</summary>
+    public Func<string, string, string?> PickFolder { get; init; } = (title, start) =>
+    {
+        using var dialog = new System.Windows.Forms.FolderBrowserDialog
+        {
+            Description = title, UseDescriptionForTitle = true, SelectedPath = start
+        };
+        return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK ? dialog.SelectedPath : null;
+    };
+
+    /// <summary>Library games from the view model's clips (exe file name and game name).</summary>
+    public static IEnumerable<(string Exe, string Name)> GamesOf(IEnumerable<ClipMetadata> clips) =>
+        clips.Where(clip => !string.IsNullOrWhiteSpace(clip.GameExe) && !string.IsNullOrWhiteSpace(clip.GameName))
+            .Select(clip => (clip.GameExe, clip.GameName));
+}

@@ -143,4 +143,32 @@ public sealed class StorageService
         }
         finally { _capGate.Release(); }
     }
+
+    /// <summary>
+    /// Settings → Storage "Clear cache": deletes the hover-preview strips (rebuilt while idle),
+    /// off the UI thread. Clip thumbnails, the library index and settings are never touched.
+    /// Returns the bytes freed.
+    /// </summary>
+    public Task<long> ClearPreviewCacheAsync() => Task.Run(() =>
+    {
+        long freed = 0;
+        string sprites = Path.Combine(_dataRoot, "sprites");
+        try
+        {
+            if (!Directory.Exists(sprites)) return 0L;
+            foreach (var file in new DirectoryInfo(sprites).EnumerateFiles("*.jpg"))
+            {
+                try
+                {
+                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    long length = file.Length;
+                    file.Delete();
+                    freed += length;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { /* In use: kept. */ }
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        return freed;
+    });
 }

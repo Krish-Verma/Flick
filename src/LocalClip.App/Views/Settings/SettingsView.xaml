@@ -1,0 +1,91 @@
+<UserControl x:Class="LocalClip.App.Views.Settings.SettingsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             MinHeight="0" MinWidth="0"
+             Background="Transparent"
+             Foreground="{DynamicResource Flick.Brush.Text1}"
+             FontFamily="{StaticResource Flick.Font.Text}"
+             FontSize="{StaticResource Flick.FontSize.Body}"
+             UseLayoutRounding="True" SnapsToDevicePixels="True"
+             KeyDown="Settings_KeyDown">
+    <UserControl.Resources>
+        <Style x:Key="NavIcon" TargetType="{x:Type ContentControl}" BasedOn="{StaticResource Flick.Icon}">
+            <Setter Property="Margin" Value="0,0,10,0"/>
+        </Style>
+    </UserControl.Resources>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="220"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Section list (prototype .nav): fixed; only the page scrolls. -->
+        <DockPanel Grid.Column="0" Margin="12,20,12,20" LastChildFill="False">
+            <Button x:Name="BtnSettingsBack" DockPanel.Dock="Top" Style="{StaticResource Flick.Button.Subtle}"
+                    HorizontalAlignment="Left" Padding="8,0,12,0" Margin="0,0,0,12" Click="Back_Click"
+                    ToolTip="Back to clips (Esc)" AutomationProperties.Name="Back to clips">
+                <StackPanel Orientation="Horizontal">
+                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Back}" Margin="0,0,6,0"/>
+                    <TextBlock Text="Clips"/>
+                </StackPanel>
+            </Button>
+            <StackPanel x:Name="SettingsNavigation" DockPanel.Dock="Top" AutomationProperties.Name="Settings sections"
+                        KeyboardNavigation.DirectionalNavigation="Cycle">
+                <RadioButton x:Name="NavRecording" Tag="Recording" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Record}"/>
+                        <TextBlock Text="Recording"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavGames" Tag="Games" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Gamepad}"/>
+                        <TextBlock Text="Games"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavAudio" Tag="Audio" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Mic}"/>
+                        <TextBlock Text="Audio"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavShortcuts" Tag="Shortcuts" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Key}"/>
+                        <TextBlock Text="Shortcuts"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavStorage" Tag="Storage" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Disk}"/>
+                        <TextBlock Text="Storage"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavSharing" Tag="Sharing" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Share}"/>
+                        <TextBlock Text="Sharing"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavGeneral" Tag="General" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.App}"/>
+                        <TextBlock Text="General"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavAbout" Tag="About" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Info}"/>
+                        <TextBlock Text="About"/>
+                    </StackPanel>
+                </RadioButton>
+            </StackPanel>
+        </DockPanel>
+
+        <ScrollViewer x:Name="SettingsScroll" Grid.Column="1" Focusable="False"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <ContentControl x:Name="PageHost" Margin="40,28,40,40" MaxWidth="680" HorizontalAlignment="Left"
+                            HorizontalContentAlignment="Stretch" Focusable="False" IsTabStop="False"/>
+        </ScrollViewer>
+    </Grid>
+</UserControl>
