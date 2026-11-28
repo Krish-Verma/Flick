@@ -27,7 +27,7 @@ public partial class MainViewModel
     private bool _undoingTrim;
     public Func<bool>? ConfirmDiscardEditorChanges { get; set; }
     public ObservableCollection<string> GameGroups { get; } = ["All Games"];
-    public IReadOnlyList<string> LibrarySortChoices { get; } = new[] { "Newest", "Oldest", "Game", "Title", "Recently Exported" };
+    public IReadOnlyList<string> LibrarySortChoices { get; } = new[] { "Newest", "Oldest", "Longest", "Game", "Title", "Recently Exported" };
     public IReadOnlyList<string> LibraryPeriodChoices { get; } = new[] { "Any time", "7 days", "30 days" };
     public string LibraryPeriod { get => _libraryPeriod; set { if (!LibraryPeriodChoices.Contains(value)) return; _libraryPeriod = value; OnPropertyChanged(); ApplyFilter(); } }
     public ObservableCollection<RecentClipExport> RecentExports { get; } = [];

@@ -6,9 +6,9 @@ using System.Windows.Media;
 using Brush = System.Windows.Media.Brush;
 using SystemColors = System.Windows.SystemColors;
 
-namespace LocalClip.App;
+namespace LocalClip.App.Views;
 
-public partial class MainWindow
+public partial class EditorView
 {
     private static readonly string[] SharePaletteKeys = ["ShareSurface", "ShareTile", "SharePreview", "Canvas",
         "Surface", "Raised", "Hover", "TextPrimary", "TextSecondary", "TextMuted", "Accent", "Border", "Divider",
@@ -84,7 +84,7 @@ public partial class MainWindow
         UpdateEditorContextHeight();
     }
 
-    private void UpdateShareActionStyles()
+    internal void UpdateShareActionStyles()
     {
         if (_vm == null || BtnShareCopyFile == null || BtnExport == null) return;
         bool ready = _vm.ShareCanCopy;

@@ -130,6 +130,10 @@ public sealed class ShareService : IDisposable
         }
     }
 
+    /// <summary>The prepared share file when it is current for <paramref name="targetMb"/> (no export).</summary>
+    public bool TryGetReady(ClipMetadata clip, int targetMb, out string path) =>
+        ReadyShareFile.TryGet(clip, targetMb, out path, _settings().ExportsFolder);
+
     /// <summary>Returns the ready share file, exporting first when it is missing or stale.</summary>
     public async Task<string?> EnsureShareFileAsync(ClipMetadata clip, int targetMb,
         IProgress<ExportProgress>? progress = null, CancellationToken cancellationToken = default)

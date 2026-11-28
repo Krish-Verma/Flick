@@ -214,8 +214,9 @@ public partial class SettingsStagingTests
                         updateCaptureUi.Invoke(window, null);
                     }
                     var healthStatus = Assert.IsType<TextBlock>(window.FindName("TxtHealthStatus"));
-                    var captureStatus = Assert.IsType<TextBlock>(window.FindName("TxtCaptureStatus"));
-                    var captureDot = Assert.IsType<System.Windows.Shapes.Ellipse>(window.FindName("CaptureStateDot"));
+                    // The capture status moved into the title bar's status pill (Task 10).
+                    var captureStatus = ShellParts.PillPart<TextBlock>(window, "TxtCaptureStatus");
+                    var captureDot = ShellParts.PillPart<System.Windows.Shapes.Ellipse>(window, "CaptureStateDot");
                     void AssertSavePresentation(ReplaySaveState stage, string text, string tone, string diagnosticText)
                     {
                         PublishHealth();
@@ -363,9 +364,12 @@ public partial class SettingsStagingTests
                         pendingStop.TrySetResult(true);
                     }
 
-                    var healthButton = Assert.IsType<Button>(window.FindName("BtnRecordingHealth"));
+                    // Recording health opens from the status pill's menu (Task 10).
+                    var pillMenu = Assert.IsType<ContextMenu>(window.FindResource("PillMenu"));
+                    var healthItem = Assert.Single(pillMenu.Items.OfType<MenuItem>(), item => Equals(item.Header, "Recording health"));
+                    Assert.Same(pillMenu, ShellParts.Pill(window).ContextMenu);
                     var healthPanel = Assert.IsType<Border>(window.FindName("RecordingHealthPanel"));
-                    healthButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    healthItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                     Assert.Equal(Visibility.Visible, healthPanel.Visibility);
                     Assert.Equal(KeyboardNavigationMode.Cycle, KeyboardNavigation.GetTabNavigation(healthPanel));
 
@@ -414,8 +418,8 @@ public partial class SettingsStagingTests
                         "The fixed Close and Export Diagnostics controls must remain accessible while these details scroll."));
                     vm.CaptureStatus = "Faulted";
                     PublishHealth();
-                    typeof(MainWindow).GetField("_layoutMode", hidden)!.SetValue(window, LocalClip.Core.Rules.WorkspaceLayoutMode.Compact);
-                    typeof(MainWindow).GetMethod("ShowCompactEditor", hidden)!.Invoke(window, null);
+                    // The editor fills the content host; health must still fit above it at the minimum size.
+                    typeof(MainWindow).GetMethod("ShowContent", hidden)!.Invoke(window, new[] { ShellParts.Content("Editor") });
                     var client = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
                     Rect ClientBounds(FrameworkElement element) => element.TransformToAncestor(client)
                         .TransformBounds(new Rect(element.RenderSize));
@@ -713,6 +717,7 @@ public partial class SettingsStagingTests
                     RunPhase(nameof(LibraryLifecycleAssertions), () => LibraryLifecycleAssertions.Run(window, vm));
                     RunPhase(nameof(ThumbnailOperationAssertions), () => ThumbnailOperationAssertions.Run(vm));
                     RunPhase(nameof(SharePresentationAssertions), () => SharePresentationAssertions.AssertStaleNotificationsAndSamePathRepair(window, vm));
+                    RunPhase(nameof(ShellAssertions), () => ShellAssertions.Run(window, vm));
                     RunPhase(nameof(ResourceSamplingAssertions), () => ResourceSamplingAssertions.RunLastAndDispose(vm));
                 }
                 finally { vm.Dispose(); }

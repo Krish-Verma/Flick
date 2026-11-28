@@ -99,7 +99,7 @@ internal static class SharePresentationAssertions
             File.WriteAllBytes(original, [1, 2, 3, 4]); // State-only sentinel; no codec claim.
             second.OriginalFilePath = original;
             second.ThumbnailPath = original; // Existing path prevents starting a decoder.
-            var export = (Button)window.FindName("BtnExport");
+            var export = ShellParts.EditorPart<Button>(window, "BtnExport");
             void RefreshAvailability()
             {
                 second.RefreshAvailability();
@@ -126,7 +126,7 @@ internal static class SharePresentationAssertions
             for (int pass = 0; pass < 3; pass++)
                 dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle, CancellationToken.None, TimeSpan.FromSeconds(2));
             Assert.Equal("", vm.ShareStatusSummary);
-            Assert.Equal(System.Windows.Visibility.Collapsed, ((Grid)window.FindName("ShareStatusRow")).Visibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, ShellParts.EditorPart<Grid>(window, "ShareStatusRow").Visibility);
             vm.ExportStatusMessage = "Post failed: synthetic destination failure";
             Assert.Contains("Post failed", vm.ShareStatusSummary);
             vm.ExportStatusMessage = "File copied · paste into Discord";
@@ -140,19 +140,21 @@ internal static class SharePresentationAssertions
             Assert.Contains("Details", vm.ShareStatusSummary);
             Assert.True(vm.ShareStatusSummary.Length < 130);
             Assert.Equal(completeFailure, vm.ExportStatusMessage); // Details keeps the complete cause/recovery.
-            Assert.Equal(vm.ShareStatusSummary, ((TextBlock)window.FindName("TxtShareExportStatus")).Text);
-            var more = (Button)window.FindName("ShareMoreButton");
+            // The share card moved with main's editor into the shell's EditorView (Task 10).
+            var editor = ShellParts.Editor(window);
+            Assert.Equal(vm.ShareStatusSummary, ((TextBlock)editor.FindName("TxtShareExportStatus")).Text);
+            var more = (Button)editor.FindName("ShareMoreButton");
             more.ContextMenu.PlacementTarget = more;
             for (int pass = 0; pass < 3; pass++)
                 dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle, CancellationToken.None, TimeSpan.FromSeconds(2));
             Assert.Same(vm, more.ContextMenu.DataContext);
             Assert.False(more.ContextMenu.IsOpen); // Inspecting More never posts or opens a native popup.
 
-            var cap = (ComboBox)window.FindName("CmbExportCap");
-            var custom = (TextBox)window.FindName("TxtCustomMb");
+            var cap = (ComboBox)editor.FindName("CmbExportCap");
+            var custom = (TextBox)editor.FindName("TxtCustomMb");
             int selectedCap = cap.SelectedIndex, appliedCap = vm.TargetSizeMb;
             string customBefore = custom.Text;
-            var updatingCap = typeof(MainWindow).GetField("_updatingExportCap", Private)!;
+            var updatingCap = ShellParts.EditorField("_updatingExportCap");
             try
             {
                 const string globalStatus = "Recording health fixture: preserve unrelated status.";
@@ -161,7 +163,7 @@ internal static class SharePresentationAssertions
                 foreach (string invalid in new[] { "0", "251", "not a number" })
                 {
                     custom.Text = invalid;
-                    typeof(MainWindow).GetMethod("BtnExport_Click", Private)!.Invoke(window, [export, new RoutedEventArgs()]);
+                    ShellParts.CallEditor(window, "BtnExport_Click", export, new RoutedEventArgs());
                     Assert.Equal(invalid, custom.Text); // Preserve the owner's draft for correction.
                     Assert.Contains("1 to 250", vm.ExportStatusMessage);
                     Assert.Equal(globalStatus, vm.StatusDetails); // Share validation stays local to its card.
@@ -175,11 +177,13 @@ internal static class SharePresentationAssertions
                 int defaultCap = vm.Settings.DiscordTargetSizeMb;
                 int recentCap = defaultCap == 15 ? 17 : 15;
                 Set("_targetSizeMb", recentCap); custom.Text = recentCap.ToString();
-                Assert.True((bool)typeof(MainWindow).GetMethod("TryApplyCustomSize", Private)!.Invoke(window, null)!);
+                Assert.True((bool)ShellParts.CallEditor(window, "TryApplyCustomSize")!);
                 Assert.Equal(recentCap, vm.TargetSizeMb); Assert.Equal(defaultCap, vm.Settings.DiscordTargetSizeMb);
                 Assert.Equal(globalStatus, vm.StatusDetails);
-                var layer = (System.Windows.Controls.Border)window.FindName("EditorContextLayer");
-                var panel = (System.Windows.Controls.Border)window.FindName("SharePanel");
+                var layer = (System.Windows.Controls.Border)editor.FindName("EditorContextLayer");
+                var panel = (System.Windows.Controls.Border)editor.FindName("SharePanel");
+                // The shell routes Escape to the editor while it shows; the window's handler still sees it first.
+                ShellParts.SetRoutedContent(window, "Editor");
                 Visibility layerBefore = layer.Visibility, panelBefore = panel.Visibility;
                 try
                 {
@@ -203,9 +207,9 @@ internal static class SharePresentationAssertions
             }
             finally
             {
-                updatingCap.SetValue(window, true);
+                updatingCap.SetValue(editor, true);
                 try { cap.SelectedIndex = selectedCap; custom.Text = customBefore; }
-                finally { updatingCap.SetValue(window, false); }
+                finally { updatingCap.SetValue(editor, false); }
             }
         }
         finally

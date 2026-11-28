@@ -9,13 +9,10 @@ using LocalClip.App.Views.Components;
 using LocalClip.Core.Models;
 using LocalClip.Core.Rules;
 
-namespace LocalClip.App;
+namespace LocalClip.App.Views;
 
-public partial class MainWindow
+public partial class EditorView
 {
-    private bool ConfirmDiscardOrganization() => !_vm.HasUnsavedOrganization || FlickDialog.Show(
-        "Clip details have not been saved. Discard those changes?", "Unsaved clip details",
-        MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
     private void SaveOrganization_Click(object sender, RoutedEventArgs e) => _vm.SaveOrganization();
     private void ToggleFavorite_Click(object sender, RoutedEventArgs e) => _vm.ToggleFavorite();
     private bool _selectingRecentExport;
@@ -79,7 +76,7 @@ public partial class MainWindow
     private void TrimTimeline_SeekRequested(object? sender, TrimSeekEventArgs e) => SeekOriginal(e.Seconds);
     private bool HandleEditorShortcut(KeyEventArgs e)
     {
-        if (_vm.SelectedClip == null || !TrimPanel.IsVisible || ClipLibraryPanel.IsKeyboardFocusWithin || Keyboard.FocusedElement is TextBoxBase or PasswordBox or ComboBox or Slider or Thumb) return false;
+        if (_vm.SelectedClip == null || !TrimPanel.IsVisible || Keyboard.FocusedElement is TextBoxBase or PasswordBox or ComboBox or Slider or Thumb) return false;
         if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Z) { UndoTrim_Click(this, new()); return true; }
         if (Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Control)) return false;
         switch (e.Key)

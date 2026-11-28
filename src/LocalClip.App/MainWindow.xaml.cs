@@ -23,9 +23,23 @@ using LocalClip.Core.Media;
 using LocalClip.Core.Updates;
 using LocalClip.App.Views.Components;
 using System.Threading;
+using Brush = System.Windows.Media.Brush;
+using Brushes = System.Windows.Media.Brushes;
+using Colors = System.Windows.Media.Colors;
+using Point = System.Windows.Point;
+using Image = System.Windows.Controls.Image;
 
 namespace LocalClip.App;
 
+/// <summary>What the shell's content host shows (spec 5.1).</summary>
+internal enum ShellContent { Shelf, Editor, Settings }
+
+/// <summary>
+/// The Flick 1.1 shell (spec 5.1): custom title bar, horizon band, banners and one content
+/// host for the Shelf, the Editor (main's editor, interim until Task 11) and Settings (main's
+/// SettingsWindow page, interim until Task 12). Tray, hotkeys, replay routing, Recording
+/// health, quit and update installation are unchanged from main.
+/// </summary>
 public partial class MainWindow : Window
 {
     private readonly MainViewModel _vm;
@@ -39,35 +53,34 @@ public partial class MainWindow : Window
     private readonly System.Collections.Generic.Dictionary<TrayIconState, System.Drawing.Icon> _trayStateIcons = new();
     private TrayIconState? _trayIconState;
     private readonly FlickNotificationService _notificationService;
+    private readonly SpriteService _sprites;
+    private readonly ShelfViewModel _shelf;
     private bool _trayHintShown;
-    private readonly DispatcherTimer _playerTimer;
     private SettingsWindow? _settingsPage;
     private ConnectedFoldersWindow? _foldersPage;
     private bool _foldersReturnToSettings;
     private bool _settingsMicrophoneWasEnabled;
     private string _settingsAudioSnapshot = "";
-    private bool _isDraggingSlider = false;
     private bool _isRealClosing = false;
-    private System.Windows.Point? _shareDragStart;
-    private bool _updatingExportCap;
-    private enum PlayerView { Original, Exported, LocalCopy, AudioMix }
-    private PlayerView _playerView = PlayerView.Original;
-    private double _previewOriginalStartSeconds;
-    private CancellationTokenSource? _previewCancellation;
-    private bool _previewWasReencoded;
-    private bool _playerIsPlaying;
-    private WorkspaceLayoutMode _layoutMode = WorkspaceLayoutMode.Split;
-    private bool _layoutInitialized;
-    private bool _compactShowingEditor;
-    private bool _initialLayoutApplied;
-    // Only the currently selected small poster is unloaded while hidden; the
-    // clip library and editing model are preserved for instant tray restoration.
+    private ShellContent _content = ShellContent.Shelf;
+    private ShellContent _clipView = ShellContent.Shelf;
+    // The view model starts "present" (fixtures never show the window); background work
+    // starts only once the window is actually on screen.
+    private bool _windowPresent = true;
+    private bool _backgroundWorkRunning;
+    private string _trayText = "";
+    private readonly ContextMenu PillMenu;
+    private readonly MenuItem MenuToggleReplay, MenuCaptureSource, MenuQuality, MenuRecordingHealth;
     internal MainViewModel ViewModel => _vm;
     internal FrameworkElement InteractionSurface => MainInteractionSurface;
     internal Border ModalLayer => DialogLayer;
     internal ContentControl DialogHost => DialogContentHost;
-    private bool _posterCacheDetached;
-    private Button? _activeEditorTool;
+    /// <summary>The interim editor (Task 11 replaces it).</summary>
+    internal EditorView Editor => EditorPanel;
+    internal ShelfView Shelf => ShelfPanel;
+    internal ShelfViewModel ShelfModel => _shelf;
+    internal StatusPill Pill => StatusPill;
+    internal ShellContent CurrentContent => _content;
     private bool _updateInstallInProgress;
     private bool _quitInProgress;
     private bool _backgroundReplayContext;
@@ -78,15 +91,14 @@ public partial class MainWindow : Window
     internal MainWindow(MainViewModel? viewModel)
     {
         InitializeComponent();
+        PillMenu = (ContextMenu)FindResource("PillMenu");
+        MenuItem PillItem(string tag) => PillMenu.Items.OfType<MenuItem>().First(item => Equals(item.Tag, tag));
+        MenuToggleReplay = PillItem("toggle");
+        MenuCaptureSource = PillItem("source");
+        MenuQuality = PillItem("quality");
+        MenuRecordingHealth = PillItem("health");
         _vm = viewModel ?? new MainViewModel();
         DataContext = _vm;
-        ApplyShareAccessiblePalette(SystemParameters.HighContrast);
-        Loaded += (_, _) => {
-            ApplyShareAccessiblePalette(SystemParameters.HighContrast);
-            SystemParameters.StaticPropertyChanged -= ShareSystemParametersChanged;
-            SystemParameters.StaticPropertyChanged += ShareSystemParametersChanged;
-        };
-        Closed += (_, _) => SystemParameters.StaticPropertyChanged -= ShareSystemParametersChanged;
         _notificationService = new FlickNotificationService(Dispatcher);
         _vm.ConfirmTargetReset = ConfirmSourceReset;
         _vm.ConfirmDiscardEditorChanges = ConfirmDiscardOrganization;
@@ -119,19 +131,39 @@ public partial class MainWindow : Window
             _vm.ReportHotkeyFailures(CurrentHotkeyFailures());
         };
 
-        _playerTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        _playerTimer.Tick += PlayerTimer_Tick;
+        // Shelf and editor (content host).
+        _sprites = new SpriteService(() => _vm.Library, () => _vm.Prober);
+        _shelf = new ShelfViewModel(_vm, _sprites, Dispatcher);
+        _shelf.DeletesCommitting += () => { EditorPanel.CancelPendingPreview(); EditorPanel.SuspendPlayback(clearSource: true); };
+        ShelfPanel.Initialize(_shelf);
+        ShelfPanel.OpenRequested += OnShelfOpenRequested;
+        ShelfPanel.ImportFolderRequested += OpenConnectedFolders;
+        ShelfPanel.ClearSearchRequested += () => ClearClipSearch_Click(this, new RoutedEventArgs());
+        ShelfPanel.SettingsRequested += category => OpenSettings(category);
+        ShelfPanel.FirstRunStartRequested += OnFirstRunStart;
+        EditorPanel.Initialize(_vm, () => _quitInProgress || _updateInstallInProgress);
+        EditorPanel.BackRequested += ShowShelf;
+        EditorPanel.ClipDeleted += () => { if (_vm.SelectedClip == null) ShowShelf(); };
 
-        // Spec 6.1: idle share preparation runs only while the window is on screen.
+        // Spec 6.1: background work (share files, sprites) runs only while the window is on screen.
         _vm.ShareService.Pause();
+        _sprites.Pause();
         IsVisibleChanged += (_, _) => UpdateBackgroundWorkVisibility();
         StateChanged += (_, _) => UpdateBackgroundWorkVisibility();
+        _vm.PropertyChanged += (_, args) =>
+        {
+            // Replay starting can end idle: re-check at once so a sprite job stops now.
+            if (args.PropertyName == nameof(MainViewModel.CaptureStatus)) Dispatcher.BeginInvoke(() => CheckIdleWork(force: true));
+        };
+        _idleWorkTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = SpriteService.IdleCheckInterval };
+        _idleWorkTimer.Tick += (_, _) => OnIdleWorkTick();
 
         Loaded += MainWindow_Loaded;
-        SizeChanged += MainWindow_SizeChanged;
+        SizeChanged += (_, _) => UpdateResponsiveTitleBar();
         PreviewKeyDown += MainWindow_PreviewKeyDown;
         StateChanged += (_, _) =>
         {
+            UpdateMaximizedChrome();
             if (WindowState == WindowState.Minimized)
             {
                 PrepareWindowForBackground();
@@ -144,15 +176,15 @@ public partial class MainWindow : Window
                     _ = ApplyBackgroundReplayIntentAsync();
                 }
             }
-            else if (WorkspacePageLayer.Visibility != Visibility.Visible)
-                RestorePosterAfterShow();
+            else if (_content == ShellContent.Editor)
+                EditorPanel.RestorePosterAfterShow();
         };
         SourceInitialized += (_, _) =>
         {
-            // Native Windows caption stays dark without custom chrome or
-            // sacrificing minimize/maximize/Win+Arrow/Snap/resize handling.
             _ = FlickBackdropService.TryApplyDarkTitleBar(this);
-            _ = FlickBackdropService.TryApplyMica(this);
+            // Mica shows through a transparent client area; without it the Canvas ground stays.
+            if (FlickBackdropService.TryApplyMica(this)) Background = Brushes.Transparent;
+            HookCaptionHitTest();
         };
         InitializeWorkspacePresentation();
     }
@@ -199,12 +231,10 @@ public partial class MainWindow : Window
         // This subscribes UI only; discovery, hotkeys, tray and replay stay in Loaded.
         _vm.PropertyChanged += WorkspacePresentationChanged;
         UpdateStatusBadgeColor();
-        UpdateShareActionStyles();
-        UpdateSharePresetSelection();
-        RadioAllClips.IsChecked = true;
-        ResetPlayerForSelection();
-        _layoutInitialized = true;
-        RefreshWorkspaceForSize();
+        PresentFirstRun();
+        ShowContent(ShellContent.Shelf);
+        UpdateResponsiveTitleBar();
+        UpdateSearchHint();
     }
 
     private void WorkspacePresentationChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
@@ -228,50 +258,28 @@ public partial class MainWindow : Window
             or nameof(MainViewModel.IsRecordingDiagnosticRunning) or nameof(MainViewModel.CanControlReplay)
             or nameof(MainViewModel.ActiveReplayDurationSeconds) or nameof(MainViewModel.IsAutomaticGameCapture)
             or nameof(MainViewModel.GameDetectionStatus) or nameof(MainViewModel.CaptureStateText)
-            or nameof(MainViewModel.CaptureStateTone) or nameof(MainViewModel.CaptureStateDetail))
+            or nameof(MainViewModel.CaptureStateTone) or nameof(MainViewModel.CaptureStateDetail)
+            or nameof(MainViewModel.BufferedDurationText) or nameof(MainViewModel.IsArmed))
         {
             UpdateStatusBadgeColor();
-            UpdateSelectedAvailabilityUi(refreshPoster: false);
-            if (_vm.CaptureStatus == "Starting" || _vm.IsRecordingDiagnosticRunning)
-            {
-                // A real gameplay session always outranks a preview decoder.
-                _previewCancellation?.Cancel();
-                SuspendPlayback(clearSource: true);
-            }
+            if (_shelf.ShowFirstRun) PresentFirstRun();
         }
-        else if (propertyName == nameof(MainViewModel.ShareCanCopy))
+        else if (propertyName is nameof(MainViewModel.ResourceStatsVisible) or nameof(MainViewModel.ResourceStatsText))
         {
-            UpdateShareActionStyles();
+            UpdateResponsiveTitleBar();
         }
-        else if (propertyName == nameof(MainViewModel.SelectedClipAvailabilityRevision))
+        else if (propertyName is nameof(MainViewModel.SelectedTarget) or nameof(MainViewModel.Settings)
+                 or nameof(MainViewModel.CaptureSourceCaption))
         {
-            UpdateSelectedAvailabilityUi(refreshPoster: true);
+            PresentFirstRun();
         }
-        else if (propertyName is nameof(MainViewModel.IsCaptureActive) or nameof(MainViewModel.IsImporting)
-            or nameof(MainViewModel.IsExporting) or nameof(MainViewModel.IsBackgroundWorkActive))
+        else if (propertyName == nameof(MainViewModel.SearchQuery))
         {
-            UpdateSelectedAvailabilityUi(refreshPoster: false);
+            UpdateSearchHint();
         }
-        else if (propertyName == nameof(MainViewModel.AudioMixRevision))
+        else if (propertyName == nameof(MainViewModel.SelectedClip) && _vm.SelectedClip == null && _content == ShellContent.Editor)
         {
-            CancelPendingPreview();
-            if (_playerView is PlayerView.Exported or PlayerView.LocalCopy or PlayerView.AudioMix) ShowOriginalPreview(startPlaying: false);
-        }
-        else if (propertyName == nameof(MainViewModel.SelectedClip))
-        {
-            ResetPlayerForSelection();
-            if (_vm.SelectedClip != null && _layoutMode == WorkspaceLayoutMode.Compact)
-                ShowCompactEditor();
-        }
-        else if (propertyName == nameof(MainViewModel.IsExportReady) &&
-                 !_vm.IsExportReady && _playerView == PlayerView.Exported)
-        {
-            // The export became stale after edits, so never preview it as ready.
-            SuspendPlayback(clearSource: true);
-            _playerView = PlayerView.Original;
-            _previewWasReencoded = false;
-            BtnPreviewMode.Content = "Original";
-            UpdateSelectedAvailabilityUi(refreshPoster: true);
+            ShowShelf(); // The clip under the editor was removed or unlinked.
         }
     }
 
@@ -322,7 +330,7 @@ public partial class MainWindow : Window
             _hotkeyManager.RegisteredToggleHotkey, error);
         _vm.ReportHotkeyHealth("Save replay", _vm.Settings.SaveReplayHotkey,
             _hotkeyManager.RegisteredSaveHotkey, error);
-        BtnSaveReplay.ToolTip = $"Save a replay ({_vm.Settings.SaveReplayHotkey})";
+        UpdateStatusBadgeColor();
     }
 
     private static System.Collections.Generic.IEnumerable<HotkeyRegistrationFailure> MainShortcutFailures(
@@ -353,15 +361,10 @@ public partial class MainWindow : Window
         foreach (var failure in _hotkeyManager.ExtraFailures) yield return failure;
     }
 
-    private void BtnBannerAction_Click(object sender, RoutedEventArgs e)
-    {
-        if (_vm.TopBanner is { } banner) _vm.BannerService.Invoke(banner.Key);
-    }
+    // ---- Banners (spec 5.6) ----
 
-    private void BtnBannerDismiss_Click(object sender, RoutedEventArgs e)
-    {
-        if (_vm.TopBanner is { } banner) _vm.BannerService.Dismiss(banner.Key);
-    }
+    private void BannerStrip_ActionClicked(BannerItem banner) => _vm.BannerService.Invoke(banner.Key);
+    private void BannerStrip_DismissClicked(BannerItem banner) => _vm.BannerService.Dismiss(banner.Key);
 
     private void OnSettingsPageRequested(string? category)
     {
@@ -409,7 +412,7 @@ public partial class MainWindow : Window
     private void BtnCloseRecordingHealth_Click(object sender, RoutedEventArgs e)
     {
         RecordingHealthPanel.Visibility = Visibility.Collapsed;
-        BtnRecordingHealth.Focus();
+        StatusPill.BtnPillToggle.Focus();
     }
 
     [DllImport("user32.dll", SetLastError = true)]
@@ -606,52 +609,42 @@ public partial class MainWindow : Window
     {
         string status = _vm.CaptureStatus;
         bool ready = status == "Armed" && _vm.IsArmed;
-        bool buffering = status == "Buffering";
         bool active = status is "Armed" or "Buffering";
         bool transitional = status == "Starting" || status == "Stopping";
-        bool fault = status == "Faulted";
         bool testing = _vm.IsRecordingDiagnosticRunning;
 
-        bool compact = _layoutMode == WorkspaceLayoutMode.Compact;
-        TxtCaptureStatus.Text = testing ? "Testing recording" : _vm.CaptureStateText;
-        System.Windows.Automation.AutomationProperties.SetName(BtnRecordingHealth, TxtCaptureStatus.Text);
-        System.Windows.Automation.AutomationProperties.SetHelpText(BtnRecordingHealth, _vm.CaptureStateDetail);
-        BtnRecordingHealth.ToolTip = _vm.CaptureStateDetail;
+        string text = testing ? "Testing recording" : _vm.CaptureStateText;
+        string tone = testing ? "Warning" : _vm.CaptureStateTone;
+        bool canToggle = (!testing && status == "Starting") || (!transitional && _vm.CanControlReplay);
+        string toggleHint = (active || transitional ? "Click to stop replay" : "Click to start replay") +
+                            $" ({_vm.Settings.CaptureToggleHotkey})";
+        string detail = _vm.CaptureStateDetail;
+        if (_vm.ResourceStatsVisible && !string.IsNullOrWhiteSpace(_vm.ResourceStatsText) && TxtResourceStats.Visibility != Visibility.Visible)
+            detail += "\n" + _vm.ResourceStatsText;
+        if (!string.IsNullOrWhiteSpace(_vm.SoftwareFallbackWarning)) detail += "\n" + _vm.SoftwareFallbackWarning;
+        StatusPill.Present(text,
+            tone,
+            testing ? "" : ShellPresentation.ReplayLengthCaption(status, _vm.ActiveReplayDurationSeconds),
+            detail, toggleHint, canToggle);
 
-        var neutral = (System.Windows.Media.Brush)FindResource("Flick.Brush.TextMuted");
-        var green = (System.Windows.Media.Brush)FindResource("Flick.Brush.Success");
-        var amber = (System.Windows.Media.Brush)FindResource("Flick.Brush.Warning");
-        var danger = (System.Windows.Media.Brush)FindResource("Flick.Brush.Danger");
-        CaptureStateDot.Fill = testing ? amber : _vm.CaptureStateTone switch
-        {
-            "Success" => green,
-            "Warning" => amber,
-            "Danger" => danger,
-            _ => neutral
-        };
-        // Badge surface is a DynamicResource so a Windows high-contrast
-        // theme can override it without stale fixed-color rendering.
+        var health = _vm.RecordingHealth;
+        BufferBand.Progress = ShellPresentation.BufferFill(status, health.BufferedSeconds, health.MaximumBufferSeconds);
 
-        BtnToggleCapture.Content = active || transitional ? "Stop replay" : "Start replay";
-        BtnToggleCapture.Style = (Style)FindResource(
-            active || transitional ? "Flick.Button.Secondary" : "Flick.Button.Primary");
-        BtnToggleCapture.IsEnabled = (!testing && status == "Starting") || (!transitional && _vm.CanControlReplay);
-        BtnToggleCapture.ToolTip = $"Toggle Replay ({_vm.Settings.CaptureToggleHotkey})";
-
-        string saveLabel = WorkspaceLayoutRules.SaveActionLabel(
-            _vm.ActiveReplayDurationSeconds, compact: false);
-        BtnSaveReplay.Content = WorkspaceLayoutRules.SaveActionLabel(
-            _vm.ActiveReplayDurationSeconds, _layoutMode == WorkspaceLayoutMode.Compact);
-        BtnSaveReplay.ToolTip = $"Save a replay ({_vm.Settings.SaveReplayHotkey})";
+        // Spec 5.1: Save clip is the primary action, disabled with "Start replay first" while off.
         // A buffering encoder is not yet guaranteed to hold a decodable replay.
         BtnSaveReplay.IsEnabled = ready && !testing;
-        BtnSaveReplay.Style = (Style)FindResource(
-            active ? "Flick.Button.Primary" : "Flick.Button.Secondary");
+        BtnSaveReplay.ToolTip = active || transitional
+            ? (ready ? $"Save the last {_vm.ActiveReplayDurationSeconds} seconds ({_vm.Settings.SaveReplayHotkey})" : "The replay is still building")
+            : "Start replay first";
+        BtnRewind.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        MenuToggleReplay.Header = active || transitional ? "Stop replay" : "Start replay";
+        MenuToggleReplay.IsEnabled = canToggle;
 
+        string saveLabel = WorkspaceLayoutRules.SaveActionLabel(_vm.ActiveReplayDurationSeconds, compact: false);
         if (_trayReplayItem != null)
         {
             _trayReplayItem.Text = active || transitional ? "Stop replay" : "Start replay";
-            _trayReplayItem.Enabled = BtnToggleCapture.IsEnabled;
+            _trayReplayItem.Enabled = canToggle;
         }
         if (_traySaveItem != null)
         {
@@ -661,17 +654,61 @@ public partial class MainWindow : Window
         UpdateTrayIconState(status);
         if (_notifyIcon != null)
         {
-            string tooltip = $"Flick — {TxtCaptureStatus.Text}";
+            string tooltip = $"Flick — {text}";
             // NotifyIcon rejects over 63 characters. Error text must never
             // crash the dashboard while it updates the tray's truthful state.
-            _notifyIcon.Text = tooltip.Length <= 63 ? tooltip : tooltip[..62] + "…";
+            tooltip = tooltip.Length <= 63 ? tooltip : tooltip[..62] + "…";
+            if (tooltip != _trayText) { _trayText = tooltip; _notifyIcon.Text = tooltip; }
         }
     }
 
+    // ---- Lightweight while hidden (spec 6.1) ----
+
+    private readonly DispatcherTimer _idleWorkTimer;
+
+    /// <summary>
+    /// Visible and not minimized: share and sprite work may run (only when idle), the poll
+    /// runs every second and the 5 s idle check ticks. Hidden or minimized: everything pauses,
+    /// the player and decoded stills are released and the status poll drops to 5 s.
+    /// </summary>
     private void UpdateBackgroundWorkVisibility()
     {
-        if (IsVisible && WindowState != WindowState.Minimized && !_isRealClosing) _vm.ShareService.Resume();
-        else _vm.ShareService.Pause();
+        bool present = IsVisible && WindowState != WindowState.Minimized && !_isRealClosing;
+        if (present == _windowPresent && present == _backgroundWorkRunning) return;
+        _windowPresent = present;
+        _backgroundWorkRunning = present;
+        _vm.SetWindowPresence(present);
+        if (present)
+        {
+            _vm.ShareService.Resume();
+            _sprites.Resume();
+            _shelf.OnWindowShown();
+            _idleWorkTimer.Start();
+            if (_content == ShellContent.Editor) EditorPanel.RestorePosterAfterShow();
+        }
+        else
+        {
+            _vm.ShareService.Pause();
+            _sprites.Pause();
+            _sprites.ClearCache();
+            _idleWorkTimer.Stop();
+            _shelf.OnWindowHidden();
+            ShelfPanel.CloseQuickLook();
+            EditorPanel.CancelPendingPreview();
+            EditorPanel.SuspendPlayback(clearSource: true);
+            EditorPanel.ReleasePosterWhileHidden();
+        }
+    }
+
+    /// <summary>Idle sprite generation: evaluated every 5 s while the window is on screen.</summary>
+    private void OnIdleWorkTick() => CheckIdleWork(force: false);
+
+    private void CheckIdleWork(bool force)
+    {
+        if (!_backgroundWorkRunning || _isRealClosing) return;
+        _sprites.OnIdleCheck(_vm.IsReplayActive, appBusy: _vm.IsExporting || _vm.IsImporting ||
+            _vm.IsRecordingDiagnosticRunning || _vm.ShareService.IsBackgroundPreparing || _quitInProgress || _updateInstallInProgress,
+            force);
     }
 
     private void PrepareWindowForBackground()
@@ -682,8 +719,8 @@ public partial class MainWindow : Window
         _hotkeyManager.IsShortcutEditing = false;
         Keyboard.ClearFocus();
         FocusManager.SetFocusedElement(this, null);
-        SuspendPlayback(clearSource: true);
-        ReleasePosterWhileHidden();
+        EditorPanel.SuspendPlayback(clearSource: true);
+        EditorPanel.ReleasePosterWhileHidden();
     }
 
     private async System.Threading.Tasks.Task RouteReplayControlAsync(DiagnosticControlOrigin origin, bool save, int trimToLastSeconds = 0)
@@ -699,11 +736,12 @@ public partial class MainWindow : Window
         if (_quitInProgress || _isRealClosing || _updateInstallInProgress) return;
         Show();
         WindowState = WindowState.Normal;
-        RestorePosterAfterShow();
+        if (_content == ShellContent.Editor)
+        {
+            EditorPanel.RestorePosterAfterShow();
+            if (EditorPanel.Player.Source is null) EditorPanel.ResetPlayerForSelection();
+        }
         Activate();
-        if (WorkspacePageLayer.Visibility != Visibility.Visible &&
-            VideoPlayer.Source is null)
-            ResetPlayerForSelection();
     }
 
     private async void RealQuit()
@@ -713,7 +751,8 @@ public partial class MainWindow : Window
         _quitInProgress = true;
         bool wasEnabled = IsEnabled;
         IsEnabled = false;
-        SuspendPlayback(clearSource: true);
+        EditorPanel.SuspendPlayback(clearSource: true);
+        _shelf.CommitPendingDeletes();
         _vm.StatusDetails = "Finishing replay saves before quitting...";
         try
         {
@@ -763,8 +802,11 @@ public partial class MainWindow : Window
         _settingsPage?.LeavePage();
         _settingsPage = null;
         WorkspacePageHost.Content = null;
-        _playerTimer.Stop();
-        CancelPendingPreview();
+        _idleWorkTimer.Stop();
+        _shelf.CommitPendingDeletes();
+        EditorPanel.Shutdown();
+        _shelf.Dispose();
+        _sprites.Dispose();
         _vm.ConfirmTargetReset = null;
         _vm.ConfirmDiscardEditorChanges = null;
         FlickBackdropService.Reset(this);
@@ -795,56 +837,73 @@ public partial class MainWindow : Window
             == MessageBoxResult.Yes;
     }
 
-    private void LibraryFilter_Checked(object sender, RoutedEventArgs e)
-    {
-        if (_vm is null || !IsLoaded) return;
-        if (ReferenceEquals(sender, RadioAllClips)) _vm.ClipSourceFilter = "All Clips";
-        else if (ReferenceEquals(sender, RadioFlickClips)) _vm.ClipSourceFilter = "Flick";
-        else if (ReferenceEquals(sender, RadioImportedClips)) _vm.ClipSourceFilter = "Imported";
-    }
+    private bool ConfirmDiscardOrganization() => !_vm.HasUnsavedOrganization || FlickDialog.Show(
+        "Clip details have not been saved. Discard those changes?", "Unsaved clip details",
+        MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
-    private void ClipList_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    // ---- Content host: Shelf, Editor, Settings ----
+
+    /// <summary>Shows one of the three content views; the others release what they hold.</summary>
+    private void ShowContent(ShellContent content)
     {
-        if (e.OriginalSource is not DependencyObject node) return;
-        while (node != null && node is not ListBoxItem)
+        _content = content;
+        if (content != ShellContent.Settings) _clipView = content;
+        ShelfPanel.Visibility = content == ShellContent.Shelf ? Visibility.Visible : Visibility.Collapsed;
+        EditorPanel.Visibility = content == ShellContent.Editor ? Visibility.Visible : Visibility.Collapsed;
+        WorkspacePageLayer.Visibility = content == ShellContent.Settings ? Visibility.Visible : Visibility.Collapsed;
+        if (content != ShellContent.Editor)
         {
-            if (node is System.Windows.Media.Visual ||
-                node is System.Windows.Media.Media3D.Visual3D)
-                node = System.Windows.Media.VisualTreeHelper.GetParent(node);
-            else if (node is FrameworkContentElement content)
-                node = content.Parent;
-            else break;
+            // The capture host continues; a hidden editor never keeps a decoder open.
+            EditorPanel.CancelPendingPreview();
+            EditorPanel.SuspendPlayback(clearSource: true);
+            EditorPanel.CloseEditorContext();
+            EditorPanel.ReleasePosterWhileHidden();
         }
-        if (node is ListBoxItem item)
-            item.IsSelected = true;
+        else
+        {
+            EditorPanel.RestorePosterAfterShow();
+            EditorPanel.ResetPlayerForSelection();
+        }
+        if (content != ShellContent.Shelf) ShelfPanel.CloseQuickLook();
+        UpdateWorkspaceNavigation();
     }
 
-    private void BtnImportFolder_Click(object sender, RoutedEventArgs e) =>
-        OpenConnectedFolders();
+    private void ShowShelf()
+    {
+        if (_content == ShellContent.Settings) ReturnToClipWorkspace();
+        ShowContent(ShellContent.Shelf);
+        if (_shelf.PrimaryItem is { } item) ShelfPanel.FocusItem(item);
+    }
+
+    /// <summary>Opens the selected clip in the editor (optionally on Details or Share).</summary>
+    private void ShowEditor(ShelfOpenTarget target = ShelfOpenTarget.Editor)
+    {
+        if (_vm.SelectedClip == null) return;
+        _shelf.CommitPendingDeletes();
+        ShowContent(ShellContent.Editor);
+        if (target == ShelfOpenTarget.Details) EditorPanel.OpenClipDetails();
+        else if (target == ShelfOpenTarget.Share) EditorPanel.OpenShareTool();
+        else EditorPanel.FocusDefault();
+    }
+
+    private void OnShelfOpenRequested(ShelfCardItem item, ShelfOpenTarget target)
+    {
+        if (!ReferenceEquals(_vm.SelectedClip, item.Clip)) _vm.SelectedClip = item.Clip;
+        if (ReferenceEquals(_vm.SelectedClip, item.Clip)) ShowEditor(target);
+    }
 
     private void ShowWorkspacePage(UserControl page)
     {
-        CloseLibraryPanels();
-        // The editor may be hidden, but the independent capture host continues.
-        // Abandon a pending FFmpeg local preview before leaving the editor.
-        CancelPendingPreview();
-        SuspendPlayback(clearSource: true);
-        ReleasePosterWhileHidden();
-        WorkspaceContentGrid.Visibility = Visibility.Collapsed;
+        RecordingHealthPanel.Visibility = Visibility.Collapsed;
         WorkspacePageHost.Content = page;
-        WorkspacePageLayer.Visibility = Visibility.Visible;
-        UpdateWorkspaceNavigation();
+        ShowContent(ShellContent.Settings);
     }
 
     private void UpdateWorkspaceNavigation()
     {
-        bool isClips = WorkspacePageLayer.Visibility != Visibility.Visible;
-        BtnNavClips.Background = isClips
-            ? (System.Windows.Media.Brush)FindResource("Flick.Brush.Raised")
-            : System.Windows.Media.Brushes.Transparent;
-        BtnNavSettings.Background = _settingsPage != null && _foldersPage == null
-            ? (System.Windows.Media.Brush)FindResource("Flick.Brush.Raised")
-            : System.Windows.Media.Brushes.Transparent;
+        BtnNavSettings.Background = _content == ShellContent.Settings && _foldersPage == null
+            ? (Brush)FindResource("Flick.Brush.ControlFill")
+            : Brushes.Transparent;
     }
 
     private void ReturnToClipWorkspace()
@@ -866,12 +925,10 @@ public partial class MainWindow : Window
             _settingsPage = null; // Unsaved staged settings are discarded.
         }
         WorkspacePageHost.Content = null; // Do not retain invisible page UI.
-        WorkspacePageLayer.Visibility = Visibility.Collapsed;
-        WorkspaceContentGrid.Visibility = Visibility.Visible;
-        RestorePosterAfterShow();
-        UpdateWorkspaceNavigation();
-        RefreshWorkspaceForSize();
+        ShowContent(_vm.SelectedClip == null ? ShellContent.Shelf : _clipView);
     }
+
+    private void BtnImportFolder_Click(object sender, RoutedEventArgs e) => OpenConnectedFolders();
 
     private void OpenConnectedFolders()
     {
@@ -904,86 +961,112 @@ public partial class MainWindow : Window
         ReturnToClipWorkspace();
     }
 
-    private void BtnNavClips_Click(object sender, RoutedEventArgs e)
+    // ---- First run (spec 5.2, 12) ----
+
+    private void PresentFirstRun()
     {
-        ReturnToClipWorkspace();
-        if (_layoutMode == WorkspaceLayoutMode.Compact)
-            ShowCompactLibrary();
+        var target = _vm.SelectedTarget;
+        bool mainDisplay = target == null || target.Type == "Monitor" && target.MonitorIndex == 0;
+        string? source = _vm.IsAutomaticGameCapture ? _vm.AutomaticGameSourceText : target?.DisplayName;
+        ShelfPanel.FirstRunCard.Present(source, mainDisplay && !_vm.IsAutomaticGameCapture, _vm.Settings.SaveReplayHotkey,
+            _vm.Settings.ReplayDurationSeconds, _vm.CanControlReplay);
+        _shelf.RefreshFirstRun();
+    }
+
+    /// <summary>
+    /// First-run Start replay: confirming the toggle turns on automatic replay for detected
+    /// games, setup is marked complete, then replay starts now.
+    /// </summary>
+    private async void OnFirstRunStart(bool autoStartForGames)
+    {
+        if (_updateInstallInProgress || _quitInProgress) return;
+        if (!_vm.CompleteFirstRun(autoStartForGames)) return;
+        _shelf.RefreshFirstRun();
+        if (autoStartForGames)
+        {
+            try { await _vm.ApplyGameDetectionPreferencesAsync(allowResourceRetry: true); }
+            catch (Exception error) { _vm.StatusDetails = "Automatic replay couldn't start yet: " + error.Message; }
+        }
+        if (!_vm.IsCaptureActive) await _vm.ToggleCaptureAsync(DiagnosticControlOrigin.CaptureBar);
+    }
+
+    // ---- Title bar ----
+
+    private void StatusPill_ToggleRequested() => BtnToggleCapture_Click(StatusPill, new RoutedEventArgs());
+    private void MenuToggleReplay_Click(object sender, RoutedEventArgs e) => BtnToggleCapture_Click(sender, e);
+    private void MenuRecordingSettings_Click(object sender, RoutedEventArgs e) => OpenSettings("Recording");
+
+    private void BtnRewind_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_updateInstallInProgress && !_quitInProgress) _vm.RequestRewind();
+    }
+
+    /// <summary>The pill menu lists capture sources and the quality preset fresh each time it opens.</summary>
+    private void PillMenu_Opened(object sender, RoutedEventArgs e)
+    {
+        MenuCaptureSource.Items.Clear();
+        if (_vm.IsAutomaticGameCapture)
+            MenuCaptureSource.Items.Add(new MenuItem { Header = _vm.AutomaticGameSourceText, IsChecked = true, IsEnabled = false,
+                ToolTip = "Automatic game replay. Stop replay to return to your manual capture source." });
+        foreach (var target in _vm.Targets)
+        {
+            var item = new MenuItem
+            {
+                Header = target.DisplayName, IsCheckable = true, IsChecked = ReferenceEquals(target, _vm.SelectedTarget),
+                IsEnabled = _vm.CanChangeCaptureSource && !_vm.IsAutomaticGameCapture, Tag = target
+            };
+            item.Click += (_, _) => { if (!ReferenceEquals(_vm.SelectedTarget, target)) _vm.SelectedTarget = target; };
+            MenuCaptureSource.Items.Add(item);
+        }
+        if (_vm.Targets.Count == 0)
+            MenuCaptureSource.Items.Add(new MenuItem { Header = "No sources found", IsEnabled = false });
+        MenuCaptureSource.Items.Add(new Separator());
+        var refresh = new MenuItem { Header = "Refresh sources" };
+        refresh.Click += BtnRefreshTargets_Click;
+        MenuCaptureSource.Items.Add(refresh);
+        MenuCaptureSource.ToolTip = "Display capture can include notifications.";
+        string preset = RecordingProfiles.Identify(_vm.Settings);
+        foreach (var item in MenuQuality.Items.OfType<MenuItem>()) item.IsChecked = Equals(item.Tag, preset);
+    }
+
+    private void QualityChoice_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string preset }) _vm.ApplyQualityPreset(preset);
+    }
+
+    private void ClearClipSearch_Click(object sender, RoutedEventArgs args)
+    {
+        // Clear the delayed target as well as the model so a pending search
+        // cannot restore the old query after the user chooses Clear.
+        TxtClipSearch.SetCurrentValue(TextBox.TextProperty, "");
+        TxtClipSearch.GetBindingExpression(TextBox.TextProperty)?.UpdateSource();
+        _vm.ClearLibrarySearch();
         TxtClipSearch.Focus();
     }
 
-    private void BtnBackToLibrary_Click(object sender, RoutedEventArgs e) =>
-        BtnNavClips_Click(sender, e);
+    private void Search_FocusChanged(object sender, KeyboardFocusChangedEventArgs e) => UpdateSearchHint();
 
-    private void MainWindow_SizeChanged(object sender, SizeChangedEventArgs e) =>
-        RefreshWorkspaceForSize();
+    private void UpdateSearchHint() =>
+        SearchShortcutHint.Visibility = TxtClipSearch.IsKeyboardFocusWithin || !string.IsNullOrEmpty(TxtClipSearch.Text) || _vm.LibraryHasSearch
+            ? Visibility.Collapsed : Visibility.Visible;
 
-    private void RefreshWorkspaceForSize()
+    /// <summary>Narrow windows drop the brand label and the resource caption before the search shrinks.</summary>
+    private void UpdateResponsiveTitleBar()
     {
-        if (!_layoutInitialized || ActualWidth <= 0) return;
-        bool firstDecision = !_initialLayoutApplied;
-        _initialLayoutApplied = true;
-        var next = WorkspaceLayoutRules.Classify(ActualWidth);
-        if (next == _layoutMode) return; // Avoid per-pixel layout churn while resizing.
-        _layoutMode = next;
-        if (next == WorkspaceLayoutMode.Compact)
-            _compactShowingEditor = !firstDecision && _vm.SelectedClip != null;
-        ApplyWorkspaceLayout();
-        UpdateStatusBadgeColor();
-    }
-
-    private void ShowCompactEditor()
-    {
-        if (_layoutMode != WorkspaceLayoutMode.Compact) return;
-        CloseLibraryPanels();
-        _compactShowingEditor = true;
-        ApplyWorkspaceLayout();
-    }
-
-    private void ShowCompactLibrary()
-    {
-        if (_layoutMode != WorkspaceLayoutMode.Compact) return;
-        _compactShowingEditor = false;
-        ApplyWorkspaceLayout();
-    }
-
-    private void ApplyWorkspaceLayout()
-    {
-        bool compact = _layoutMode == WorkspaceLayoutMode.Compact;
-        CaptureSourceColumn.Width = new GridLength(compact
-            ? WorkspaceLayoutRules.CompactSourceWidthDips
-            : WorkspaceLayoutRules.SplitSourceWidthDips);
-        CmbTargets.Width = compact ? 163 : 235;
-        TxtBufferedDuration.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        BtnBackToLibrary.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
-        ClipLibraryColumn.MinWidth = compact ? 0 : 255;
-        ClipLibraryColumn.MaxWidth = compact ? double.PositiveInfinity : 430;
-        LibrarySplitterColumn.Width = new GridLength(compact ? 0 : 4);
-        LibrarySplitter.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        if (!compact)
+        double width = ActualWidth > 0 ? ActualWidth : Width;
+        TxtBrand.Visibility = width >= 900 ? Visibility.Visible : Visibility.Collapsed;
+        Brand.MinWidth = width >= 900 ? 92 : 0;
+        // RAM/CPU (ShowResourceUsage) is a quiet title-bar caption when there is room,
+        // otherwise part of the status pill's tooltip.
+        bool roomForStats = width >= 1100 && _vm.ResourceStatsVisible;
+        var visibility = roomForStats ? Visibility.Visible : Visibility.Collapsed;
+        if (TxtResourceStats.Visibility != visibility)
         {
-            ClipLibraryColumn.Width = new GridLength(WorkspaceLayoutRules.SplitLibraryWidthDips);
-            ClipEditorColumn.Width = new GridLength(1, GridUnitType.Star);
-            ClipLibraryPanel.Visibility = Visibility.Visible;
-            ClipEditorPanel.Visibility = Visibility.Visible;
-        }
-        else if (_compactShowingEditor)
-        {
-            ClipLibraryColumn.Width = new GridLength(0);
-            ClipEditorColumn.Width = new GridLength(1, GridUnitType.Star);
-            ClipLibraryPanel.Visibility = Visibility.Collapsed;
-            ClipEditorPanel.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            ClipLibraryColumn.Width = new GridLength(1, GridUnitType.Star);
-            ClipEditorColumn.Width = new GridLength(0);
-            ClipLibraryPanel.Visibility = Visibility.Visible;
-            ClipEditorPanel.Visibility = Visibility.Collapsed;
+            TxtResourceStats.Visibility = visibility;
+            UpdateStatusBadgeColor();
         }
     }
 
-    // Top Bar Handlers
     private async void BtnToggleCapture_Click(object sender, RoutedEventArgs e)
     {
         if (_updateInstallInProgress || _quitInProgress) return;
@@ -1128,7 +1211,7 @@ public partial class MainWindow : Window
         RegisterHotkeys();
         _vm.RefreshExportPreferences();
         _vm.RefreshResourceUsagePreferences();
-        UpdateSharePresetSelection();
+        EditorPanel.UpdateSharePresetSelection();
         UpdateStatusBadgeColor();
         bool captureActive = _vm.IsCaptureActive;
         if (captureActive && (_settingsAudioSnapshot != AudioSettingsSnapshot() || (_settingsMicrophoneWasEnabled &&
@@ -1152,9 +1235,8 @@ public partial class MainWindow : Window
     private void CompleteSavedSettingsNavigation()
     {
         ReturnToClipWorkspace();
-        CloseEditorContext();
-        ShowCompactLibrary();
-        TxtClipSearch.Focus();
+        EditorPanel.CloseEditorContext();
+        ShowContent(ShellContent.Shelf);
     }
 
     private string AudioSettingsSnapshot() => System.Text.Json.JsonSerializer.Serialize(new {
@@ -1186,29 +1268,7 @@ public partial class MainWindow : Window
         }
     }
 
-    // Gallery Handlers
-    private void BtnOpenMediaFolder_Click(object sender, RoutedEventArgs e)
-    {
-        _vm.OpenOriginalFolder();
-    }
-
-    private async void BtnRescan_Click(object sender, RoutedEventArgs e)
-    {
-        await _vm.RescanLibraryAsync();
-    }
-
-    private void BtnRename_Click(object sender, RoutedEventArgs e)
-    {
-        if (_vm.SelectedClip == null) return;
-        string current = _vm.SelectedClip.DisplayTitle;
-        string? title = FlickDialog.Prompt("Rename clip", "Enter a clip title:", current);
-        if (title != null) _vm.RenameSelectedClip(title);
-    }
-
-    private void BtnDelete_Click(object sender, RoutedEventArgs e)
-    {
-        _vm.DeleteSelectedClip();
-    }
+    // ---- Keyboard ----
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
@@ -1219,620 +1279,28 @@ public partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (WorkspacePageLayer.Visibility == Visibility.Visible) return;
-        if (e.Key == Key.Escape &&
-            (LibraryFiltersPanel.Visibility == Visibility.Visible || LibraryDetailsPanel.Visibility == Visibility.Visible))
+        if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control && _content != ShellContent.Settings)
         {
-            CloseLibraryPanels();
+            if (_content == ShellContent.Editor) ShowShelf();
+            TxtClipSearch.Focus();
+            TxtClipSearch.SelectAll();
             e.Handled = true;
             return;
         }
-        if (HandleEditorShortcut(e)) { e.Handled = true; return; }
-        if (e.Key == Key.Escape && EditorContextLayer.Visibility == Visibility.Visible)
+        if (e.Key == Key.Escape && TxtClipSearch.IsKeyboardFocusWithin)
         {
-            // PreviewKeyDown tunnels through Window before the text box. The
-            // first Escape restores a size draft; a second closes the card.
-            if (SharePanel.Visibility == Visibility.Visible && CmbExportCap.SelectedIndex == 4 &&
-                (ReferenceEquals(e.OriginalSource, TxtCustomMb) || TxtCustomMb.IsKeyboardFocusWithin) &&
-                TxtCustomMb.Text != _vm.TargetSizeMb.ToString())
-            {
-                TxtCustomMb.Text = _vm.TargetSizeMb.ToString();
-                _vm.RecheckShareReadiness();
-                e.Handled = true;
-                return;
-            }
-            CloseEditorContext();
+            if (_vm.LibraryHasSearch) ClearClipSearch_Click(sender, e);
+            else if (_shelf.PrimaryItem is { } item) ShelfPanel.FocusItem(item);
             e.Handled = true;
             return;
         }
-        if (e.Key != Key.Space || Keyboard.Modifiers != ModifierKeys.None) return;
-        // Space is a preview shortcut only when the user is pointing at the
-        // player, never while typing in trim boxes or operating source controls.
-        if (Keyboard.FocusedElement is TextBox ||
-            Keyboard.FocusedElement is ComboBox ||
-            Keyboard.FocusedElement is Slider) return;
-        if (VideoPlayer.IsMouseOver || BtnPlayPause.IsKeyboardFocused)
+        if (e.Key == Key.Down && TxtClipSearch.IsKeyboardFocusWithin && _content == ShellContent.Shelf)
         {
-            BtnPlayPause_Click(BtnPlayPause, new RoutedEventArgs());
+            var first = _shelf.PrimaryItem ?? _shelf.OrderedItems.FirstOrDefault();
+            if (first != null) { _shelf.SelectOnly(first); ShelfPanel.FocusItem(first); }
             e.Handled = true;
-        }
-    }
-
-    private void SuspendPlayback(bool clearSource)
-    {
-        _vm.ClearFilmstrip();
-        if (clearSource) CancelPendingPreview();
-        _playerTimer.Stop();
-        if (VideoPlayer is null) return;
-        try
-        {
-            VideoPlayer.Stop();
-            if (clearSource)
-            {
-                VideoPlayer.Source = null;
-                PlayerPoster.Visibility = _vm.SelectedClip?.IsAvailableForUi == true
-                    ? Visibility.Visible : Visibility.Collapsed;
-                PlayerPosterHint.Visibility = PlayerPoster.Visibility;
-            }
-        }
-        catch (Exception) { /* Safe display-only teardown. */ }
-        _playerIsPlaying = false;
-        if (BtnPlayPause != null) BtnPlayPause.Content = "Play";
-    }
-
-    private void ReleasePosterWhileHidden()
-    {
-        if (_posterCacheDetached) return;
-        System.Windows.Data.BindingOperations.ClearBinding(
-            PlayerPoster, AsyncThumbnail.PathProperty);
-        AsyncThumbnail.SetPath(PlayerPoster, ""); // Cancels and releases only decoded still pixels.
-        _posterCacheDetached = true;
-    }
-
-    private void RestorePosterAfterShow()
-    {
-        if (!_posterCacheDetached) return;
-        System.Windows.Data.BindingOperations.SetBinding(
-            PlayerPoster, AsyncThumbnail.PathProperty,
-            new System.Windows.Data.Binding("SelectedClip.ThumbnailPath"));
-        _posterCacheDetached = false;
-    }
-
-    // Player/Editor Slice 4: WPF native preview first. An explicit, bounded
-    // local MP4 can be created if this PC cannot decode the original MKV.
-    private void CancelPendingPreview()
-    {
-        var pending = _previewCancellation;
-        _previewCancellation = null;
-        if (pending != null)
-        {
-            // The in-flight async method owns disposal in its finally block.
-            try { pending.Cancel(); } catch (ObjectDisposedException) { }
-        }
-        if (BtnBuildPreview != null)
-        {
-            BtnBuildPreview.Content = "Create preview";
-            BtnBuildPreview.IsEnabled = _vm.SelectedClip?.IsAvailableForUi == true;
-        }
-        UpdateSelectedAvailabilityUi(refreshPoster: false);
-    }
-
-    private void ResetPlayerForSelection()
-    {
-        CloseEditorContext();
-        CancelPendingPreview();
-
-        _playerTimer.Stop();
-        _playerIsPlaying = false;
-        VideoPlayer.Stop();
-        VideoPlayer.Source = null;
-        PlayerPoster.Visibility = Visibility.Collapsed;
-        PlayerPosterHint.Visibility = Visibility.Collapsed;
-        PlayerSlider.Value = 0;
-        BtnPlayPause.Content = "Play";
-        _playerView = PlayerView.Original;
-        _previewWasReencoded = false;
-        BtnPreviewMode.Content = "Original";
-
-        var clip = _vm.SelectedClip;
-        TrimTimeline.SetRange(clip?.DurationSeconds ?? 0,
-            clip?.TrimStartSeconds ?? 0, clip?.TrimEndSeconds ?? 0);
-        PlayerSlider.Maximum = Math.Max(.25, clip?.DurationSeconds ?? 0);
-        TxtPlayerTime.Text = "0:00 / " + (clip is null ? "0:00" : clip.FormattedDuration);
-        UpdateSelectedAvailabilityUi(refreshPoster: true);
-        // Important: assigning MediaElement.Source opens a decoder even without
-        // Play(). Keep it null until playback is explicitly requested.
-    }
-
-    private void SetPreviewSource(string path, PlayerView mode, bool startPlaying, double? originalStartSeconds = null)
-    {
-        if (!NativePreviewAllowed) return;
-        if (!File.Exists(path))
-        {
-            _vm.StatusDetails = "Preview unavailable · reconnect the original";
             return;
         }
-        _playerTimer.Stop();
-        _playerIsPlaying = false;
-        VideoPlayer.Stop();
-        PlayerPoster.Visibility = Visibility.Collapsed;
-        PlayerPosterHint.Visibility = Visibility.Collapsed;
-        VideoPlayer.Source = new Uri(path);
-        PlayerSlider.Value = 0;
-        _playerView = mode;
-        _previewOriginalStartSeconds = mode is PlayerView.Exported or PlayerView.AudioMix
-            ? Math.Max(0, originalStartSeconds ?? _vm.SelectedClip?.TrimStartSeconds ?? 0) : 0;
-        BtnPreviewMode.Content = mode switch
-        {
-            PlayerView.Exported => "Export preview",
-            PlayerView.LocalCopy => "Local preview",
-            PlayerView.AudioMix => "Mix preview",
-            _ => "Original"
-        };
-        BtnPlayPause.Content = "Play";
-        PreviewFallbackPanel.Visibility = Visibility.Collapsed;
-        if (startPlaying)
-        {
-            VideoPlayer.Play();
-            _playerIsPlaying = true;
-            BtnPlayPause.Content = "Pause";
-            _playerTimer.Start();
-        }
-    }
-
-    private void ShowOriginalPreview(bool startPlaying)
-    {
-        var clip = _vm.SelectedClip;
-        if (clip is null || !File.Exists(clip.OriginalFilePath))
-        {
-            _vm.StatusDetails = "Original video offline · reconnect its folder";
-            return;
-        }
-        if (startPlaying)
-            SetPreviewSource(clip.OriginalFilePath, PlayerView.Original, startPlaying: true);
-        else
-            ResetPlayerForSelection(); // Inactive editor retains the cheap poster.
-        _vm.StatusDetails = "Original preview · recorded audio · use Preview Mix for current edits";
-    }
-
-    private void VideoPlayer_MediaOpened(object sender, RoutedEventArgs e)
-    {
-        if (VideoPlayer.NaturalDuration.HasTimeSpan)
-        {
-            var duration = VideoPlayer.NaturalDuration.TimeSpan;
-            PlayerSlider.Maximum = Math.Max(.25, duration.TotalSeconds);
-            TxtPlayerTime.Text = "0:00 / " + duration.ToString(
-                duration.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
-        }
-        PreviewFallbackPanel.Visibility = Visibility.Collapsed;
-    }
-
-    private void VideoPlayer_MediaEnded(object sender, RoutedEventArgs e)
-    {
-        _playerTimer.Stop();
-        _playerIsPlaying = false;
-        VideoPlayer.Stop();
-        PlayerSlider.Value = 0;
-        BtnPlayPause.Content = "Play";
-    }
-
-    private void BtnPlayPause_Click(object sender, RoutedEventArgs e)
-    {
-        var clip = _vm.SelectedClip;
-        if (clip == null || !NativePreviewAllowed || _previewCancellation != null) return;
-        if (_playerIsPlaying)
-        {
-            VideoPlayer.Pause();
-            _playerIsPlaying = false;
-            _playerTimer.Stop();
-            BtnPlayPause.Content = "Play";
-            return;
-        }
-        if (PreviewFallbackPanel.Visibility == Visibility.Visible) return;
-        if (VideoPlayer.Source == null)
-            SetPreviewSource(clip.OriginalFilePath, PlayerView.Original, false);
-        if (VideoPlayer.Source == null) return;
-        VideoPlayer.Play();
-        _playerIsPlaying = true;
-        _playerTimer.Start();
-        BtnPlayPause.Content = "Pause";
-    }
-
-    private void CloseEditorTool_Click(object sender, RoutedEventArgs e) => CloseEditorContext();
-
-    private void CloseEditorContext()
-    {
-        ShareMoreMenu.IsOpen = false;
-        _vm.DeactivateSharePresentation();
-        _vm.ClearFilmstrip();
-        EditorContextLayer.Visibility = Visibility.Collapsed;
-        TrimPanel.Visibility = AudioPanel.Visibility = SharePanel.Visibility = Visibility.Collapsed;
-        UpdateEditorContextHeight();
-        AudioExpander.IsExpanded = false;
-        if (_activeEditorTool != null)
-        {
-            System.Windows.Automation.AutomationProperties.SetHelpText(_activeEditorTool, "Closed");
-            _activeEditorTool.Focus();
-        }
-        _activeEditorTool = null;
-    }
-
-    private void PreviewSurface_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        // Trim/Audio scroll within the preview. Share fits as a complete card
-        // in the full editor allocation without adding a scrolling body.
-        UpdateEditorContextHeight();
-    }
-
-    private void EditorTool_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is not Button { Tag: string tool } button) return;
-        if (tool == "Original") { BtnPreviewMode_Click(sender, e); return; }
-        var panel = tool switch { "Trim" => TrimPanel, "Audio" => AudioPanel, _ => SharePanel };
-        bool open = panel.Visibility != Visibility.Visible;
-        CloseEditorContext();
-        if (!open) return;
-        _activeEditorTool = button;
-        panel.Visibility = Visibility.Visible;
-        EditorContextLayer.Visibility = Visibility.Visible;
-        if (tool == "Audio") AudioExpander.IsExpanded = true;
-        System.Windows.Automation.AutomationProperties.SetHelpText(button, "Open");
-        // Opening Share is navigation only; never starts export or posting.
-        if (tool == "Share") { UpdateSharePresetSelection(); _vm.ActivateSharePresentation(); }
-        UpdateEditorContextHeight();
-        CloseEditorTool.Focus();
-        EditorContextScroll.ScrollToTop();
-    }
-
-    private void BtnPreviewMode_Click(object sender, RoutedEventArgs e)
-    {
-        if (BtnPreviewMode.ContextMenu is null) return;
-        BtnPreviewMode.ContextMenu.PlacementTarget = sender as Button ?? BtnPreviewMode;
-        BtnPreviewMode.ContextMenu.IsOpen = true;
-    }
-
-    private void PreviewExport_Click(object sender, RoutedEventArgs e)
-    {
-        if (!_vm.IsExportReady || !File.Exists(_vm.ReadyExportFilePath))
-        {
-            _vm.StatusDetails = "Export this clip first to preview its final audio mix.";
-            return;
-        }
-        CancelPendingPreview();
-        SetPreviewSource(_vm.ReadyExportFilePath, PlayerView.Exported, true);
-        _vm.StatusDetails = "Export Preview · H.264/AAC MP4 with the selected audio mix";
-    }
-
-    private void PreviewOriginal_Click(object sender, RoutedEventArgs e)
-    {
-        CancelPendingPreview();
-        ShowOriginalPreview(startPlaying: true);
-    }
-
-    private void PlayerSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_isDraggingSlider)
-        {
-            double seconds = Math.Clamp(PlayerSlider.Value, 0,
-                Math.Max(0, PlayerSlider.Maximum));
-            var position = TimeSpan.FromSeconds(seconds);
-            TxtPlayerTime.Text = position.ToString(position.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss") +
-                " / " + (_vm.SelectedClip?.FormattedDuration ?? "0:00");
-        }
-    }
-
-    private void PlayerSlider_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (!VideoPlayer.NaturalDuration.HasTimeSpan) return;
-        double seconds = PlayerSlider.Value;
-        double amount = Keyboard.Modifiers.HasFlag(ModifierKeys.Control) ? 5 : 1;
-        switch (e.Key)
-        {
-            case Key.Left: seconds -= amount; break;
-            case Key.Right: seconds += amount; break;
-            case Key.Home: seconds = 0; break;
-            case Key.End: seconds = PlayerSlider.Maximum; break;
-            default: return;
-        }
-        PlayerSlider.Value = Math.Clamp(seconds, 0, PlayerSlider.Maximum);
-        VideoPlayer.Position = TimeSpan.FromSeconds(PlayerSlider.Value);
-        e.Handled = true;
-    }
-
-    private void PlayerTimer_Tick(object? sender, EventArgs e)
-    {
-        if (_isDraggingSlider || !VideoPlayer.NaturalDuration.HasTimeSpan) return;
-        PlayerSlider.Value = VideoPlayer.Position.TotalSeconds;
-        TrimTimeline.SetPlayhead(OriginalPlayhead);
-        var position = VideoPlayer.Position;
-        var length = VideoPlayer.NaturalDuration.TimeSpan;
-        TxtPlayerTime.Text = position.ToString(position.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss") +
-                             " / " + length.ToString(length.TotalHours >= 1 ? @"h\:mm\:ss" : @"m\:ss");
-    }
-
-    private void PlayerSlider_MouseDown(object sender, MouseButtonEventArgs e) =>
-        _isDraggingSlider = true;
-
-    private void PlayerSlider_MouseUp(object sender, MouseButtonEventArgs e)
-    {
-        if (_isDraggingSlider && VideoPlayer.NaturalDuration.HasTimeSpan)
-            VideoPlayer.Position = TimeSpan.FromSeconds(
-                Math.Clamp(PlayerSlider.Value, 0, PlayerSlider.Maximum));
-        _isDraggingSlider = false;
-    }
-
-    private void VideoPlayer_MediaFailed(object sender, ExceptionRoutedEventArgs e)
-    {
-        _playerTimer.Stop();
-        _playerIsPlaying = false;
-        BtnPlayPause.Content = "Play";
-        PreviewFallbackPanel.Visibility = Visibility.Visible;
-        BtnBuildPreview.Visibility = _playerView == PlayerView.Original ||
-            _playerView == PlayerView.LocalCopy && !_previewWasReencoded
-            ? Visibility.Visible : Visibility.Collapsed;
-        BtnBuildPreview.Content = _playerView == PlayerView.LocalCopy
-            ? "Try compatible preview" : "Create preview";
-        TxtPreviewIssue.Text = _playerView switch {
-            PlayerView.Exported => "Windows couldn't preview the MP4",
-            PlayerView.AudioMix => "Windows couldn't play the audio mix",
-            _ => "Windows couldn't play this video" };
-        TxtPreviewFallbackHint.Text = "Create a preview or open your player.";
-        _vm.StatusDetails = _playerView switch {
-            PlayerView.Exported => "Export preview unavailable. Open the validated MP4 externally.",
-            PlayerView.AudioMix => "Mix playback unavailable. The original remains unchanged; export the mix to hear it in another player.",
-            _ => "Original MKV playback unsupported by Windows. Create a temporary local MP4 or open the original in another player." };
-    }
-
-    private async void BuildPlayablePreview_Click(object sender, RoutedEventArgs e)
-    {
-        var clip = _vm.SelectedClip;
-        if (clip?.IsAvailableForUi != true || _vm.IsCaptureActive || _vm.IsImporting || _vm.IsExporting || _vm.IsBackgroundWorkActive)
-        {
-            _vm.StatusDetails = "Finish recording and background work before creating a local preview.";
-            return;
-        }
-        bool forceTranscode = _playerView == PlayerView.LocalCopy;
-        CancelPendingPreview();
-        var cancellation = new CancellationTokenSource();
-        _previewCancellation = cancellation;
-        BtnBuildPreview.IsEnabled = false;
-        BtnBuildPreview.Content = "Preparing…";
-        _vm.StatusDetails = "Preparing a bounded, on-demand local playback copy…";
-        try
-        {
-            string result = await _vm.CreateLocalPlaybackPreviewAsync(clip, forceTranscode, cancellation.Token);
-            if (cancellation.IsCancellationRequested || !_vm.CanPresentAudioMixPreview || _vm.SelectedClip?.Id != clip.Id)
-                return;
-            _previewWasReencoded = forceTranscode;
-            SetPreviewSource(result, PlayerView.LocalCopy, startPlaying: true);
-            _vm.StatusDetails = clip.DurationSeconds > 180
-                ? "Local preview covers the first 3 minutes. Your original remains untouched."
-                : "Playing local compatibility copy. Your original remains untouched.";
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception ex)
-        {
-            if (_vm.SelectedClip?.Id == clip.Id && _vm.CanPresentAudioMixPreview)
-            {
-                _vm.StatusDetails = ex is PlaybackPreviewCacheLimitException ? ex.Message : "Couldn't create local preview: " + ex.Message;
-                PreviewFallbackPanel.Visibility = Visibility.Visible;
-            }
-        }
-        finally
-        {
-            if (ReferenceEquals(_previewCancellation, cancellation))
-            {
-                _previewCancellation = null;
-                BtnBuildPreview.IsEnabled = true;
-                BtnBuildPreview.Content = "Create preview";
-                UpdateSelectedAvailabilityUi(refreshPoster: false);
-            }
-            cancellation.Dispose();
-        }
-    }
-
-    private void OpenInPlayer_Click(object sender, RoutedEventArgs e)
-    {
-        string? path = _playerView == PlayerView.Exported &&
-                       File.Exists(_vm.ReadyExportFilePath)
-            ? _vm.ReadyExportFilePath : _vm.SelectedClip?.OriginalFilePath;
-        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
-        {
-            _vm.StatusDetails = "Original video offline · reconnect its folder";
-            return;
-        }
-        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (Exception ex) { _vm.StatusDetails = "Could Not Open External Player: " + ex.Message; }
-    }
-
-    private void BtnClipActions_Click(object sender, RoutedEventArgs e)
-    {
-        if (BtnClipActions.ContextMenu is null) return;
-        BtnClipActions.ContextMenu.PlacementTarget = BtnClipActions;
-        BtnClipActions.ContextMenu.IsOpen = true;
-    }
-
-    private void TrimTimeline_RangeCommitted(object sender, TrimRangeCommittedEventArgs e)
-    {
-        if (!_vm.ApplyTrim(e.Start, e.End))
-        {
-            var clip = _vm.SelectedClip;
-            TrimTimeline.SetRange(clip?.DurationSeconds ?? 0,
-                clip?.TrimStartSeconds ?? 0, clip?.TrimEndSeconds ?? 0);
-            return;
-        }
-        if (_playerView == PlayerView.Exported)
-            ShowOriginalPreview(startPlaying: false);
-    }
-
-    private void ResetAudioMix_Click(object sender, RoutedEventArgs e)
-    {
-        _vm.ResetAudioMix();
-        if (_playerView == PlayerView.Exported)
-            ShowOriginalPreview(startPlaying: false);
-    }
-
-    // Share UI Slice 5: one size chooser, optional custom field, and real MP4.
-    private void ExportCap_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_vm is null || _updatingExportCap || CmbExportCap is null ||
-            CustomCapPanel is null || TxtCustomMb is null) return;
-        bool custom = CmbExportCap.SelectedIndex == 4;
-        CustomCapPanel.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
-        if (custom)
-        {
-            TxtCustomMb.Text = _vm.TargetSizeMb.ToString();
-            TxtCustomMb.SelectAll();
-            return; // Selecting Custom does not silently change a saved cap.
-        }
-        int selected = CmbExportCap.SelectedIndex switch
-        {
-            0 => 10,
-            1 => 20,
-            2 => 50,
-            3 => 100,
-            _ => _vm.TargetSizeMb
-        };
-        ApplyExportSize(selected);
-    }
-
-    private void ApplyExportSize(int cap)
-    {
-        if (_vm.IsExporting)
-        {
-            _vm.StatusDetails = "Finish or Cancel the Current Export Before Changing Its Limit.";
-            UpdateSharePresetSelection();
-            return;
-        }
-        try
-        {
-            _vm.TargetSizeMb = cap;
-            _vm.RecheckShareReadiness(); // Preserve a recent export's active cap while clearing a rejected draft.
-            UpdateSharePresetSelection();
-        }
-        catch (Exception ex)
-        {
-            _vm.StatusDetails = "Couldn't Save File Limit: " + ex.Message;
-            _vm.ExportStatusMessage = _vm.StatusDetails;
-            UpdateSharePresetSelection();
-        }
-    }
-
-    private void TxtCustomMb_LostFocus(object sender, RoutedEventArgs e)
-    {
-        if (CmbExportCap.SelectedIndex == 4) TryApplyCustomSize();
-    }
-
-    private void CustomMb_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter)
-        {
-            TryApplyCustomSize();
-            e.Handled = true;
-        }
-        else if (e.Key == Key.Escape)
-        {
-            TxtCustomMb.Text = _vm.TargetSizeMb.ToString();
-            _vm.RecheckShareReadiness();
-            e.Handled = true;
-        }
-    }
-
-    private bool TryApplyCustomSize()
-    {
-        if (!int.TryParse(TxtCustomMb.Text, out var cap) ||
-            !ShareExportTargets.IsValid(cap))
-        {
-            _vm.IsExportReady = false; // No copy/drag with a rejected size draft.
-            _vm.ExportStatusMessage = "Choose a custom size from 1 to 250 MB before exporting.";
-            return false;
-        }
-        ApplyExportSize(cap);
-        return _vm.TargetSizeMb == cap;
-    }
-
-    private void UpdateSharePresetSelection()
-    {
-        _updatingExportCap = true;
-        try
-        {
-            int cap = _vm.TargetSizeMb;
-            CmbExportCap.SelectedIndex = cap switch
-            {
-                10 => 0, 20 => 1, 50 => 2, 100 => 3, _ => 4
-            };
-            CustomCapPanel.Visibility = CmbExportCap.SelectedIndex == 4
-                ? Visibility.Visible : Visibility.Collapsed;
-            TxtCustomMb.Text = cap.ToString();
-            CmbExportCap.IsEnabled = !_vm.IsExporting;
-            TxtCustomMb.IsEnabled = !_vm.IsExporting;
-        }
-        finally { _updatingExportCap = false; }
-    }
-
-    private async void BtnExport_Click(object sender, RoutedEventArgs e)
-    {
-        if (CmbExportCap.SelectedIndex == 4 && !TryApplyCustomSize()) return;
-        CancelPendingPreview();
-        SuspendPlayback(clearSource: true);
-        var operation = _vm.ExportForDiscordAsync();
-        UpdateSharePresetSelection(); // Disable size switching as soon as export starts.
-        await operation;
-        UpdateSharePresetSelection();
-    }
-
-    private void BtnCancelExport_Click(object sender, RoutedEventArgs e)
-    {
-        _vm.CancelShareExport();
-    }
-
-    private void DragHandle_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        _shareDragStart = _vm.TryGetReadyShareFile(out _)
-            ? e.GetPosition(DragHandle) : null;
-    }
-
-    private void DragHandle_PreviewMouseMove(object sender, MouseEventArgs e)
-    {
-        if (e.LeftButton != MouseButtonState.Pressed || _shareDragStart is null)
-        {
-            _shareDragStart = null;
-            return;
-        }
-        System.Windows.Point pos = e.GetPosition(DragHandle);
-        System.Windows.Point from = _shareDragStart.Value;
-        if (Math.Abs(pos.X - from.X) < SystemParameters.MinimumHorizontalDragDistance &&
-            Math.Abs(pos.Y - from.Y) < SystemParameters.MinimumVerticalDragDistance)
-            return;
-
-        _shareDragStart = null;
-        if (!_vm.TryGetReadyShareFile(out var path))
-        {
-            _vm.ExportStatusMessage = "Share file changed · export again";
-            return;
-        }
-        try
-        {
-            var data = ShareService.CreateDragData(path, _vm.SelectedClip?.ThumbnailPath);
-            var result = DragDrop.DoDragDrop(DragHandle, data, DragDropEffects.Copy);
-            _vm.ExportStatusMessage = result == DragDropEffects.None
-                ? "Drag cancelled. Your MP4 is still ready."
-                : "File handed to Windows. Check the attachment in Discord.";
-        }
-        catch (System.Runtime.InteropServices.ExternalException)
-        { _vm.ExportStatusMessage = "Windows could not start the drag. Try Copy File instead."; }
-        catch (IOException)
-        { _vm.IsExportReady = false; _vm.ExportStatusMessage = "The MP4 is no longer available. Export it again."; }
-    }
-
-    private void BtnCopyFile_Click(object sender, RoutedEventArgs e) =>
-        _vm.CopyExportedFileToClipboard();
-
-    private void BtnOpenExportFolder_Click(object sender, RoutedEventArgs e) =>
-        _vm.OpenExportFolder();
-
-    private async void BtnSendWebhook_Click(object sender, RoutedEventArgs e)
-    {
-        await _vm.SendToDiscordWebhookAsync();
+        if (_content == ShellContent.Editor && EditorPanel.HandlePreviewKey(e)) e.Handled = true;
     }
 }

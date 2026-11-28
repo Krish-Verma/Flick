@@ -30,19 +30,30 @@ internal static class PreviewEligibilityAssertions
         Assert.False(window.IsLoaded);
         Assert.False(vm.CaptureHost.IsRunning);
         LibraryObservationAssertions.Settle(vm);
-        T Find<T>(string name) where T : class => Assert.IsAssignableFrom<T>(window.FindName(name));
+        // Task 10: the player lives in the shell's EditorView; quit/update gates stay on MainWindow.
+        var editor = ShellParts.Editor(window);
+        string[] shellVisuals = ["WorkspacePageLayer", "RecordingHealthPanel"];
+        T Find<T>(string name) where T : class => Assert.IsAssignableFrom<T>(
+            shellVisuals.Contains(name) ? window.FindName(name) : editor.FindName(name));
         FieldInfo VmField(string name) => typeof(MainViewModel).GetField(name, Hidden)!;
-        FieldInfo WindowField(string name) => typeof(MainWindow).GetField(name, Hidden)!;
+        string[] shellFields = ["_quitInProgress", "_updateInstallInProgress"];
+        FieldInfo WindowField(string name) => shellFields.Contains(name)
+            ? typeof(MainWindow).GetField(name, Hidden)! : ShellParts.EditorField(name);
+        object Owner(string name) => shellFields.Contains(name) ? window : editor;
         void SetVm(string name, object? value) => VmField(name).SetValue(vm, value);
-        void SetWindow(string name, object? value) => WindowField(name).SetValue(window, value);
-        object? Call(string name, params object?[] args) => typeof(MainWindow).GetMethod(name, Hidden)!.Invoke(window, args);
-        bool NativeAllowed() => (bool)typeof(MainWindow).GetProperty("NativePreviewAllowed", Hidden)!.GetValue(window)!;
+        void SetWindow(string name, object? value) => WindowField(name).SetValue(Owner(name), value);
+        object? GetWindow(string name) => WindowField(name).GetValue(Owner(name));
+        object? Call(string name, params object?[] args) => name == "MainWindow_PreviewKeyDown"
+            ? typeof(MainWindow).GetMethod(name, Hidden)!.Invoke(window, args)
+            : typeof(LocalClip.App.Views.EditorView).GetMethod(name, Hidden)!.Invoke(editor, args);
+        bool NativeAllowed() => (bool)typeof(LocalClip.App.Views.EditorView).GetProperty("NativePreviewAllowed", Hidden)!.GetValue(editor)!;
+        ShellParts.SetRoutedContent(window, "Editor"); // Space reaches the player only while the editor shows.
         void Update(bool poster = false) => Call("UpdateSelectedAvailabilityUi", poster);
         var media = Find<MediaElement>("VideoPlayer");
-        var playerTimer = Assert.IsType<DispatcherTimer>(WindowField("_playerTimer").GetValue(window));
+        var playerTimer = Assert.IsType<DispatcherTimer>(GetWindow("_playerTimer"));
         Assert.Null(media.Source);
         Assert.False(playerTimer.IsEnabled);
-        Assert.Null(WindowField("_previewCancellation").GetValue(window));
+        Assert.Null(GetWindow("_previewCancellation"));
         Assert.Null(VmField("_sharePreviewCancellation").GetValue(vm));
         Assert.False(vm.IsBackgroundWorkActive);
         Assert.False(vm.IsExporting);
@@ -55,7 +66,7 @@ internal static class PreviewEligibilityAssertions
             "_isExportReady", "_readyExportFilePath", "_statusDetails", "_exportStatusMessage"];
         string[] windowNames = ["_previewCancellation", "_quitInProgress", "_updateInstallInProgress", "_playerIsPlaying"];
         var vmBefore = vmNames.ToDictionary(name => name, name => VmField(name).GetValue(vm));
-        var windowBefore = windowNames.ToDictionary(name => name, name => WindowField(name).GetValue(window));
+        var windowBefore = windowNames.ToDictionary(name => name, name => GetWindow(name));
         var buttons = new[] { "BtnPlayPause", "BtnPlayPoster", "BtnBuildPreview", "BtnPreviewMode" }
             .ToDictionary(name => name, Find<Button>);
         var enabledBefore = buttons.ToDictionary(pair => pair.Key, pair => pair.Value.IsEnabled);
@@ -75,7 +86,7 @@ internal static class PreviewEligibilityAssertions
         var offline = new ClipMetadata { Id = "preview-known-offline", OriginalFilePath = missing };
         Assert.True(offline.ApplyAvailabilityObservation(missing, false));
         var unknown = new ClipMetadata { Id = "preview-unknown", OriginalFilePath = missing };
-        object originalMode = Enum.Parse(typeof(MainWindow).GetNestedType("PlayerView", BindingFlags.NonPublic)!, "Original");
+        object originalMode = Enum.Parse(typeof(LocalClip.App.Views.EditorView).GetNestedType("PlayerView", BindingFlags.NonPublic)!, "Original");
         using var pending = new CancellationTokenSource();
         using var inputSource = new HwndSource(new HwndSourceParameters("Flick preview eligibility fixture")
         { Width = 1, Height = 1, WindowStyle = 0 });
@@ -101,7 +112,7 @@ internal static class PreviewEligibilityAssertions
         {
             Assert.Null(media.Source);
             Assert.False(playerTimer.IsEnabled);
-            Assert.False((bool)WindowField("_playerIsPlaying").GetValue(window)!);
+            Assert.False((bool)GetWindow("_playerIsPlaying")!);
             Assert.False(vm.CaptureHost.IsRunning);
         }
         void AssertOpenContext()
@@ -168,12 +179,12 @@ internal static class PreviewEligibilityAssertions
             // The VM finishes first; the shell still owns its CTS at this point.
             vm.SetBuildingAudioPreview(false);
             AssertControls(native: true, transport: false, build: false);
-            var focusScope = FocusManager.GetFocusScope(window);
+            var focusScope = FocusManager.GetFocusScope(editor);
             var logicalFocusBeforeCancel = FocusManager.GetFocusedElement(focusScope);
             Call("CancelPendingPreview");
             Assert.Same(logicalFocusBeforeCancel, FocusManager.GetFocusedElement(focusScope));
             Assert.True(pending.IsCancellationRequested);
-            Assert.Null(WindowField("_previewCancellation").GetValue(window));
+            Assert.Null(GetWindow("_previewCancellation"));
             AssertControls(native: true, transport: true, build: true);
 
             Reset(offline);
@@ -216,7 +227,7 @@ internal static class PreviewEligibilityAssertions
         // cannot pass merely because a worker returned without touching UI.
         var notify = Assert.IsAssignableFrom<MethodInfo>(typeof(MainViewModel)
             .GetMethod("OnPropertyChanged", Hidden, null, [typeof(string)], null));
-        var caption = Assert.IsType<TextBlock>(window.FindName("TxtCaptureStatus"));
+        var caption = ShellParts.PillPart<TextBlock>(window, "TxtCaptureStatus"); // The status pill (Task 10).
         string before = caption.Text;
         string expected = vm.CaptureStateText;
         const string stale = "unrefreshed fixture";
@@ -256,7 +267,7 @@ internal static class PreviewEligibilityAssertions
             Assert.Equal(expected, vm.CaptureStateText); // No model state was changed.
             Assert.False(window.IsLoaded);
             Assert.False(vm.CaptureHost.IsRunning);
-            Assert.Null(Assert.IsType<MediaElement>(window.FindName("VideoPlayer")).Source);
+            Assert.Null(ShellParts.EditorPart<MediaElement>(window, "VideoPlayer").Source);
         }
         finally
         {

@@ -97,19 +97,22 @@ internal static class BugAuditUiAssertions
             var clip = new ClipMetadata { DurationSeconds = 30, TrimStartSeconds = 10, TrimEndSeconds = 20 };
             vm.CaptureStatus = "Starting"; // Prevent optional thumbnail work in this metadata-only fixture.
             vm.SelectedClip = clip;
-            var slider = (Slider)window.FindName("PlayerSlider"); slider.Maximum = 30; slider.Value = 5;
-            var mode = typeof(MainWindow).GetField("_playerView", Hidden)!;
-            typeof(MainWindow).GetField("_previewOriginalStartSeconds", Hidden)!.SetValue(window, 10d);
+            // The player moved with main's editor into the shell's EditorView (Task 10).
+            var editor = ShellParts.Editor(window);
+            var slider = (Slider)editor.FindName("PlayerSlider"); slider.Maximum = 30; slider.Value = 5;
+            var mode = ShellParts.EditorField("_playerView");
+            ShellParts.EditorField("_previewOriginalStartSeconds").SetValue(editor, 10d);
+            double Playhead() => (double)typeof(LocalClip.App.Views.EditorView).GetProperty("OriginalPlayhead", Hidden)!.GetValue(editor)!;
             foreach (string name in new[] { "AudioMix", "Exported" })
             {
-                mode.SetValue(window, Enum.Parse(mode.FieldType, name));
-                Assert.Equal(15d, (double)typeof(MainWindow).GetProperty("OriginalPlayhead", Hidden)!.GetValue(window)!);
+                mode.SetValue(editor, Enum.Parse(mode.FieldType, name));
+                Assert.Equal(15d, Playhead());
                 clip.TrimStartSeconds = 12; // The already-built preview still starts at original second 10.
-                Assert.Equal(15d, (double)typeof(MainWindow).GetProperty("OriginalPlayhead", Hidden)!.GetValue(window)!);
+                Assert.Equal(15d, Playhead());
             }
-            mode.SetValue(window, Enum.Parse(mode.FieldType, "Original"));
-            Assert.Equal(5d, (double)typeof(MainWindow).GetProperty("OriginalPlayhead", Hidden)!.GetValue(window)!);
-            Assert.Null(((MediaElement)window.FindName("VideoPlayer")).Source);
+            mode.SetValue(editor, Enum.Parse(mode.FieldType, "Original"));
+            Assert.Equal(5d, Playhead());
+            Assert.Null(((MediaElement)editor.FindName("VideoPlayer")).Source);
 
             Exception? failure = null;
             app.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() => {

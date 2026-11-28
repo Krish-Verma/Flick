@@ -5,9 +5,9 @@ using System.Windows;
 using LocalClip.Core.Media;
 using LocalClip.Core.Models;
 using LocalClip.Core.Rules;
-namespace LocalClip.App;
+namespace LocalClip.App.Views;
 
-public partial class MainWindow
+public partial class EditorView
 {
     private async void BuildAudioMixPreview_Click(object sender, RoutedEventArgs e)
     {
