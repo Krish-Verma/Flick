@@ -42,4 +42,14 @@ public static class RecordingProfiles
         int audioKbps = microphone ? 384 : 256; // combined, system, optionally mic
         return (long)Math.Ceiling((videoBitrateKbps + audioKbps) * 1000d / 8d * durationSeconds * 1.15d);
     }
+
+    public const int MinAutoReplayBufferMb = 256;
+    public const int MaxAutoReplayBufferMb = 1024;
+
+    /// <summary>Helper packet budget: the replay estimate plus 25% headroom, 256 MiB to 1 GiB.</summary>
+    public static int AutoReplayBufferMegabytes(int durationSeconds, int videoBitrateKbps, bool microphone)
+    {
+        double estimateMib = EstimatedReplayBytes(durationSeconds, videoBitrateKbps, microphone) / 1_048_576d;
+        return (int)Math.Clamp(Math.Ceiling(estimateMib * 1.25d), MinAutoReplayBufferMb, MaxAutoReplayBufferMb);
+    }
 }

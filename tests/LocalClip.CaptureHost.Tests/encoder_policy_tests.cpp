@@ -1,5 +1,7 @@
 #include "../../src/LocalClip.CaptureHost/encoder_policy.hpp"
 #include "../../src/LocalClip.CaptureHost/diagnostic_policy.hpp"
+#include <atomic>
+#include <cmath>
 #include <iostream>
 
 using namespace flick::capture;
@@ -155,7 +157,28 @@ int main() {
             (void)start_candidates(automatic, [](const Encoder &) -> Attempt { throw std::runtime_error("injected creation error"); }, [&] { ++cleanups; });
         } catch (const std::runtime_error &) { propagated = true; }
         require(propagated && cleanups == 5, "Exceptions clean the partial pipeline and propagate");
-        std::cout << "PASS: encoder policy, target identity, replay retention, save ownership and retry lifecycle\n";
+        // Audio meters: peaks are clamped to a JSON-safe floor and accumulate as a max.
+        const float peaks[4] = {-INFINITY, -12.5f, NAN, -30.0f};
+        require(channel_peak_db(peaks, 4) == -12.5f, "Channel peak is the loudest finite channel");
+        const float absent_channels[2] = {-INFINITY, NAN};
+        require(channel_peak_db(absent_channels, 2) == kSilentPeakDb, "Absent channels report the silent floor");
+        require(clamp_peak_db(-250.0f) == kSilentPeakDb && clamp_peak_db(3.0f) == 0.0f, "Peaks stay within the reported range");
+        std::atomic<float> slot{kSilentPeakDb};
+        store_peak_max(slot, -40.0f); store_peak_max(slot, -50.0f);
+        require(slot.load() == -40.0f, "Peak slot keeps the loudest value since the last read");
+        // Silence: 120 s below -60 dB while armed, reported once each way.
+        SilenceTracker tracker;
+        require(tracker.evaluate(false, 0, 1000) == 0, "Unarmed sources never report silence");
+        require(tracker.evaluate(true, 0, 10000) == 0, "The hold starts when the source is armed");
+        require(tracker.evaluate(true, 0, 10000 + kSilenceHoldMs - 1) == 0, "Silence needs the full hold");
+        require(tracker.evaluate(true, 0, 10000 + kSilenceHoldMs) == 1 && tracker.silent(), "Silence is reported after the hold");
+        require(tracker.evaluate(true, 0, 10000 + kSilenceHoldMs + 5000) == 0, "Silence is reported once");
+        require(tracker.evaluate(true, 140000, 141000) == -1 && !tracker.silent(), "Recovery is reported when the source is loud again");
+        require(tracker.evaluate(true, 140000, 140000 + kSilenceHoldMs) == 1, "A new quiet stretch is reported again");
+        require(tracker.evaluate(false, 140000, 400000) == -1, "Disarming clears a reported silence");
+        require(tracker.evaluate(true, 140000, 401000) == 0, "Re-arming restarts the hold");
+        require(tracker.evaluate(true, 140000, 401000 + kSilenceHoldMs) == 1, "The restarted hold uses the arm time");
+        std::cout << "PASS: encoder policy, target identity, replay retention, save ownership, retry lifecycle and audio meters\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "FAIL: " << error.what() << '\n';

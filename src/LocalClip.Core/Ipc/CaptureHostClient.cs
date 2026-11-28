@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -17,8 +16,8 @@ public class CaptureHostClient : IDisposable
     private System.Diagnostics.Process? _process;
     private StreamWriter? _writer;
     private JobObject? _jobObject;
-    private readonly ConcurrentDictionary<string, TaskCompletionSource<IpcResponse>> _pendingRequests = new();
     private readonly PendingReplaySaves _pendingSaves = new();
+    private readonly CaptureHostMessageRouter _router;
     private CancellationTokenSource? _cts;
     private readonly string _hostExePath;
     private readonly string _workingDir;
@@ -30,6 +29,11 @@ public class CaptureHostClient : IDisposable
     public event Action<string>? StateChanged;
     public event Action<string, string>? ReplaySaved; // saveId, filePath
     public event Action<string, string, IReadOnlyList<string>>? ReplaySavedWithTracks;
+    public event Action<ReplaySavedInfo>? ReplaySavedDetailed;
+    /// <summary>Peak dB for game, mic and system; only while meters are enabled.</summary>
+    public event Action<float, float, float>? LevelsReceived;
+    /// <summary>Source name ("game", "mic", "system") and whether it went silent.</summary>
+    public event Action<string, bool>? AudioSilenceChanged;
     public event Action<string>? FaultOccurred;
     public event Action<CaptureEncodingProfile>? CaptureConfigured;
     public CaptureEncodingProfile? CurrentProfile { get; private set; }
@@ -72,6 +76,8 @@ public class CaptureHostClient : IDisposable
     internal CaptureHostClient(string? hostExePath, string hostArguments)
     {
         _hostArguments = hostArguments;
+        _router = new CaptureHostMessageRouter(_pendingSaves, DispatchEvent,
+            () => NotifySubscribers(PendingReplaySavesChanged, handler => handler()));
         if (string.IsNullOrWhiteSpace(hostExePath))
         {
             string baseDir = AppContext.BaseDirectory;
@@ -170,36 +176,9 @@ public class CaptureHostClient : IDisposable
 
                 try
                 {
-                    using var doc = JsonDocument.Parse(line);
-                    var root = doc.RootElement;
-
-                    if (root.TryGetProperty("id", out var idProp) && !string.IsNullOrEmpty(idProp.GetString()))
-                    {
-                        string id = idProp.GetString()!;
-                        bool ok = root.TryGetProperty("ok", out var okProp) && okProp.GetBoolean();
-                        string? err = root.TryGetProperty("error", out var errProp) ? errProp.GetString() : null;
-                        JsonElement? res = root.TryGetProperty("result", out var resProp) ? resProp.Clone() : null;
-
-                        var resp = new IpcResponse
-                        {
-                            Id = id,
-                            Ok = ok,
-                            Result = res,
-                            Error = err
-                        };
-
-                        if (_pendingRequests.TryRemove(id, out var tcs))
-                        {
-                            _respondedProcess = process;
-                            tcs.TrySetResult(resp);
-                        }
-                    }
-                    else if (root.TryGetProperty("event", out var evProp))
-                    {
-                        string evName = evProp.GetString() ?? "";
-                        JsonElement? evData = root.TryGetProperty("data", out var dataProp) ? dataProp.Clone() : null;
-                        ProcessIncomingEvent(evName, evData);
-                    }
+                    // A matched reply is evidence this exact helper's IPC responds; record it
+                    // before the waiter's continuation can observe HasResponded.
+                    _router.RouteLine(line, () => _respondedProcess = process);
                 }
                 catch (Exception ex)
                 {
@@ -217,59 +196,29 @@ public class CaptureHostClient : IDisposable
             if (ReferenceEquals(_process, process) && !_expectedShutdown)
             {
                 var error = new IOException("Capture host exited unexpectedly; pending requests aborted.");
-                foreach (var entry in _pendingRequests)
-                    if (_pendingRequests.TryRemove(entry.Key, out var request)) request.TrySetException(error);
+                _router.FailAll(error);
                 try { FaultOccurred?.Invoke(error.Message); } catch { }
             }
         }
     }
 
-    private void ProcessIncomingEvent(string eventName, JsonElement? data)
+    // Parsed-event entry point (kept for tests): the router validates, claims and
+    // settles terminal save events around DispatchEvent.
+    private void ProcessIncomingEvent(string eventName, JsonElement? data) => _router.RouteEvent(eventName, data);
+
+    // Called by the router. Terminal save events arrive here only after the router
+    // validated and claimed them; it releases the pending save once this returns.
+    private void DispatchEvent(string eventName, JsonElement? data)
     {
         if (eventName is "replay_saved" or "save_failed")
         {
-            if (data is not JsonElement terminal || terminal.ValueKind != JsonValueKind.Object ||
-                !terminal.TryGetProperty("save_id", out var identity) || identity.ValueKind != JsonValueKind.String ||
-                string.IsNullOrWhiteSpace(identity.GetString())) return;
-
-            string saveId = identity.GetString()!;
-            string path = "";
-            var names = new List<string>();
-            if (eventName == "replay_saved")
+            NotifySubscribers(EventReceived, handler => handler(eventName, data));
+            if (eventName == "replay_saved" && data is JsonElement saved)
             {
-                if (!terminal.TryGetProperty("path", out var savedPath) || savedPath.ValueKind != JsonValueKind.String ||
-                    string.IsNullOrWhiteSpace(savedPath.GetString())) return;
-                path = savedPath.GetString()!;
-                if (terminal.TryGetProperty("tracks", out var tracks))
-                {
-                    if (tracks.ValueKind != JsonValueKind.Array) return;
-                    foreach (var track in tracks.EnumerateArray())
-                    {
-                        if (track.ValueKind != JsonValueKind.String) return;
-                        names.Add(track.GetString()!);
-                    }
-                }
-            }
-
-            // Drop stale/duplicate terminal events before any subscriber can index
-            // a clip or change health. A claim still counts as a pending save.
-            if (!_pendingSaves.TryClaimCompletion(saveId)) return;
-            try
-            {
-                NotifySubscribers(EventReceived, handler => handler(eventName, data));
-                if (eventName == "replay_saved")
-                {
-                    IReadOnlyList<string> trackNames = names.AsReadOnly();
-                    NotifySubscribers(ReplaySavedWithTracks, handler => handler(saveId, path, trackNames));
-                    NotifySubscribers(ReplaySaved, handler => handler(saveId, path));
-                }
-            }
-            finally
-            {
-                // Indexing subscribers establish their own work guard synchronously
-                // before the native-save protection can be released.
-                if (_pendingSaves.FinishCompletion(saveId))
-                    NotifySubscribers(PendingReplaySavesChanged, handler => handler());
+                var info = ReplaySavedInfo.FromEventData(saved);
+                NotifySubscribers(ReplaySavedDetailed, handler => handler(info));
+                NotifySubscribers(ReplaySavedWithTracks, handler => handler(info.SaveId, info.FilePath, info.Tracks));
+                NotifySubscribers(ReplaySaved, handler => handler(info.SaveId, info.FilePath));
             }
             return;
         }
@@ -291,7 +240,27 @@ public class CaptureHostClient : IDisposable
             string reason = fault.TryGetProperty("reason", out var value) ? value.GetString() ?? "Unknown fault" : "Unknown fault";
             NotifySubscribers(FaultOccurred, handler => handler(reason));
         }
+        else if (eventName == "levels" && data is JsonElement levels && levels.ValueKind == JsonValueKind.Object)
+        {
+            float game = PeakDb(levels, "game"), mic = PeakDb(levels, "mic"), system = PeakDb(levels, "system");
+            NotifySubscribers(LevelsReceived, handler => handler(game, mic, system));
+        }
+        else if (eventName is "audio_silent" or "audio_resumed" && data is JsonElement silence &&
+                 silence.ValueKind == JsonValueKind.Object && silence.TryGetProperty("source", out var source) &&
+                 source.ValueKind == JsonValueKind.String)
+        {
+            string name = source.GetString() ?? "";
+            bool silent = eventName == "audio_silent";
+            NotifySubscribers(AudioSilenceChanged, handler => handler(name, silent));
+        }
     }
+
+    public const float SilentPeakDb = -100f;
+
+    private static float PeakDb(JsonElement levels, string name) =>
+        levels.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var db)
+            ? (float)Math.Max(db, SilentPeakDb)
+            : SilentPeakDb;
 
     private static void NotifySubscribers<THandler>(THandler? subscribers, Action<THandler> notify) where THandler : Delegate
     {
@@ -320,8 +289,9 @@ public class CaptureHostClient : IDisposable
     public Task<IpcResponse> SendCommandAsync(string cmd, object? parameters = null, int timeoutMs = 8000) =>
         SendCommandCoreAsync(cmd, parameters, timeoutMs, expectedHelper: null);
 
+    /// <param name="saveId">Set for save_replay so the router can settle a rejection, even a late one.</param>
     private async Task<IpcResponse> SendCommandCoreAsync(string cmd, object? parameters, int timeoutMs,
-        System.Diagnostics.Process? expectedHelper)
+        System.Diagnostics.Process? expectedHelper, string? saveId = null)
     {
         if (expectedHelper != null)
         {
@@ -332,7 +302,7 @@ public class CaptureHostClient : IDisposable
         }
         else if (!IsRunning)
         {
-            if (cmd is "get_status" or "save_replay" or "stop_capture" or "shutdown")
+            if (cmd is "get_status" or "save_replay" or "stop_capture" or "shutdown" or "set_meters")
                 throw new InvalidOperationException("The capture helper is no longer running.");
             Start();
         }
@@ -345,8 +315,7 @@ public class CaptureHostClient : IDisposable
             Params = parameters
         };
 
-        var tcs = new TaskCompletionSource<IpcResponse>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _pendingRequests[id] = tcs;
+        var reply = _router.Register(id, saveId);
 
         try
         {
@@ -361,20 +330,15 @@ public class CaptureHostClient : IDisposable
         }
         catch
         {
-            _pendingRequests.TryRemove(id, out _);
+            _router.Cancel(id);
             throw;
         }
 
         using var cts = new CancellationTokenSource(timeoutMs);
         using var reg = cts.Token.Register(() =>
-        {
-            if (_pendingRequests.TryRemove(id, out var pending))
-            {
-                pending.TrySetException(new TimeoutException($"IPC Command '{cmd}' (ID {id}) timed out after {timeoutMs}ms"));
-            }
-        });
+            _router.Expire(id, new TimeoutException($"IPC Command '{cmd}' (ID {id}) timed out after {timeoutMs}ms")));
 
-        return await tcs.Task;
+        return await reply;
     }
 
     public async Task<bool> PingAsync()
@@ -441,7 +405,9 @@ public class CaptureHostClient : IDisposable
             ["window_hwnd"] = settings.WindowHwnd, ["fps"] = settings.VideoFps, ["width"] = settings.VideoWidth,
             ["height"] = settings.VideoHeight, ["bitrate_kbps"] = settings.VideoBitrateKbps,
             ["encoder"] = settings.VideoEncoder, ["allow_software_fallback"] = settings.AllowSoftwareFallback,
-            ["duration_sec"] = settings.ReplayDurationSeconds, ["buffer_mb"] = settings.BufferMemoryLimitMb,
+            ["duration_sec"] = settings.ReplayDurationSeconds,
+            ["buffer_mb"] = RecordingProfiles.AutoReplayBufferMegabytes(
+                settings.ReplayDurationSeconds, settings.VideoBitrateKbps, settings.EnableMicrophone),
             ["output_dir"] = settings.OriginalsFolder, ["audio_mode"] = settings.AudioMode.ToLowerInvariant(),
             ["enable_mic"] = settings.EnableMicrophone, ["mic_device_id"] = settings.MicrophoneDeviceId,
             ["system_device_id"] = settings.SystemAudioDeviceId, ["enable_system_audio"] = options.EnableSystemAudio
@@ -541,7 +507,8 @@ public class CaptureHostClient : IDisposable
         return result.Success;
     }
 
-    public async Task<bool> SaveReplayAsync(string saveId, string prefix = "Clip")
+    /// <param name="temp">Rewind snapshot: the helper writes into %LOCALAPPDATA%\LocalClip\rewind\.</param>
+    public async Task<bool> SaveReplayAsync(string saveId, string prefix = "Clip", bool temp = false)
     {
         LastSaveError = "";
         if (!IsRunning)
@@ -555,12 +522,15 @@ public class CaptureHostClient : IDisposable
         var parameters = new
         {
             save_id = saveId,
-            prefix = prefix
+            prefix = prefix,
+            temp = temp
         };
 
         try
         {
-            var resp = await SendCommandAsync("save_replay", parameters);
+            // The router settles a rejection as soon as the reply is read, and a
+            // reply that arrives after the timeout still settles a rejected save.
+            var resp = await SendCommandCoreAsync("save_replay", parameters, 8000, expectedHelper: null, saveId);
             LastSaveError = resp.Ok ? "" : resp.Error ?? "Replay save was not accepted.";
             if (_pendingSaves.Acknowledge(saveId, resp.Ok)) PendingReplaySavesChanged?.Invoke();
             return resp.Ok;
@@ -568,9 +538,23 @@ public class CaptureHostClient : IDisposable
         catch
         {
             // A lost acknowledgement does not prove rejection. Keep this ID
-            // pending until a terminal event or confirmed helper exit arrives.
+            // pending until a late reply, terminal event or confirmed helper exit.
             ConfirmSaveHostExit(_process);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Turn the helper's 10 Hz level events on or off. Never launches an idle helper;
+    /// silence events are emitted regardless of this setting.
+    /// </summary>
+    public async Task<bool> SetMetersAsync(bool enabled)
+    {
+        if (!IsRunning) return false;
+        try { return (await SendCommandAsync("set_meters", new { enabled }, 3000)).Ok; }
+        catch (Exception ex) when (ex is TimeoutException or IOException or InvalidOperationException or ObjectDisposedException)
+        {
+            return false;
         }
     }
 
@@ -632,9 +616,7 @@ public class CaptureHostClient : IDisposable
         _capabilities = null;
         _respondedProcess = null;
         _cts?.Cancel();
-        foreach (var entry in _pendingRequests)
-            if (_pendingRequests.TryRemove(entry.Key, out var request))
-                request.TrySetException(new ObjectDisposedException(nameof(CaptureHostClient)));
+        _router.FailAll(new ObjectDisposedException(nameof(CaptureHostClient)));
         try
         {
             if (_process != null && !_process.HasExited)
