@@ -70,6 +70,7 @@ public static class ClipLibraryQuery
             "Oldest" => filtered.OrderBy(c => c.CreatedAt).ThenBy(c => c.Id, StringComparer.Ordinal).ToList(),
             "Game" => filtered.OrderBy(c => c.GameGroup, StringComparer.OrdinalIgnoreCase).ThenByDescending(c => c.CreatedAt).ToList(),
             "Title" => filtered.OrderBy(c => c.DisplayTitle, StringComparer.OrdinalIgnoreCase).ThenByDescending(c => c.CreatedAt).ToList(),
+            "Longest" => filtered.OrderByDescending(c => c.DurationSeconds).ThenByDescending(c => c.CreatedAt).ToList(),
             "Recently Exported" => filtered.Where(c => c.LastExportedAtUtc != null).OrderByDescending(c => c.LastExportedAtUtc).ToList(),
             _ => filtered.OrderByDescending(c => c.CreatedAt).ThenBy(c => c.Id, StringComparer.Ordinal).ToList()
         };

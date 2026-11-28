@@ -311,6 +311,66 @@ public class MediaProber
         }
     }
     /// <summary>
+    /// Hover-scrub sprite strip (spec 5.2): one FFmpeg run at BelowNormal priority, key frames
+    /// only, written to a temporary name and moved into place, so a cancelled run never leaves
+    /// a partial strip behind. Callers run one at a time and only while Flick is idle.
+    /// </summary>
+    public virtual async Task<bool> GenerateSpriteStripAsync(string videoPath, string outputPath,
+        double durationSeconds, CancellationToken cancellationToken = default)
+    {
+        if (!File.Exists(videoPath) || !double.IsFinite(durationSeconds) || durationSeconds <= 0) return false;
+        string dir = Path.GetDirectoryName(outputPath)!;
+        Directory.CreateDirectory(dir);
+        string partial = Path.Combine(dir, Path.GetFileNameWithoutExtension(outputPath) + ".partial.jpg");
+        var psi = new ProcessStartInfo { FileName = _ffmpegPath, UseShellExecute = false, CreateNoWindow = true };
+        foreach (string value in SpriteStrip.FfmpegArguments(videoPath, partial, durationSeconds))
+            psi.ArgumentList.Add(value);
+
+        using var proc = new System.Diagnostics.Process { StartInfo = psi };
+        using var job = new JobObject();
+        proc.Start();
+        try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+        if (!job.AssignProcess(proc) && !proc.HasExited)
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            using var confinementCleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await proc.WaitForExitAsync(confinementCleanup.Token); }
+            catch (OperationCanceledException) { throw new MediaWorkerExitUnconfirmedException("Unconfined sprite worker exit could not be confirmed within five seconds."); }
+            return false;
+        }
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
+        using var interrupt = linked.Token.Register(() =>
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+            catch { }
+        });
+        try
+        {
+            await proc.WaitForExitAsync(linked.Token);
+            if (proc.ExitCode != 0 || !File.Exists(partial)) { TryDelete(partial); return false; }
+            File.Move(partial, outputPath, overwrite: true);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            job.Dispose();
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await proc.WaitForExitAsync(cleanup.Token); }
+            catch (OperationCanceledException) { throw new MediaWorkerExitUnconfirmedException("Sprite worker exit could not be confirmed within five seconds."); }
+            TryDelete(partial);
+            cancellationToken.ThrowIfCancellationRequested();
+            return false; // Time limit: skip this clip; the static thumbnail stays.
+        }
+
+        static void TryDelete(string path)
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+        }
+    }
+
+    /// <summary>
     /// Explicit, on-demand WPF-compatible preview for MKVs that the Windows
     /// MediaElement cannot decode. Originals remain immutable; bounded admission
     /// and one owned FFmpeg worker are created only after the user's request.

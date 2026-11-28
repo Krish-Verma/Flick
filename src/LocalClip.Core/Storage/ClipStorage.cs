@@ -86,6 +86,12 @@ public sealed class ClipStorage
         LoadSources();
     }
 
+    /// <summary>The library data root (thumbnails, sprites, index): %LOCALAPPDATA%\LocalClip by default.</summary>
+    public string DataRoot => _root;
+
+    /// <summary>Where this clip's hover-scrub sprite strip lives (it may not exist yet).</summary>
+    public string SpritePathFor(ClipMetadata clip) => ClipLibraryPaths.SpritePathFor(_root, clip.Id);
+
     public List<ClipMetadata> GetAllClips()
     {
         lock (_lock)
