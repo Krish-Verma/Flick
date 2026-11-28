@@ -1,10 +1,18 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalClip.Core.GameDetection;
+using LocalClip.Core.Storage;
 
 namespace LocalClip.Core.Models;
+
+public record SaveLengthHotkey
+{
+    public string Chord { get; set; } = "";
+    public int Seconds { get; set; } = 15;
+}
 
 public class AppSettings
 {
@@ -77,6 +85,17 @@ public class AppSettings
     public bool PlayClipSavedSound { get; set; } = true;
     public string ClipSavedSoundTone { get; set; } = "Chime";
     public string ClipSavedSoundPath { get; set; } = "";
+    // Flick 1.1 additions. All optional; absent from older files.
+    public List<SaveLengthHotkey> ExtraSaveHotkeys { get; set; } = new(); // max 2
+    public string MarkMomentHotkey { get; set; } = "";
+    public string RewindHotkey { get; set; } = "";
+    public bool StorageCapEnabled { get; set; } = false;
+    public int StorageCapGb { get; set; } = 200;
+    public string AutoPrepareShareFile { get; set; } = "WhenIdle"; // WhenIdle | Never
+    public bool CopyAfterExport { get; set; } = true;
+    public bool FailureSoundEnabled { get; set; } = true;
+    public bool HasCompletedFirstRun { get; set; } = false;
+
     // Nonpersistent diagnostic: unreadable/invalid settings are not deleted or
     // silently overwritten. Display the warning after app initialization.
     [JsonIgnore]
@@ -142,9 +161,26 @@ public class AppSettings
     {
         try
         {
-            string json = File.ReadAllText(filePath);
-            var loaded = JsonSerializer.Deserialize<AppSettings>(json)
-                ?? throw new JsonException("Settings JSON contains no configuration.");
+            string json;
+            AppSettings loaded;
+            bool fromBackup = false;
+            try
+            {
+                json = File.ReadAllText(filePath);
+                loaded = JsonSerializer.Deserialize<AppSettings>(json)
+                    ?? throw new JsonException("Settings JSON contains no configuration.");
+            }
+            catch (Exception primaryEx) when (primaryEx is IOException or UnauthorizedAccessException
+                or JsonException or ArgumentException or NotSupportedException)
+            {
+                // Crash-torn or empty primary: recover from the last good copy.
+                string bak = DurableJson.BackupPath(filePath);
+                if (!File.Exists(bak)) throw;
+                json = File.ReadAllText(bak);
+                loaded = JsonSerializer.Deserialize<AppSettings>(json)
+                    ?? throw new JsonException("Settings backup contains no configuration.");
+                fromBackup = true;
+            }
             using var document = JsonDocument.Parse(json);
             bool legacyEncoderDefault = !document.RootElement.TryGetProperty("SchemaVersion", out _) || loaded.SchemaVersion < 3;
             var defaults = CreateDefault();
@@ -223,6 +259,13 @@ public class AppSettings
                 loaded.RequiresExplicitSettingsSave = true;
                 loaded.LoadWarning = "Some old or invalid preferences were safely reset in memory. Review Settings and Save to keep the changes.";
             }
+            else if (fromBackup)
+            {
+                // The damaged primary is preserved like any unreadable file: only an
+                // explicit, reviewed Save replaces it (and rotates it into .bak).
+                loaded.RequiresExplicitSettingsSave = true;
+                loaded.LoadWarning = "Saved settings were damaged, so Flick restored the last good copy. Review Settings and Save to keep it.";
+            }
             return loaded;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException
@@ -268,9 +311,6 @@ public class AppSettings
         if (RequiresExplicitSettingsSave) return;
         string dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
-        string tempPath = path + ".tmp";
-        string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, path, overwrite: true);
+        DurableJson.Save(path, this);
     }
 }

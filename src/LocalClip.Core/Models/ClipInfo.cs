@@ -76,6 +76,22 @@ public class ClipMetadata : INotifyPropertyChanged
     }
     [JsonIgnore] public string DisplayTitle => LocalClip.Core.Rules.ClipTitleRules.ForDisplay(
         Title, OriginalFilePath, TargetName, CreatedAt, IsImported);
+    private string _gameName = "";
+    private string _gameExe = "";
+    private bool _isFavorite;
+    private string _exportedFilePath = "";
+    private long _exportedFileSizeBytes;
+    private bool _isExportReady;
+
+    private void Set<T>(ref T field, T value, string name)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return;
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+
+    /// <summary>Executable of the captured game, when known (Flick 1.1). Optional in older indexes.</summary>
+    public string GameExe { get => _gameExe; set => Set(ref _gameExe, value, nameof(GameExe)); }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
     public double DurationSeconds { get; set; }
     public long FileSizeBytes { get; set; }
@@ -83,9 +99,9 @@ public class ClipMetadata : INotifyPropertyChanged
     public int Height { get; set; }
     public int Fps { get; set; }
     public string TargetName { get; set; } = "";
-    public bool IsFavorite { get; set; }
+    public bool IsFavorite { get => _isFavorite; set => Set(ref _isFavorite, value, nameof(IsFavorite)); }
     public List<string> Tags { get; set; } = new();
-    public string GameName { get; set; } = "";
+    public string GameName { get => _gameName; set => Set(ref _gameName, value, nameof(GameName)); }
     public List<ClipMarker> Markers { get; set; } = new();
     public string ExportAspectPreset { get; set; } = "Original";
     public DateTimeOffset? LastExportedAtUtc { get; set; }
@@ -177,9 +193,9 @@ public class ClipMetadata : INotifyPropertyChanged
 
     // Share Export Status
     public string LastExportFingerprint { get; set; } = "";
-    public string ExportedFilePath { get; set; } = "";
-    public long ExportedFileSizeBytes { get; set; }
-    public bool IsExportReady { get; set; } = false;
+    public string ExportedFilePath { get => _exportedFilePath; set => Set(ref _exportedFilePath, value, nameof(ExportedFilePath)); }
+    public long ExportedFileSizeBytes { get => _exportedFileSizeBytes; set => Set(ref _exportedFileSizeBytes, value, nameof(ExportedFileSizeBytes)); }
+    public bool IsExportReady { get => _isExportReady; set => Set(ref _isExportReady, value, nameof(IsExportReady)); }
 
     public string FormattedDuration
     {

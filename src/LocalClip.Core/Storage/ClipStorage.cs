@@ -528,8 +528,23 @@ public sealed class ClipStorage
             if (!File.Exists(_metadataFile)) return;
             try
             {
-                var data = JsonSerializer.Deserialize<List<ClipMetadata>>(
-                    File.ReadAllText(_metadataFile)) ?? throw new InvalidDataException("Clip index contains no library array.");
+                bool fromBackup = false;
+                List<ClipMetadata>? data = null;
+                string? primaryError = null;
+                try
+                {
+                    data = JsonSerializer.Deserialize<List<ClipMetadata>>(File.ReadAllText(_metadataFile));
+                    if (data is null) primaryError = "Clip index contains no library array.";
+                }
+                catch (Exception ex) when (ex is JsonException or IOException)
+                {
+                    primaryError = ex.Message;
+                }
+                if (data is null)
+                {
+                    if (!DurableJson.TryLoad<List<ClipMetadata>>(_metadataFile, out data, out fromBackup) || data is null || !fromBackup)
+                        throw new InvalidDataException(primaryError ?? "Clip index contains no library array.");
+                }
                 var seen = new HashSet<string>(ClipLibraryPaths.FileComparer);
                 var validated = new List<ClipMetadata>();
                 foreach (var clip in data)
@@ -555,6 +570,8 @@ public sealed class ClipStorage
                 // A later bad record cannot leave a partially loaded index that
                 // appears complete. Existing recovery guards preserve raw bytes.
                 _clips.AddRange(validated);
+                if (fromBackup)
+                    LastLoadWarning = "Your clip library was restored from a backup.";
             }
             catch (Exception ex)
             {
@@ -640,7 +657,7 @@ public sealed class ClipStorage
     {
         if (_indexReadFailed)
             throw new InvalidDataException("Flick preserved a damaged clips_index.json; back up or repair it before editing the library.");
-        SaveJsonAtomic(_metadataFile, _clips);
+        DurableJson.Save(_metadataFile, _clips);
         _unflushedImportedEntries = 0;
     }
 
@@ -648,21 +665,10 @@ public sealed class ClipStorage
     {
         if (_sourcesReadFailed)
             throw new InvalidDataException("Flick preserved a damaged connected_sources.json; back up or repair it before linking folders.");
-        SaveJsonAtomic(_sourcesFile, new SourcesState
+        DurableJson.Save(_sourcesFile, new SourcesState
         {
             Folders = _folders,
             IgnoredImportedPaths = _ignoredImportedPaths.ToList()
         });
-    }
-
-    private static void SaveJsonAtomic<T>(string path, T value)
-    {
-        string temp = path + ".tmp";
-        string json = JsonSerializer.Serialize(value, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        });
-        File.WriteAllText(temp, json);
-        File.Move(temp, path, overwrite: true);
     }
 }
