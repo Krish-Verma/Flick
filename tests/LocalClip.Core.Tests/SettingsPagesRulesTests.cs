@@ -447,3 +447,41 @@ public class ToastTextTests
         Assert.Equal(96, ToastText.FailureDetail(new string('x', 200)).Length);
     }
 }
+
+public class GameAutomationChoiceTests
+{
+    [Theory]
+    // master, approvedOnly, hasProfiles → GameDetectionEnabled, AutoStart
+    [InlineData(false, false, true, false, false)]
+    [InlineData(false, true, true, false, false)]
+    [InlineData(true, false, false, false, true)]
+    [InlineData(true, false, true, true, true)]
+    [InlineData(true, true, true, true, false)]
+    public void ChoicesMapOntoTheTwoConsents(bool master, bool approvedOnly, bool profiles, bool detection, bool autoStart)
+    {
+        var modes = GameAutomationChoice.For(master, approvedOnly, profiles);
+        Assert.Equal((detection, autoStart), modes);
+        Assert.Equal(master, GameAutomationChoice.MasterOn(detection, autoStart));
+    }
+
+    [Fact]
+    public void ApprovedOnlyNeedsAnEnabledGame() =>
+        Assert.Null(GameAutomationChoice.For(true, true, false));
+
+    [Fact]
+    public void ExistingApprovedOnlyUsersShowAsOnWithApprovedOnly()
+    {
+        Assert.True(GameAutomationChoice.MasterOn(true, false));
+        Assert.True(GameAutomationChoice.ApprovedOnly(true, false));
+        Assert.False(GameAutomationChoice.ApprovedOnly(true, true));
+    }
+
+    [Fact]
+    public void RemovingTheLastGameTurnsProfilesOffButKeepsZeroSetup()
+    {
+        Assert.Equal((false, true), GameAutomationChoice.AfterProfilesChanged(true, true, false));
+        Assert.Equal((true, true), GameAutomationChoice.AfterProfilesChanged(false, true, true));
+        Assert.Equal((false, false), GameAutomationChoice.AfterProfilesChanged(true, false, false));
+        Assert.Equal((false, false), GameAutomationChoice.AfterProfilesChanged(false, false, true)); // Off stays off.
+    }
+}

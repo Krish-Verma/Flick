@@ -117,3 +117,36 @@ public static class DetectedGames
             .ThenBy(row => row.ExecutableName, StringComparer.OrdinalIgnoreCase).ToList();
     }
 }
+
+/// <summary>
+/// How the Games page's controls map onto the two consents (spec 12). The master switch,
+/// "Start replay automatically when I launch a game", is on when either consent is on.
+/// "Only games I add" (Advanced) is main's approved-only mode: approved profiles without
+/// zero-setup. With zero-setup on, enabled per-game entries also count, so a game added
+/// by hand starts replay and its overrides apply. Approved-only mode needs one enabled game.
+/// </summary>
+public static class GameAutomationChoice
+{
+    public static bool MasterOn(bool gameDetectionEnabled, bool autoStart) => gameDetectionEnabled || autoStart;
+    public static bool ApprovedOnly(bool gameDetectionEnabled, bool autoStart) => gameDetectionEnabled && !autoStart;
+
+    /// <summary>
+    /// The settings for a choice, or null when approved-only is asked for with no enabled game
+    /// (the page shows "Add a game below first." and changes nothing).
+    /// </summary>
+    public static (bool GameDetectionEnabled, bool AutoStartReplayForGames)? For(bool master, bool approvedOnly,
+        bool hasEnabledProfiles)
+    {
+        if (!master) return (false, false);
+        if (approvedOnly) return hasEnabledProfiles ? (true, false) : null;
+        return (hasEnabledProfiles, true);
+    }
+
+    /// <summary>After the per-game list changed: keep the current choice, or drop profiles when none is enabled.</summary>
+    public static (bool GameDetectionEnabled, bool AutoStartReplayForGames) AfterProfilesChanged(bool gameDetectionEnabled,
+        bool autoStart, bool hasEnabledProfiles)
+    {
+        if (autoStart) return (hasEnabledProfiles, true);
+        return (gameDetectionEnabled && hasEnabledProfiles, false);
+    }
+}
