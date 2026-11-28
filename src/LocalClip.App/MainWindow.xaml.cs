@@ -21,6 +21,7 @@ using LocalClip.Core.Diagnostics;
 using LocalClip.Core.Rules;
 using LocalClip.Core.Media;
 using LocalClip.Core.Updates;
+using LocalClip.Core.Ipc;
 using LocalClip.App.Views.Components;
 using System.Threading;
 using Brush = System.Windows.Media.Brush;
@@ -75,7 +76,7 @@ public partial class MainWindow : Window
     internal FrameworkElement InteractionSurface => MainInteractionSurface;
     internal Border ModalLayer => DialogLayer;
     internal ContentControl DialogHost => DialogContentHost;
-    /// <summary>The interim editor (Task 11 replaces it).</summary>
+    /// <summary>The editor (Task 11): player, timeline, Share/Audio/Details, Rewind mode.</summary>
     internal EditorView Editor => EditorPanel;
     internal ShelfView Shelf => ShelfPanel;
     internal ShelfViewModel ShelfModel => _shelf;
@@ -107,8 +108,11 @@ public partial class MainWindow : Window
         _vm.ReplaySaveFailed += OnReplaySaveFailed;
         _vm.SettingsPageRequested += OnSettingsPageRequested;
         _vm.MomentMarked += OnMomentMarked;
-        // Task 11's editor opens the live buffer; until then the request is only logged.
-        _vm.RewindRequested += () => System.Diagnostics.Debug.WriteLine("[Flick] Rewind shortcut pressed.");
+        // Rewind (Task 11): the shortcut or the title-bar button asks for a temp snapshot,
+        // which opens in the editor's Rewind mode when it arrives.
+        _vm.RewindRequested += () => _ = _vm.SaveRewindSnapshotAsync();
+        _vm.RewindSnapshotSaved += OnRewindSnapshotSaved;
+        _vm.RewindFailed += OnRewindFailed;
         _notificationService.ObserveAudioSilence(_vm.CaptureHost, _vm.BannerService, () => OnSettingsPageRequested("Audio"));
         _vm.CaptureHost.LevelsReceived += OnLevelsReceived;
 
@@ -149,7 +153,7 @@ public partial class MainWindow : Window
                 SearchHost.Visibility = _shelf.ShowFirstRun ? Visibility.Collapsed : Visibility.Visible;
         };
         SearchHost.Visibility = _shelf.ShowFirstRun ? Visibility.Collapsed : Visibility.Visible;
-        EditorPanel.Initialize(_vm, () => _quitInProgress || _updateInstallInProgress);
+        EditorPanel.Initialize(_vm, () => _quitInProgress || _updateInstallInProgress, _sprites);
         EditorPanel.BackRequested += ShowShelf;
         EditorPanel.ClipDeleted += () => { if (_vm.SelectedClip == null) ShowShelf(); };
 
@@ -286,7 +290,8 @@ public partial class MainWindow : Window
         {
             UpdateSearchHint();
         }
-        else if (propertyName == nameof(MainViewModel.SelectedClip) && _vm.SelectedClip == null && _content == ShellContent.Editor)
+        else if (propertyName == nameof(MainViewModel.SelectedClip) && _vm.SelectedClip == null && _content == ShellContent.Editor &&
+                 !EditorPanel.IsRewind)
         {
             ShowShelf(); // The clip under the editor was removed or unlinked.
         }
@@ -696,6 +701,7 @@ public partial class MainWindow : Window
             _idleWorkTimer.Start();
             UpdateMeters();
             if (_content == ShellContent.Editor) EditorPanel.RestorePosterAfterShow();
+            EditorPanel.OnWindowShown();
         }
         else
         {
@@ -709,6 +715,7 @@ public partial class MainWindow : Window
             EditorPanel.CancelPendingPreview();
             EditorPanel.SuspendPlayback(clearSource: true);
             EditorPanel.ReleasePosterWhileHidden();
+            EditorPanel.OnWindowHidden();
         }
     }
 
@@ -925,6 +932,7 @@ public partial class MainWindow : Window
         {
             EditorPanel.RestorePosterAfterShow();
             EditorPanel.ResetPlayerForSelection();
+            EditorPanel.ActivatePanel();
         }
         if (content != ShellContent.Shelf) ShelfPanel.CloseQuickLook();
         UpdateWorkspaceNavigation();
@@ -946,6 +954,54 @@ public partial class MainWindow : Window
         if (target == ShelfOpenTarget.Details) EditorPanel.OpenClipDetails();
         else if (target == ShelfOpenTarget.Share) EditorPanel.OpenShareTool();
         else EditorPanel.FocusDefault();
+    }
+
+    // ---- Rewind (spec 5.3) ----
+
+    /// <summary>
+    /// A temp snapshot arrived: probe it and open the editor in Rewind mode. The Rewind request
+    /// is an explicit "show me the last moments", so a hidden window comes back on screen.
+    /// </summary>
+    private async void OnRewindSnapshotSaved(ReplaySavedInfo info)
+    {
+        if (_quitInProgress || _isRealClosing || _updateInstallInProgress)
+        {
+            MainViewModel.DeleteRewindSnapshot(info.FilePath);
+            return;
+        }
+        RewindSession session;
+        try
+        {
+            var clip = await _vm.CreateRewindClipAsync(info);
+            session = new RewindSession(info, clip, _vm.PendingRewindTarget);
+        }
+        catch (Exception error)
+        {
+            FlickLog.Write("Rewind", "Snapshot couldn't be opened: " + FlickLog.Describe(error));
+            OnRewindFailed("Rewind isn't available: the snapshot couldn't be opened.");
+            _ = System.Threading.Tasks.Task.Run(() => MainViewModel.DeleteRewindSnapshot(info.FilePath));
+            return;
+        }
+        if (_quitInProgress || _isRealClosing || _updateInstallInProgress)
+        {
+            MainViewModel.DeleteRewindSnapshot(info.FilePath);
+            return;
+        }
+        _vm.BannerService.Remove(RewindFailedBannerKey);
+        _shelf.CommitPendingDeletes();
+        if (!IsVisible || WindowState == WindowState.Minimized) ShowAndRestoreWindow();
+        if (_content == ShellContent.Settings) ReturnToClipWorkspace();
+        EditorPanel.OpenRewind(session);
+        ShowContent(ShellContent.Editor);
+        EditorPanel.FocusDefault();
+    }
+
+    internal const string RewindFailedBannerKey = "rewind-failed";
+
+    /// <summary>Never silent: the reason goes to a banner as well as the status line.</summary>
+    private void OnRewindFailed(string message)
+    {
+        _vm.BannerService.Post(RewindFailedBannerKey, BannerKind.Warning, message);
     }
 
     private void OnShelfOpenRequested(ShelfCardItem item, ShelfOpenTarget target)

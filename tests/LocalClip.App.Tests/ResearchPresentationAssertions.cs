@@ -99,7 +99,8 @@ internal static class ResearchPresentationAssertions
         Assert.False((bool)EditorField(window, "_playerIsPlaying")!);
         Assert.Equal(Visibility.Visible, poster.Visibility);
         BindingExpression posterBinding = Assert.IsType<BindingExpression>(poster.GetBindingExpression(AsyncThumbnail.PathProperty));
-        Assert.Equal("SelectedClip.ThumbnailPath", posterBinding.ParentBinding.Path.Path);
+        // Task 11: the editor binds to its EditorViewModel; the clip is Main.SelectedClip.
+        Assert.Equal("Main.SelectedClip.ThumbnailPath", posterBinding.ParentBinding.Path.Path);
         Assert.Equal(fixture.First.ThumbnailPath, AsyncThumbnail.GetPath(poster));
         Assert.Null(poster.Source); // The unshown fixture must not start a decorative decoder/load.
         ShellParts.CallEditor(window, "ReleasePosterWhileHidden");
@@ -129,10 +130,19 @@ internal static class ResearchPresentationAssertions
         var export = ShellParts.EditorPart<Button>(window, "BtnExport");
         var copy = ShellParts.EditorPart<Button>(window, "BtnShareCopyFile");
         var cancel = ShellParts.EditorPart<Button>(window, "BtnShareCancel");
-        var tile = ShellParts.EditorPart<TextBlock>(window, "TxtShareTileState");
+        // Task 11: the drag tile carries the share state. Its title reads "Exporting… n%" and then
+        // "Drag to Discord · n MB"; otherwise it shows main's tile state. While exporting, the
+        // detail line shows main's stage text (never a percentage).
+        var dragTile = ShellParts.EditorPart<LocalClip.App.Views.Components.DragTile>(window, "ShareDragTile");
+        var tileTitle = Assert.IsType<TextBlock>(dragTile.FindName("TxtTileTitle"));
+        var tile = Assert.IsType<TextBlock>(dragTile.FindName("TxtTileState"));
+        var band = Assert.IsType<LocalClip.App.Views.Components.HorizonBand>(dragTile.FindName("TileProgress"));
+        // Export & copy is the one primary action in every state; Copy file stays a quiet secondary.
         Assert.Same(window.FindResource("Flick.Button.Primary"), export.Style);
-        Assert.Same(window.FindResource("Flick.Button.Secondary"), copy.Style);
+        Assert.Same(window.FindResource("Flick.Button.Subtle"), copy.Style);
         Assert.False(copy.IsEnabled);
+        Assert.Equal(vm.ShareTileStateText, tileTitle.Text);
+        Assert.Equal(Visibility.Collapsed, band.Visibility);
 
         vm.IsExporting = true;
         vm.ExportProgress = 73; // A real encoding percentage must not masquerade as whole-operation completion.
@@ -152,8 +162,10 @@ internal static class ResearchPresentationAssertions
             Assert.Equal(expected, tile.Text);
             Assert.DoesNotContain("%", tile.Text);
             Assert.DoesNotContain("ETA", tile.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("Exporting… 73%", tileTitle.Text);
             Assert.Empty(vm.ShareStatusSummary);
-            Assert.True(ShellParts.EditorPart<ProgressBar>(window, "ShareExportProgress").IsIndeterminate);
+            Assert.Equal(Visibility.Visible, band.Visibility); // The sunset band is the export progress.
+            Assert.Equal(0.73, band.Progress, 6);
             Assert.False(copy.IsEnabled);
         }
         using var cancellation = new CancellationTokenSource();
@@ -171,7 +183,8 @@ internal static class ResearchPresentationAssertions
         vm.IsExporting = false;
         fixture.Set("_exportCancellation", null);
         Drain(window.Dispatcher);
-        Assert.Equal("Export cancelled", tile.Text);
+        Assert.Equal("Export cancelled", tileTitle.Text);
+        Assert.Equal(Visibility.Collapsed, band.Visibility);
 
         fixture.PrepareReadySentinel();
         vm.RecheckShareReadiness();
@@ -179,33 +192,35 @@ internal static class ResearchPresentationAssertions
         Drain(window.Dispatcher);
         Assert.True(vm.IsExportReady);
         Assert.True(copy.IsEnabled);
-        Assert.Equal("MP4 ready", tile.Text);
-        Assert.Same(window.FindResource("Flick.Button.Primary"), copy.Style);
-        Assert.Same(window.FindResource("Flick.Button.Secondary"), export.Style);
+        Assert.Equal("MP4 ready", vm.ShareTileStateText);
+        Assert.StartsWith("Drag to Discord", tileTitle.Text);
+        Assert.Equal(Path.GetFileName(vm.ReadyExportFilePath), tile.Text);
+        Assert.Same(window.FindResource("Flick.Button.Primary"), export.Style);
+        Assert.Same(window.FindResource("Flick.Button.Subtle"), copy.Style);
         // No Copy or Drag command is invoked: this is a last-mile metadata/file sentinel, not codec-valid video.
         File.Delete(fixture.First.ExportedFilePath);
         vm.RecheckShareReadiness();
         LibraryObservationAssertions.Settle(vm);
         Drain(window.Dispatcher);
         Assert.False(copy.IsEnabled);
-        Assert.NotEqual("MP4 ready", tile.Text);
+        Assert.DoesNotContain("Drag to Discord", tileTitle.Text);
         Assert.Same(window.FindResource("Flick.Button.Primary"), export.Style);
 
         vm.ExportStatusMessage = "Export failed: " + new string('x', 100);
         Drain(window.Dispatcher);
-        Assert.Equal("Export failed", tile.Text);
+        Assert.Equal("Export failed", tileTitle.Text);
         Assert.Contains("Details", vm.ShareStatusSummary);
         Assert.False(copy.IsEnabled);
         vm.SelectedClip = fixture.Offline;
         LibraryObservationAssertions.Settle(vm);
         Drain(window.Dispatcher);
-        Assert.Equal("Original offline", tile.Text);
+        Assert.Equal("Original offline", tileTitle.Text);
         Assert.Contains("Reconnect", vm.ShareTileHint);
         Assert.False(copy.IsEnabled);
         Assert.False(export.IsEnabled);
         vm.SelectedClip = null;
         Drain(window.Dispatcher);
-        Assert.Equal("No clip selected", tile.Text);
+        Assert.Equal("No clip selected", tileTitle.Text);
         Assert.False(copy.IsEnabled);
         Assert.Null(ShellParts.EditorPart<MediaElement>(window, "VideoPlayer").Source);
     }

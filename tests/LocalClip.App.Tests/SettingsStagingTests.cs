@@ -718,6 +718,7 @@ public partial class SettingsStagingTests
                     RunPhase(nameof(ThumbnailOperationAssertions), () => ThumbnailOperationAssertions.Run(vm));
                     RunPhase(nameof(SharePresentationAssertions), () => SharePresentationAssertions.AssertStaleNotificationsAndSamePathRepair(window, vm));
                     RunPhase(nameof(ShellAssertions), () => ShellAssertions.Run(window, vm));
+                    RunPhase(nameof(EditorAssertions), () => EditorAssertions.Run(window, vm));
                     RunPhase(nameof(ResourceSamplingAssertions), () => ResourceSamplingAssertions.RunLastAndDispose(vm));
                 }
                 finally { vm.Dispose(); }

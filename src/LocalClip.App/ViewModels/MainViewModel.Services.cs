@@ -51,8 +51,10 @@ public partial class MainViewModel
         {
             OpenSettingsForReview = () => SettingsPageRequested?.Invoke(null)
         };
-        string dataRoot = metadataDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalClip");
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string dataRoot = metadataDirectory ?? Path.Combine(localAppData, "LocalClip");
+        // Fixtures with an isolated metadata root never sweep the real profile's Rewind folder.
+        _rewindFolder = metadataDirectory == null && localAppData.Length > 0 ? RewindRules.Folder(localAppData) : null;
         _storageService = new StorageService(() => _settings, () => _storage, dataRoot, _banners)
         {
             OpenStorage = () => SettingsPageRequested?.Invoke("Storage")
@@ -134,6 +136,10 @@ public partial class MainViewModel
 
     public int PendingMarkedMoments => _markMoments.Count;
 
+    /// <summary>
+    /// The Rewind shortcut or the title-bar Rewind button. The shell answers by asking the
+    /// capture host for a temporary snapshot (<see cref="SaveRewindSnapshotAsync"/>).
+    /// </summary>
     public void RequestRewind()
     {
         Debug.WriteLine("[Flick] Rewind requested (" + CaptureStatus + ").");
@@ -146,9 +152,11 @@ public partial class MainViewModel
     /// metadata only; a failure here never turns a saved clip into a failed save.
     /// </summary>
     private void ApplySavedClipMetadata(ClipMetadata clip, string filePath, DateTime requestedUtc,
-        int trimToLastSeconds, ReplaySavedInfo info)
+        int trimToLastSeconds, ReplaySavedInfo info, bool takeMarkers = true)
     {
-        var markers = _markMoments.TakeForClip(requestedUtc, clip.DurationSeconds);
+        // A kept Rewind selection starts at an arbitrary offset in the snapshot, so pending
+        // mark-moment timestamps stay queued for the next regular save instead.
+        var markers = takeMarkers ? _markMoments.TakeForClip(requestedUtc, clip.DurationSeconds) : new List<ClipMarker>();
         bool trim = SaveLengthTrim.Trims(clip.DurationSeconds, trimToLastSeconds);
         string exe = Path.GetFileName((info.TargetExe ?? "").Replace('\\', '/'));
         string game = exe.Length == 0 ? "" : GameNameResolver.Resolve(exe, info.TargetTitle ?? "");

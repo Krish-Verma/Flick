@@ -1,104 +1,197 @@
-using System.ComponentModel;
+using System;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Media;
-using Brush = System.Windows.Media.Brush;
-using SystemColors = System.Windows.SystemColors;
+using LocalClip.App.Services;
+using LocalClip.Core.Rules;
 
 namespace LocalClip.App.Views;
 
+/// <summary>
+/// Share (spec 5.3): size presets plus Custom, shape (Original, Fit 9:16, Fill 9:16, Square),
+/// Export &amp; copy, the drag tile, Show in folder, Copy file, Recent exports and the webhook.
+/// Export runs through main's tested ExportForDiscordAsync; a stale export only changes the
+/// tile and the buttons, never the panel.
+/// </summary>
 public partial class EditorView
 {
-    private static readonly string[] SharePaletteKeys = ["ShareSurface", "ShareTile", "SharePreview", "Canvas",
-        "Surface", "Raised", "Hover", "TextPrimary", "TextSecondary", "TextMuted", "Accent", "Border", "Divider",
-        "BorderStrong", "Focus", "OnAccent", "PrimaryGradient", "PrimaryGradientHover", "Warning", "Danger"];
+    private const int CustomCapIndex = 4;
+    private static readonly int[] CapPresets = [10, 20, 50, 100];
 
-    private void ShareSystemParametersChanged(object? sender, PropertyChangedEventArgs args)
+    private void ExportCap_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (args.PropertyName != nameof(SystemParameters.HighContrast) || Dispatcher.HasShutdownStarted) return;
-        Dispatcher.InvokeAsync(() => ApplyShareAccessiblePalette(SystemParameters.HighContrast));
-    }
-
-    // Tests can exercise this exact palette path without changing Windows settings.
-    private void ApplyShareAccessiblePalette(bool highContrast)
-    {
-        _vm?.NotifyShareAccessibility();
-        foreach (string key in SharePaletteKeys)
+        if (!_initialized || _updatingExportCap || ExportCapChoices is null || CustomCapPanel is null || TxtCustomMb is null) return;
+        bool custom = ExportCapChoices.SelectedIndex == CustomCapIndex;
+        CustomCapPanel.Visibility = custom ? Visibility.Visible : Visibility.Collapsed;
+        if (custom)
         {
-            EditorContextLayer.Resources.Remove("Flick.Brush." + key);
-            ShareMoreMenu.Resources.Remove("Flick.Brush." + key);
+            TxtCustomMb.Text = _vm.TargetSizeMb.ToString();
+            TxtCustomMb.SelectAll();
+            return; // Choosing Custom never silently changes a saved cap.
         }
-        if (!highContrast) return;
-        foreach (string key in SharePaletteKeys)
+        int index = ExportCapChoices.SelectedIndex;
+        ApplyExportSize(index >= 0 && index < CapPresets.Length ? CapPresets[index] : _vm.TargetSizeMb);
+    }
+
+    private void ApplyExportSize(int cap)
+    {
+        if (_vm.IsExporting)
         {
-            Brush brush = key switch
-            {
-                "TextPrimary" or "TextSecondary" or "TextMuted" or "Accent" or "Border" or "Divider" or "BorderStrong" or "Warning" or "Danger" => SystemColors.WindowTextBrush,
-                "Focus" or "PrimaryGradient" or "PrimaryGradientHover" => SystemColors.HighlightBrush,
-                "OnAccent" => SystemColors.HighlightTextBrush,
-                _ => SystemColors.WindowBrush
-            };
-            EditorContextLayer.Resources["Flick.Brush." + key] = brush;
-            ShareMoreMenu.Resources["Flick.Brush." + key] = brush;
+            _vm.StatusDetails = "Finish or cancel the current export before changing its size.";
+            UpdateSharePresetSelection();
+            return;
+        }
+        try
+        {
+            _vm.TargetSizeMb = cap;
+            _vm.RecheckShareReadiness(); // Keeps a recent export's active cap while clearing a rejected draft.
+            UpdateSharePresetSelection();
+        }
+        catch (Exception ex)
+        {
+            _vm.StatusDetails = "Couldn't save the size limit: " + ex.Message;
+            _vm.ExportStatusMessage = _vm.StatusDetails;
+            UpdateSharePresetSelection();
         }
     }
 
-    private void UpdateEditorContextHeight()
+    private void TxtCustomMb_LostFocus(object sender, RoutedEventArgs e)
     {
-        bool share = SharePanel.Visibility == Visibility.Visible;
-        // Share owns a finite complete card outside the Trim/Audio scroll host.
-        // Keep playback controls clear when the preview can fit the card; use
-        // the full editor allocation only when a compact viewport needs it.
-        bool useEditorArea = EditorContextLayer.Visibility == Visibility.Visible &&
-            PreviewSurface.ActualHeight < (share ? 360 : 280);
-        // The compact card replaces this allocation. Keep its underlying
-        // player/tools measured, but don't leave half-visible controls around
-        // the card or keyboard stops behind it. Close restores the workspace.
-        EditorClipHeader.Visibility = PreviewSurface.Visibility = PlaybackControlsRow.Visibility = EditorToolBar.Visibility =
-            useEditorArea ? Visibility.Hidden : Visibility.Visible;
-        Grid.SetRow(EditorContextLayer, useEditorArea ? 0 : 1);
-        Grid.SetRowSpan(EditorContextLayer, useEditorArea ? 5 : 1);
-        double available = useEditorArea ? ClipEditorPanel.ActualHeight : PreviewSurface.ActualHeight;
-        EditorContextLayer.Width = share ? Math.Min(600, Math.Max(280, ClipEditorPanel.ActualWidth - 24)) : double.NaN;
-        EditorContextLayer.MaxHeight = Math.Max(100, available - 24);
-        if (!share) EditorContextScroll.MaxHeight = Math.Max(32, available - 100);
+        if (ExportCapChoices.SelectedIndex == CustomCapIndex) TryApplyCustomSize();
     }
 
-    private void ShareMoreButton_Click(object sender, RoutedEventArgs args)
+    private void CustomMb_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        ShareMoreMenu.PlacementTarget = ShareMoreButton;
-        ShareMoreMenu.IsOpen = true;
+        if (e.Key == Key.Enter)
+        {
+            TryApplyCustomSize();
+            e.Handled = true;
+        }
     }
+
+    private bool TryApplyCustomSize()
+    {
+        if (!int.TryParse(TxtCustomMb.Text, out var cap) || !ShareExportTargets.IsValid(cap))
+        {
+            _vm.IsExportReady = false; // No copy or drag with a rejected size draft.
+            _vm.ExportStatusMessage = "Choose a custom size from 1 to 250 MB before exporting.";
+            return false;
+        }
+        ApplyExportSize(cap);
+        return _vm.TargetSizeMb == cap;
+    }
+
+    /// <summary>
+    /// Esc inside the custom size field: the first press restores the applied size, the next
+    /// leaves the field (a third returns to the shelf). Returns true when handled.
+    /// </summary>
+    private bool HandleCustomSizeEscape(KeyEventArgs e)
+    {
+        if (CustomCapPanel.Visibility != Visibility.Visible ||
+            !(ReferenceEquals(e.OriginalSource, TxtCustomMb) || TxtCustomMb.IsKeyboardFocusWithin)) return false;
+        if (TxtCustomMb.Text != _vm.TargetSizeMb.ToString())
+        {
+            TxtCustomMb.Text = _vm.TargetSizeMb.ToString();
+            _vm.RecheckShareReadiness();
+            return true;
+        }
+        if (ExportCapChoices.ItemContainerGenerator.ContainerFromIndex(CustomCapIndex) is ListBoxItem item && item.IsVisible) item.Focus();
+        else Keyboard.ClearFocus();
+        return true;
+    }
+
+    internal void UpdateSharePresetSelection()
+    {
+        if (!_initialized) return;
+        _updatingExportCap = true;
+        try
+        {
+            int cap = _vm.TargetSizeMb;
+            int index = Array.IndexOf(CapPresets, cap);
+            ExportCapChoices.SelectedIndex = index >= 0 ? index : CustomCapIndex;
+            CustomCapPanel.Visibility = ExportCapChoices.SelectedIndex == CustomCapIndex ? Visibility.Visible : Visibility.Collapsed;
+            TxtCustomMb.Text = cap.ToString();
+            ExportCapChoices.IsEnabled = !_vm.IsExporting;
+            TxtCustomMb.IsEnabled = !_vm.IsExporting;
+        }
+        finally { _updatingExportCap = false; }
+    }
+
+    private async void BtnExport_Click(object sender, RoutedEventArgs e) => await RunPrimaryShareAsync(copyOnly: false);
+
+    /// <summary>
+    /// Export &amp; copy (button and Enter), or Ctrl+C (<paramref name="copyOnly"/>): a ready file is
+    /// copied at once; otherwise the player is released and the clip exported.
+    /// </summary>
+    private async Task RunPrimaryShareAsync(bool copyOnly)
+    {
+        if (_editor.IsRewind || _vm.SelectedClip == null) return;
+        if (ExportCapChoices.SelectedIndex == CustomCapIndex && !TryApplyCustomSize()) return;
+        bool exports = copyOnly ? !_vm.ShareCanCopy : !_editor.PrimaryCopiesReadyFile;
+        if (exports)
+        {
+            if (!_vm.CanStartExport) return;
+            CancelPendingPreview();
+            SuspendPlayback(clearSource: true);
+        }
+        var operation = copyOnly ? _editor.CopyForDiscordAsync() : _editor.ExportAndCopyAsync();
+        UpdateSharePresetSelection(); // Size switching is disabled as soon as the export starts.
+        await operation;
+        UpdateSharePresetSelection();
+    }
+
+    private void BtnCancelExport_Click(object sender, RoutedEventArgs e) => _vm.CancelShareExport();
+
+    private void ShareDragTile_DragRequested(object? sender, EventArgs e)
+    {
+        if (!_vm.TryGetReadyShareFile(out var path))
+        {
+            _vm.ExportStatusMessage = "Share file changed · export again";
+            return;
+        }
+        try
+        {
+            var data = ShareService.CreateDragData(path, _vm.SelectedClip?.ThumbnailPath);
+            var result = DragDrop.DoDragDrop(ShareDragTile, data, DragDropEffects.Copy);
+            _vm.ExportStatusMessage = result == DragDropEffects.None
+                ? "Drag cancelled. Your MP4 is still ready."
+                : "File handed to Windows. Check the attachment in Discord.";
+        }
+        catch (System.Runtime.InteropServices.ExternalException)
+        { _vm.ExportStatusMessage = "Windows couldn't start the drag. Try Copy file instead."; }
+        catch (IOException)
+        { _vm.IsExportReady = false; _vm.ExportStatusMessage = "The MP4 is no longer available. Export it again."; }
+    }
+
+    private async void ShareDragTile_CopyRequested(object? sender, EventArgs e) => await RunPrimaryShareAsync(copyOnly: true);
+
+    private void BtnCopyFile_Click(object sender, RoutedEventArgs e)
+    {
+        _vm.CopyExportedFileToClipboard();
+        if (_vm.ExportStatusMessage.StartsWith("File copied", StringComparison.Ordinal))
+            _editor.ShowSnackbar(ViewModels.EditorViewModel.CopiedMessage);
+    }
+
+    private void BtnOpenExportFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (_vm.TryGetReadyShareFile(out var path)) ViewModels.EditorViewModel.ShowInFolder(path);
+        else _vm.OpenExportFolder();
+    }
+
+    private async void BtnSendWebhook_Click(object sender, RoutedEventArgs e) => await _vm.SendToDiscordWebhookAsync();
 
     private void ShareDetails_Click(object sender, RoutedEventArgs args)
     {
         string message = _vm.ExportStatusMessage;
         if (string.IsNullOrWhiteSpace(message)) message = _vm.ShareTileHint;
-        Services.FlickDialog.Show(message + "\n\n" + _vm.ExportAspectDescription + "\n" + _vm.ShareSizeHint,
+        FlickDialog.Show(message + "\n\n" + _vm.ExportAspectDescription + "\n" + _vm.ShareSizeHint,
             "Export details", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
-    private void ShareFooter_SizeChanged(object sender, SizeChangedEventArgs args)
+    private void ResetAudioMix_Click(object sender, RoutedEventArgs e)
     {
-        UpdateEditorContextHeight();
-    }
-
-    internal void UpdateShareActionStyles()
-    {
-        if (_vm == null || BtnShareCopyFile == null || BtnExport == null) return;
-        bool ready = _vm.ShareCanCopy;
-        BtnShareCopyFile.SetResourceReference(StyleProperty, ready ? "Flick.Button.Primary" : "Flick.Button.Secondary");
-        BtnExport.SetResourceReference(StyleProperty, ready ? "Flick.Button.Secondary" : "Flick.Button.Primary");
-    }
-
-    private void ShareTile_PreviewKeyDown(object sender, KeyEventArgs args)
-    {
-        if (args.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
-        {
-            _vm.CopyExportedFileToClipboard();
-            args.Handled = true;
-        }
-        else if (args.Key == Key.Escape) { CloseEditorContext(); args.Handled = true; }
+        _vm.ResetAudioMix();
+        if (_playerView == PlayerView.Exported) ShowOriginalPreview(startPlaying: false);
     }
 }

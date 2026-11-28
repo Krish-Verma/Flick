@@ -4,45 +4,139 @@
              xmlns:components="clr-namespace:LocalClip.App.Views.Components"
              xmlns:services="clr-namespace:LocalClip.App.Services"
              Focusable="False">
-    <!-- Task 10 interim editor: main's editor panel moved out of MainWindow with
-         minimal restyling (a back button, Display title and favorite in the header,
-         Details moved here from the old library panel). Task 11 rebuilds it. -->
+    <!-- Flick 1.1 editor (spec 5.3, prototype screen "Editor"). Left: video, transport and
+         the timeline. Right: a 320 px glass panel with Share, Audio and Details (or the Rewind
+         card in Rewind mode). DataContext is the EditorViewModel; the clip is Main.SelectedClip. -->
     <UserControl.Resources>
-        <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}"/>
-        <Style TargetType="{x:Type TextBox}" BasedOn="{StaticResource Flick.Input.Text}"/>
-        <Style TargetType="{x:Type Button}" BasedOn="{StaticResource Flick.Button.Secondary}"/>
         <BooleanToVisibilityConverter x:Key="BoolToVis"/>
         <services:InverseBooleanToVisibilityConverter x:Key="InverseBoolToVis"/>
         <services:ShareAspectLabelConverter x:Key="Flick.ShareAspectLabel"/>
+        <Style x:Key="Editor.Section" TargetType="{x:Type Border}">
+            <Setter Property="Padding" Value="16"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource Flick.Brush.Divider}"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+        </Style>
+        <Style x:Key="Editor.SectionTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Subtitle}">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Editor.Key" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}">
+            <Setter Property="Margin" Value="0,0,14,6"/>
+        </Style>
+        <Style x:Key="Editor.Value" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.NumericCaption}">
+            <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text2}"/>
+            <Setter Property="TextAlignment" Value="Right"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="TextWrapping" Value="NoWrap"/>
+            <Setter Property="Margin" Value="0,0,0,6"/>
+        </Style>
+        <!-- A small subtle action in a section header ("Details", "Reset"). -->
+        <Style x:Key="Editor.HeaderAction" TargetType="{x:Type Button}" BasedOn="{StaticResource Flick.Button.Subtle}">
+            <Setter Property="MinHeight" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Caption}"/>
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <!-- Play / Pause glyph: the button's Content stays "Play" or "Pause" (main's contract). -->
+        <DataTemplate x:Key="Editor.PlayGlyph">
+            <ContentControl x:Name="Glyph" Style="{StaticResource Flick.Icon.Solid}" Content="{StaticResource Flick.Icon.Geometry.Play}"/>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding}" Value="Pause">
+                    <Setter TargetName="Glyph" Property="Content" Value="{StaticResource Flick.Icon.Geometry.Pause}"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+        <!-- Per-track mute: a 32 px icon toggle (speaker / muted speaker). -->
+        <Style x:Key="Editor.MuteToggle" TargetType="{x:Type ToggleButton}">
+            <Setter Property="Width" Value="32"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text2}"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="services:FlickHoverFeedback.Enabled" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource Flick.FocusVisual}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type ToggleButton}">
+                        <Border x:Name="Chrome" CornerRadius="{StaticResource Flick.Radius.Control}" Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent" BorderThickness="{StaticResource Flick.Thickness.Focus}">
+                            <Grid>
+                                <Border x:Name="PART_FlickHoverSurface" Background="White" Opacity="0" IsHitTestVisible="False" CornerRadius="{StaticResource Flick.Radius.Inner}"/>
+                                <ContentControl x:Name="Glyph" Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Speaker}"/>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Glyph" Property="Content" Value="{StaticResource Flick.Icon.Geometry.Mute}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text3}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value=".45"/>
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Geometry x:Key="Editor.MarkerDiamond">M4.5,0 L9,4.5 4.5,9 0,4.5Z</Geometry>
+        <SolidColorBrush x:Key="Editor.MarkerEdge" Color="#1B1424"/>
+        <!-- Timeline right-click menu: trim, markers and frame tools. -->
+        <ContextMenu x:Key="TrimMenu" x:Shared="False">
+            <MenuItem Header="Set in" InputGestureText="I" Click="SetTrimIn_Click"/>
+            <MenuItem Header="Set out" InputGestureText="O" Click="SetTrimOut_Click"/>
+            <MenuItem Header="Undo trim" InputGestureText="Ctrl+Z" Click="UndoTrim_Click" IsEnabled="{Binding Main.CanUndoTrim}"/>
+            <MenuItem Header="Reset trim" Click="ResetTrim_Click"/>
+            <Separator/>
+            <MenuItem Header="Add marker" InputGestureText="M" Click="AddMarker_Click" Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}"/>
+            <MenuItem Header="Loop selection" IsCheckable="True" IsChecked="{Binding LoopPlayback, Mode=TwoWay}"/>
+            <MenuItem Header="Save frame as PNG" Click="SaveFrame_Click"/>
+            <MenuItem Header="Load preview frames" Click="LoadFilmstrip_Click" IsEnabled="{Binding Main.CanLoadFilmstrip}"
+                      Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}"
+                      ToolTip="Decode six frames now when no hover-scrub strip exists yet"/>
+        </ContextMenu>
     </UserControl.Resources>
-<Grid x:Name="ClipEditorPanel" Margin="24,12,24,24" Background="Transparent"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*" MinHeight="80"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions><Grid x:Name="EditorClipHeader" Grid.Row="0" Margin="0,0,0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <Button x:Name="BtnBackToLibrary" Style="{StaticResource Flick.Button.Subtle}" Padding="6,0,10,0" VerticalAlignment="Center"
-                        Click="BtnBackToLibrary_Click" ToolTip="Back to your clips (Esc)" AutomationProperties.Name="Back to clips">
-                    <StackPanel Orientation="Horizontal">
-                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Back}" Margin="0,0,6,0"/>
-                        <TextBlock Text="Clips" VerticalAlignment="Center"/>
-                    </StackPanel>
-                </Button>
-                <StackPanel Grid.Column="1" MinWidth="0" Margin="12,0,12,0" VerticalAlignment="Center">
-                    <TextBlock x:Name="TxtEditorTitle" Text="{Binding SelectedClip.DisplayTitle, TargetNullValue=Select a clip}" Style="{StaticResource Flick.Text.Display}"
-                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedClip.DisplayTitle}"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-                        <TextBlock Text="{Binding SelectedClip.LibrarySource, FallbackValue=Your library}" Style="{StaticResource Flick.Text.Caption}" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock Text="  ·  " Style="{StaticResource Flick.Text.Caption}"/>
-                        <TextBlock Text="{Binding SelectedClip.FormattedDuration, FallbackValue=0:00}" Style="{StaticResource Flick.Text.NumericCaption}"/>
-                    </StackPanel>
+
+    <Grid x:Name="ClipEditorPanel" Margin="24,12,24,24" Background="Transparent">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header: ← Clips, title, then ★ ⋯ (clip) or Discard / Keep selection (Rewind). -->
+        <Grid x:Name="EditorClipHeader" Grid.Row="0" Margin="0,0,0,12" MinHeight="40">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="BtnBackToLibrary" Style="{StaticResource Flick.Button.Subtle}" Padding="6,0,10,0" VerticalAlignment="Center"
+                    Click="BtnBackToLibrary_Click" ToolTip="Back to your clips (Esc)" AutomationProperties.Name="Back to clips">
+                <StackPanel Orientation="Horizontal">
+                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Back}" Margin="0,0,6,0"/>
+                    <TextBlock Text="Clips" VerticalAlignment="Center"/>
                 </StackPanel>
-                <Button Grid.Column="2" x:Name="BtnEditorFavorite" Click="ToggleFavorite_Click" ToolTip="Favorite" AutomationProperties.Name="Favorite" VerticalAlignment="Center">
+            </Button>
+            <Grid Grid.Column="1" Margin="10,0,12,0" VerticalAlignment="Center">
+                <TextBlock x:Name="TxtEditorTitle" Text="{Binding Main.SelectedClip.DisplayTitle, TargetNullValue=Select a clip, FallbackValue=Select a clip}"
+                           Style="{StaticResource Flick.Text.Display}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Main.SelectedClip.DisplayTitle}"
+                           Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}"/>
+                <TextBlock x:Name="TxtRewindTitle" Text="{Binding RewindTitle}" Style="{StaticResource Flick.Text.Display}"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Typography.NumeralAlignment="Tabular"
+                           Visibility="{Binding IsRewind, Converter={StaticResource BoolToVis}}"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </Grid>
+            <StackPanel x:Name="ClipHeaderActions" Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center"
+                        Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}">
+                <Button x:Name="BtnEditorFavorite" Click="ToggleFavorite_Click" ToolTip="Favorite" AutomationProperties.Name="Favorite">
                     <Button.Style>
                         <Style TargetType="Button" BasedOn="{StaticResource Flick.Button.Icon}">
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding SelectedClip.IsFavorite}" Value="True">
+                                <DataTrigger Binding="{Binding Main.SelectedClip.IsFavorite}" Value="True">
                                     <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Warning}"/>
                                     <Setter Property="ToolTip" Value="Remove from favorites"/>
                                 </DataTrigger>
@@ -51,313 +145,448 @@
                     </Button.Style>
                     <Grid>
                         <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Star}"
-                                        Visibility="{Binding SelectedClip.IsFavorite, Converter={StaticResource InverseBoolToVis}, FallbackValue=Visible}"/>
+                                        Visibility="{Binding Main.SelectedClip.IsFavorite, Converter={StaticResource InverseBoolToVis}, FallbackValue=Visible}"/>
                         <ContentControl Style="{StaticResource Flick.Icon.Solid}" Content="{StaticResource Flick.Icon.Geometry.Star}"
-                                        Visibility="{Binding SelectedClip.IsFavorite, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
+                                        Visibility="{Binding Main.SelectedClip.IsFavorite, Converter={StaticResource BoolToVis}, FallbackValue=Collapsed}"/>
                     </Grid>
                 </Button>
-                <Button Grid.Column="3" x:Name="BtnClipActions" Style="{StaticResource Flick.Button.Icon}" Click="BtnClipActions_Click" ToolTip="More" AutomationProperties.Name="Clip actions" Margin="4,0,0,0" VerticalAlignment="Center">
+                <Button x:Name="BtnClipActions" Style="{StaticResource Flick.Button.Icon}" Click="BtnClipActions_Click" ToolTip="More" AutomationProperties.Name="Clip actions" Margin="4,0,0,0">
                     <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.More}"/>
                     <Button.ContextMenu>
-                        <ContextMenu>
+                        <ContextMenu x:Name="ClipActionsMenu">
                             <MenuItem Header="Rename clip" InputGestureText="F2" Click="BtnRename_Click"/>
-                            <MenuItem Header="Details…" Click="OpenClipDetails_Click" ToolTip="Game label and tags"/>
+                            <MenuItem Header="Details…" Click="OpenClipDetails_Click" ToolTip="Game label, tags and markers"/>
+                            <MenuItem Header="Save frame as PNG" Click="SaveFrame_Click"/>
+                            <MenuItem Header="Open in player" Click="OpenInPlayer_Click"/>
                             <MenuItem Header="Open original folder" Click="BtnOpenMediaFolder_Click"/>
                             <Separator/>
                             <MenuItem Header="Remove or delete clip…" Style="{StaticResource Flick.MenuItem.Danger}" Click="BtnDelete_Click"/>
                         </ContextMenu>
                     </Button.ContextMenu>
                 </Button>
-            </Grid><Border Grid.Row="1" MinHeight="80" Background="{DynamicResource Flick.Brush.Canvas}" BorderBrush="{DynamicResource Flick.Brush.Divider}" BorderThickness="1" CornerRadius="{StaticResource Flick.Corner.Panel}" ClipToBounds="True" Margin="0,0,0,6" VerticalAlignment="Stretch" x:Name="PreviewSurface" SizeChanged="PreviewSurface_SizeChanged">
-                            <Grid>
-                                <MediaElement x:Name="VideoPlayer" LoadedBehavior="Manual" UnloadedBehavior="Stop" ScrubbingEnabled="True" Stretch="Uniform" MediaOpened="VideoPlayer_MediaOpened" MediaEnded="VideoPlayer_MediaEnded" MediaFailed="VideoPlayer_MediaFailed"/>
-                                <!-- Poster stays cheap while browsing; WPF does not open the
-                                     video decoder until Play or explicit preview. -->
-                                <Image x:Name="PlayerPoster" services:AsyncThumbnail.Path="{Binding SelectedClip.ThumbnailPath}" Stretch="Uniform" Visibility="Collapsed" IsHitTestVisible="False"/>
-                                <Button x:Name="BtnPlayPoster" Content="Play clip" ContentTemplate="{StaticResource Flick.IconText.Playback}" Click="BtnPlayPause_Click" Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Center" VerticalAlignment="Center" MinWidth="116" Height="40" Visibility="{Binding Visibility, ElementName=PlayerPosterHint}" ToolTip="Play original video (Space)" AutomationProperties.Name="Play selected clip"/>
-                                <TextBlock x:Name="PlayerPosterHint" Text="{Binding SelectedClip.FormattedDuration, StringFormat=Original · {0}}" Style="{StaticResource Flick.Text.Status}" Background="{DynamicResource Flick.Brush.Canvas}" Padding="8,3" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,14" Visibility="Collapsed" IsHitTestVisible="False"/>
-                                <StackPanel x:Name="PreviewFallbackPanel" VerticalAlignment="Center" HorizontalAlignment="Center" Width="310" Visibility="Collapsed" Margin="20">
-                                    <TextBlock x:Name="TxtPreviewIssue" Text="Windows couldn't play this video" Style="{StaticResource Flick.Text.Section}" TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,7"/>
-                                    <TextBlock x:Name="TxtPreviewFallbackHint" Text="Create a preview or open your player." ToolTip="The original video stays unchanged." Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,12"/>
-                                    <WrapPanel HorizontalAlignment="Center">
-                                        <Button x:Name="BtnBuildPreview" Content="Create preview" Click="BuildPlayablePreview_Click" Style="{StaticResource Flick.Button.Primary}" Margin="0,0,8,0"/>
-                                        <Button Content="Open player" Click="OpenInPlayer_Click" Style="{StaticResource Flick.Button.Secondary}" IsEnabled="{Binding SelectedClip.IsAvailableForUi, FallbackValue=False, TargetNullValue=False}"/>
-                                    </WrapPanel>
+            </StackPanel>
+            <StackPanel x:Name="RewindActions" Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center"
+                        Visibility="{Binding IsRewind, Converter={StaticResource BoolToVis}}">
+                <Button x:Name="BtnRewindDiscard" Content="Discard" Style="{StaticResource Flick.Button.Secondary}" Click="RewindDiscard_Click"
+                        IsEnabled="{Binding CanDecideRewind}" ToolTip="Delete this snapshot" Margin="0,0,8,0"/>
+                <Button x:Name="BtnRewindKeep" Style="{StaticResource Flick.Button.Primary}" Click="RewindKeep_Click"
+                        IsEnabled="{Binding CanDecideRewind}" ToolTip="Save the selection as a clip">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Check}" Margin="0,0,8,0"/>
+                        <TextBlock Text="Keep selection" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <Grid x:Name="EditorBody" Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MinWidth="280"/>
+                <ColumnDefinition Width="20"/>
+                <ColumnDefinition Width="320"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- ===== Left: video, transport, timeline ===== -->
+            <Grid x:Name="PlayerColumn" Grid.Column="0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" MinHeight="96"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <Border x:Name="PreviewSurface" Grid.Row="0" Background="{DynamicResource Flick.Brush.Canvas}" BorderBrush="{DynamicResource Flick.Brush.Stroke}"
+                        BorderThickness="1" CornerRadius="{StaticResource Flick.Radius.Card}" ClipToBounds="True">
+                    <Grid>
+                        <MediaElement x:Name="VideoPlayer" LoadedBehavior="Manual" UnloadedBehavior="Stop" ScrubbingEnabled="True" Stretch="Uniform"
+                                      MediaOpened="VideoPlayer_MediaOpened" MediaEnded="VideoPlayer_MediaEnded" MediaFailed="VideoPlayer_MediaFailed"
+                                      MouseLeftButtonUp="VideoSurface_Click"/>
+                        <!-- The poster stays cheap while browsing; WPF does not open the video decoder
+                             until Play or an explicit preview. -->
+                        <Image x:Name="PlayerPoster" services:AsyncThumbnail.Path="{Binding Main.SelectedClip.ThumbnailPath}" Stretch="Uniform"
+                               Visibility="Collapsed" IsHitTestVisible="False"/>
+                        <Button x:Name="BtnPlayPoster" Content="Play" ContentTemplate="{StaticResource Editor.PlayGlyph}" Click="BtnPlayPause_Click"
+                                Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Width="56" Height="56" Padding="0" Visibility="{Binding Visibility, ElementName=PlayerPosterHint}"
+                                ToolTip="Play (Space)" AutomationProperties.Name="Play clip"/>
+                        <Border x:Name="PlayerPosterHintChrome" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,14"
+                                Background="{DynamicResource Flick.Brush.SurfaceSolid}" CornerRadius="{StaticResource Flick.Radius.Inner}" Padding="8,2"
+                                Visibility="{Binding Visibility, ElementName=PlayerPosterHint}" IsHitTestVisible="False">
+                            <TextBlock x:Name="PlayerPosterHint" Style="{StaticResource Flick.Text.NumericCaption}" Visibility="Collapsed"/>
+                        </Border>
+                        <StackPanel x:Name="PreviewFallbackPanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="320" Visibility="Collapsed" Margin="20">
+                            <TextBlock x:Name="TxtPreviewIssue" Text="Windows couldn't play this video" Style="{StaticResource Flick.Text.Subtitle}"
+                                       TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,6"/>
+                            <TextBlock x:Name="TxtPreviewFallbackHint" Text="Create a preview or open your player." ToolTip="The original video stays unchanged."
+                                       Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,0,0,12"/>
+                            <WrapPanel HorizontalAlignment="Center">
+                                <Button x:Name="BtnBuildPreview" Content="Create preview" Click="BuildPlayablePreview_Click" Style="{StaticResource Flick.Button.Primary}" Margin="0,0,8,0"/>
+                                <Button x:Name="BtnOpenInPlayer" Content="Open player" Click="OpenInPlayer_Click" Style="{StaticResource Flick.Button.Secondary}"/>
+                            </WrapPanel>
+                        </StackPanel>
+                        <!-- Editor snackbar: "Frame saved", "Copied, paste in Discord", Rewind results. -->
+                        <Border x:Name="EditorSnackbar" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,0,16,16"
+                                Background="{DynamicResource Flick.Brush.Raised}" BorderBrush="{DynamicResource Flick.Brush.StrokeStrong}" BorderThickness="1"
+                                CornerRadius="{StaticResource Flick.Radius.Card}" Padding="16,6,6,6"
+                                Visibility="{Binding IsSnackbarVisible, Converter={StaticResource BoolToVis}}"
+                                AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="{Binding SnackbarText}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="TxtEditorSnackbar" Text="{Binding SnackbarText}" VerticalAlignment="Center" FontSize="{StaticResource Flick.FontSize.Control}"
+                                           Foreground="{DynamicResource Flick.Brush.Text1}" MaxWidth="420" TextTrimming="CharacterEllipsis"/>
+                                <Button x:Name="BtnEditorSnackbarAction" Content="{Binding SnackbarAction}" Style="{StaticResource Flick.Button.Subtle}" Margin="12,0,0,0" Padding="10,0"
+                                        Foreground="{DynamicResource Flick.Brush.Accent}" Click="SnackbarAction_Click"
+                                        Visibility="{Binding HasSnackbarAction, Converter={StaticResource BoolToVis}}"/>
+                                <Button x:Name="BtnEditorSnackbarClose" Style="{StaticResource Flick.Button.Icon}" Margin="2,0,0,0" Click="SnackbarClose_Click" ToolTip="Dismiss" AutomationProperties.Name="Dismiss">
+                                    <ContentControl Style="{StaticResource Flick.Icon}" Width="14" Height="14" Content="{StaticResource Flick.Icon.Geometry.Close}"/>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+
+                <!-- Transport: ▶  0:12.4 / 0:30.0  [frame]   0.5× | 1× | 2×   Original | Export -->
+                <Grid x:Name="PlaybackControlsRow" Grid.Row="1" Margin="0,12,0,12" SizeChanged="PlaybackControlsRow_SizeChanged">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Button x:Name="BtnPlayPause" Grid.Column="0" Content="Play" ContentTemplate="{StaticResource Editor.PlayGlyph}" Click="BtnPlayPause_Click"
+                            Style="{StaticResource Flick.Button.Secondary}" Width="36" Height="36" Padding="0"
+                            ToolTip="Play or pause (Space or K)" AutomationProperties.Name="Play or pause"/>
+                    <TextBlock x:Name="TxtPlayerTime" Grid.Column="1" VerticalAlignment="Center" Margin="12,0,8,0"
+                               Style="{StaticResource Flick.Text.NumericStrong}" AutomationProperties.Name="Playback position">
+                        <Run x:Name="RunPlayerPosition" Text="0:00.0"/><Run x:Name="RunPlayerDuration" Text=" / 0:00.0" Foreground="{DynamicResource Flick.Brush.Text3}" FontWeight="Normal"/>
+                    </TextBlock>
+                    <Button x:Name="BtnSaveFrame" Grid.Column="2" Style="{StaticResource Flick.Button.Icon}" Click="SaveFrame_Click"
+                            ToolTip="Save frame as PNG" AutomationProperties.Name="Save frame as PNG">
+                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Image}"/>
+                    </Button>
+                    <ListBox x:Name="SpeedSwitch" Grid.Column="4" Style="{StaticResource Flick.Segmented}" Margin="0,0,10,0" VerticalAlignment="Center"
+                             ItemsSource="{Binding SpeedChoices}" SelectedItem="{Binding SelectedSpeed, Mode=TwoWay}" DisplayMemberPath="Label"
+                             AutomationProperties.Name="Preview speed" ToolTip="Preview speed (the export is unchanged)"/>
+                    <Border x:Name="PreviewModeSwitch" Grid.Column="5" Style="{StaticResource Flick.Segmented.Track}" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal">
+                            <RadioButton x:Name="RadioPreviewOriginal" GroupName="EditorPreviewMode" Content="Original" Style="{StaticResource Flick.SegmentedRadio}"
+                                         IsChecked="True" Click="PreviewOriginal_Click" ToolTip="The original recording with its recorded audio"/>
+                            <RadioButton x:Name="RadioPreviewExport" GroupName="EditorPreviewMode" Content="Export" Style="{StaticResource Flick.SegmentedRadio}"
+                                         Click="PreviewExport_Click" ToolTip="The exported MP4 with your audio mix"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+
+                <!-- Timeline: filmstrip, sunset selection band, handles, ◆ markers, playhead. -->
+                <Border x:Name="TrimPanel" Grid.Row="2" Background="Transparent" ContextMenu="{StaticResource TrimMenu}">
+                    <components:TrimRangeControl x:Name="TrimTimeline" HintText="I / O set trim · J K L scrub · , . step frame"
+                                                 RangeCommitted="TrimTimeline_RangeCommitted" RangeChanging="TrimTimeline_RangeChanging"
+                                                 RangeReverted="TrimTimeline_RangeReverted" SeekRequested="TrimTimeline_SeekRequested"
+                                                 ScrubRequested="TrimTimeline_ScrubRequested" MarkerRemoveRequested="TrimTimeline_MarkerRemoveRequested"/>
+                </Border>
+                <TextBlock x:Name="TxtEditorSaveState" Grid.Row="3" Text="{Binding Main.EditorSaveState}" Style="{StaticResource Flick.Text.Caption}"
+                           TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Margin="0,6,0,0" ToolTip="{Binding Main.EditorSaveState}"
+                           Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}" AutomationProperties.LiveSetting="Polite"/>
+            </Grid>
+
+            <!-- ===== Right: glass side panel ===== -->
+            <Border x:Name="SidePanel" Grid.Column="2" Style="{StaticResource Flick.Card}" KeyboardNavigation.TabNavigation="Continue">
+                <ScrollViewer x:Name="SidePanelScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <StackPanel x:Name="SidePanelHost">
+
+                        <!-- Share: size, shape, Export & copy, the drag tile, folder and copy, recent, webhook. -->
+                        <Border x:Name="SharePanel" Padding="16" Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,12">
+                                    <TextBlock Text="Share" Style="{StaticResource Editor.SectionTitle}"/>
+                                    <Button x:Name="BtnShareDetails" Content="Details" Style="{StaticResource Editor.HeaderAction}" Click="ShareDetails_Click"
+                                            ToolTip="Full export status, size and frame details"/>
+                                </Grid>
+                                <ListBox x:Name="ExportCapChoices" Style="{StaticResource Flick.Segmented.Fill}" SelectionChanged="ExportCap_SelectionChanged"
+                                         AutomationProperties.Name="Export size limit" ToolTip="Maximum MP4 size in decimal MB">
+                                    <ListBoxItem Content="10 MB" Tag="10" Padding="4,0"/>
+                                    <ListBoxItem Content="20 MB" Tag="20" Padding="4,0"/>
+                                    <ListBoxItem Content="50 MB" Tag="50" Padding="4,0"/>
+                                    <ListBoxItem Content="100 MB" Tag="100" Padding="4,0"/>
+                                    <ListBoxItem Content="Custom" Tag="Custom" Padding="4,0"/>
+                                </ListBox>
+                                <StackPanel x:Name="CustomCapPanel" Orientation="Horizontal" Margin="0,8,0,0" Visibility="Collapsed">
+                                    <TextBox x:Name="TxtCustomMb" Width="72" Style="{StaticResource Flick.TextBox}" Text="20" Typography.NumeralAlignment="Tabular"
+                                             AutomationProperties.Name="Custom maximum size in MB" ToolTip="1–250 decimal MB"
+                                             LostFocus="TxtCustomMb_LostFocus" PreviewKeyDown="CustomMb_PreviewKeyDown"/>
+                                    <TextBlock Text="MB · 1 to 250" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                                 </StackPanel>
-                            </Grid>
-                        </Border><Grid x:Name="PlaybackControlsRow" Grid.Row="2" Margin="0,4,0,12">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0" x:Name="BtnPlayPause" Content="Play" ContentTemplate="{StaticResource Flick.IconText.Playback}" Click="BtnPlayPause_Click" Style="{StaticResource Flick.Button.Ghost}" MinWidth="70" Padding="8,0" Margin="0,0,10,0" ToolTip="Play or Pause (Space)"/>
-                            <Slider Grid.Column="1" x:Name="PlayerSlider" Style="{StaticResource Flick.Input.Slider}" VerticalAlignment="Center" Minimum="0" Maximum="1" SmallChange="0.1" LargeChange="1" ValueChanged="PlayerSlider_ValueChanged" PreviewMouseLeftButtonDown="PlayerSlider_MouseDown" PreviewMouseLeftButtonUp="PlayerSlider_MouseUp" PreviewKeyDown="PlayerSlider_PreviewKeyDown" AutomationProperties.Name="Video Playback Position"/>
-                            <TextBlock Grid.Column="2" x:Name="TxtPlayerTime" Text="0:00 / 0:00" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center" Margin="10,0" FontFamily="{StaticResource Flick.Font.UI}" Typography.NumeralAlignment="Tabular"/>
-                            <Button Grid.Column="3" x:Name="BtnPreviewMode" Content="Original" ContentTemplate="{StaticResource Flick.IconText.PreviewMode}" Click="BtnPreviewMode_Click" Style="{StaticResource Flick.Button.Ghost}" ToolTip="Choose Original or Export Preview">
-                                <Button.ContextMenu>
-                                    <ContextMenu>
-                                        <MenuItem Header="Original" Click="PreviewOriginal_Click"/>
-                                        <MenuItem Header="Export preview" Click="PreviewExport_Click"/>
-                                        <Separator/>
-                                        <MenuItem Header="Open in player" Click="OpenInPlayer_Click"/>
-                                    </ContextMenu>
-                                </Button.ContextMenu>
-                            </Button>
-                        </Grid><UniformGrid x:Name="EditorToolBar" Grid.Row="3" Columns="4" Margin="0,4,0,0">
-                            <Button x:Name="ToolTrim" Tag="Trim" Click="EditorTool_Click" Style="{StaticResource Flick.Button.Ghost}" MinHeight="52" Padding="8,4" Margin="6,0" ToolTip="Trim" AutomationProperties.Name="Trim" IsEnabled="{Binding CanEditClip}">
-                                <StackPanel>
-                                    <Path Style="{StaticResource Flick.Icon.Tool}" Data="{StaticResource Flick.Icon.Geometry.Trim}" Width="20" Height="20"/>
-                                    <TextBlock Text="Trim" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,5,0,0"/>
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="ToolAudio" Tag="Audio" Click="EditorTool_Click" Style="{StaticResource Flick.Button.Ghost}" MinHeight="52" Padding="8,4" Margin="6,0" ToolTip="Audio" AutomationProperties.Name="Audio" IsEnabled="{Binding CanEditClip}">
-                                <StackPanel>
-                                    <Path Style="{StaticResource Flick.Icon.Tool}" Data="{StaticResource Flick.Icon.Geometry.Audio}" Width="20" Height="20"/>
-                                    <TextBlock Text="Audio" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,5,0,0"/>
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="ToolOriginal" Tag="Original" Click="EditorTool_Click" Style="{StaticResource Flick.Button.Ghost}" MinHeight="52" Padding="8,4" Margin="6,0" ToolTip="Original" AutomationProperties.Name="Original" IsEnabled="{Binding CanEditClip}">
-                                <StackPanel>
-                                    <Path Data="{StaticResource Flick.Icon.Geometry.Original}" Width="20" Height="20">
-                                        <Path.Style>
-                                            <Style TargetType="{x:Type Path}" BasedOn="{StaticResource Flick.Icon.Tool}">
+                                <Grid x:Name="ShareExportOptions" Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Shape" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <ComboBox x:Name="CmbShareAspect" Grid.Column="1" Style="{StaticResource Flick.ComboBox}"
+                                              ItemsSource="{Binding Main.ExportAspectChoices}" SelectedItem="{Binding Main.ExportAspectPreset, Mode=TwoWay}"
+                                              IsEnabled="{Binding Main.CanEditClip}" AutomationProperties.Name="Export frame shape" ToolTip="{Binding Main.ExportAspectDescription}">
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate><TextBlock Text="{Binding Converter={StaticResource Flick.ShareAspectLabel}}"/></DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
+                                </Grid>
+                                <TextBlock x:Name="ShareFormatHint" Text="{Binding Main.ShareFormatHint}" Style="{StaticResource Flick.Text.Caption}"
+                                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="0,6,0,0" ToolTip="{Binding Main.ExportAspectDescription}"/>
+                                <Grid x:Name="ShareActionRow" Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="BtnExport" Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Stretch" Click="BtnExport_Click"
+                                            IsEnabled="{Binding Main.CanStartExport}" AutomationProperties.Name="{Binding ExportButtonLabel}"
+                                            ToolTip="Export an MP4 that fits the size limit (Enter)">
+                                        <StackPanel Orientation="Horizontal">
+                                            <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Copy}" Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="TxtExportLabel" Text="{Binding ExportButtonLabel}" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnShareCancel" Grid.Column="1" Content="Cancel" Style="{StaticResource Flick.Button.Secondary}" Margin="8,0,0,0"
+                                            Click="BtnCancelExport_Click" Visibility="{Binding Main.IsExporting, Converter={StaticResource BoolToVis}}"
+                                            IsEnabled="{Binding Main.ShareCanCancel}" AutomationProperties.Name="Cancel export"/>
+                                </Grid>
+                                <components:DragTile x:Name="ShareDragTile" Margin="0,12,0,0"
+                                                     Title="{Binding DragTileTitle}" Detail="{Binding DragTileDetail}" Progress="{Binding DragTileProgress}"
+                                                     IsBusy="{Binding DragTileBusy}" IsReady="{Binding DragTileReady}" Thumbnail="{Binding Main.SharePreview}"
+                                                     ToolTip="{Binding Main.ShareTileHint}"
+                                                     DragRequested="ShareDragTile_DragRequested" CopyRequested="ShareDragTile_CopyRequested"/>
+                                <WrapPanel x:Name="ShareActionFooter" Margin="0,8,0,0">
+                                    <Button x:Name="BtnShareOpenFolder" Style="{StaticResource Flick.Button.Subtle}" Padding="8,0" Click="BtnOpenExportFolder_Click" Margin="0,0,4,0">
+                                        <StackPanel Orientation="Horizontal">
+                                            <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Folder}" Margin="0,0,8,0"/>
+                                            <TextBlock Text="Show in folder" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <Button x:Name="BtnShareCopyFile" Style="{StaticResource Flick.Button.Subtle}" Padding="8,0" Click="BtnCopyFile_Click"
+                                            IsEnabled="{Binding Main.ShareCanCopy}" ToolTip="Copy the actual MP4 file, then paste it into Discord (Ctrl+C)">
+                                        <StackPanel Orientation="Horizontal">
+                                            <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Copy}" Margin="0,0,8,0"/>
+                                            <TextBlock Text="Copy file" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </WrapPanel>
+                                <Grid x:Name="ShareStatusRow" Margin="0,6,0,0">
+                                    <Grid.Style>
+                                        <Style TargetType="Grid">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Main.ShareStatusSummary}" Value="">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Grid.Style>
+                                    <TextBlock x:Name="TxtShareExportStatus" Text="{Binding Main.ShareStatusSummary}" Style="{StaticResource Flick.Text.Caption}"
+                                               TextWrapping="Wrap" MaxHeight="32" TextTrimming="CharacterEllipsis" ToolTip="{Binding Main.ExportStatusMessage}"
+                                               AutomationProperties.LiveSetting="Polite"/>
+                                </Grid>
+                                <Grid x:Name="ShareRecentExportsRow" Margin="0,8,0,0">
+                                    <Grid.Style>
+                                        <Style TargetType="Grid">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Main.RecentExports.Count}" Value="0">
+                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Grid.Style>
+                                    <ComboBox x:Name="CmbRecentExports" ItemsSource="{Binding Main.RecentExports}" SelectionChanged="RecentExport_SelectionChanged" MinWidth="0"
+                                              AutomationProperties.Name="Open a recent prepared MP4" ToolTip="Restore a recent export and its size limit; your default stays unchanged.">
+                                        <ComboBox.Style>
+                                            <Style TargetType="ComboBox" BasedOn="{StaticResource Flick.ComboBox}">
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding ContextMenu.IsOpen, ElementName=BtnPreviewMode}" Value="True">
-                                                        <Setter Property="Stroke" Value="{DynamicResource Flick.Brush.BrandAccent}"/>
+                                                    <DataTrigger Binding="{Binding Main.IsExporting}" Value="True">
+                                                        <Setter Property="IsEnabled" Value="False"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
-                                        </Path.Style>
-                                    </Path>
-                                    <TextBlock Text="Original" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,5,0,0"/>
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="ToolShare" Tag="Share" Click="EditorTool_Click" Style="{StaticResource Flick.Button.Ghost}" MinHeight="52" Padding="8,4" Margin="6,0" ToolTip="Share: export an MP4, copy or drag the file" AutomationProperties.Name="Share" IsEnabled="True">
-                                <StackPanel>
-                                    <Path Style="{StaticResource Flick.Icon.Tool}" Data="{StaticResource Flick.Icon.Geometry.Share}" Width="20" Height="20"/>
-                                    <TextBlock Text="Share" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center" Margin="0,5,0,0"/>
-                                </StackPanel>
-                            </Button>
-                        </UniformGrid>
-                        <Border x:Name="EditorContextLayer" Grid.Row="1" Panel.ZIndex="5" VerticalAlignment="Bottom" Margin="12" BorderBrush="{DynamicResource Flick.Brush.Divider}" BorderThickness="1" CornerRadius="{StaticResource Flick.Corner.Panel}" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
-                            <Border.Style>
-                                <Style TargetType="{x:Type Border}">
-                                    <Setter Property="Padding" Value="12"/>
-                                    <Setter Property="Background" Value="{DynamicResource Flick.Brush.Surface}"/>
-                                    <Setter Property="HorizontalAlignment" Value="Stretch"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding Visibility, ElementName=SharePanel}" Value="Visible">
-                                            <Setter Property="MaxWidth" Value="600"/>
-                                            <Setter Property="Background" Value="{DynamicResource Flick.Brush.ShareSurface}"/>
-                                            <Setter Property="HorizontalAlignment" Value="Right"/>
-                                            <Setter Property="Padding" Value="12,8"/>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Border.Style>
-                            <DockPanel>
-                                <DockPanel DockPanel.Dock="Top" LastChildFill="False">
-                                    <Button DockPanel.Dock="Right" x:Name="CloseEditorTool" Content="Close" Click="CloseEditorTool_Click" HorizontalAlignment="Right" Style="{StaticResource Flick.Button.Ghost}" MinHeight="32" Margin="0"/>
-                                    <Button DockPanel.Dock="Right" x:Name="ShareMoreButton" Content="More" Click="ShareMoreButton_Click" Style="{StaticResource Flick.Button.Ghost}" MinHeight="32" MinWidth="60" Padding="8,0" Margin="0,0,4,0" Visibility="{Binding Visibility, ElementName=SharePanel}" ToolTip="Optional direct posting" AutomationProperties.Name="More sharing options">
-                                        <Button.ContextMenu>
-                                            <ContextMenu x:Name="ShareMoreMenu" IsOpen="False" DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
-                                                <MenuItem x:Name="ShareSendToChannel" Header="Send to Channel…" Click="BtnSendWebhook_Click" IsEnabled="{Binding ShareCanCopy}" ToolTip="Optional webhook posting; confirm the destination before sending"/>
-                                            </ContextMenu>
-                                        </Button.ContextMenu>
-                                    </Button>
-                                    <Button x:Name="BtnShareDetails" DockPanel.Dock="Right" Content="Details" Click="ShareDetails_Click" Style="{StaticResource Flick.Button.Ghost}" MinHeight="32" MinWidth="60" Padding="8,0" Visibility="{Binding Visibility, ElementName=SharePanel}" ToolTip="Full export status, size and frame details"/>
-                                    <TextBlock Text="Share clip" VerticalAlignment="Center" Margin="4,0,12,4">
+                                        </ComboBox.Style>
+                                        <ComboBox.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel MaxWidth="260">
+                                                    <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ComboBox.ItemTemplate>
+                                    </ComboBox>
+                                    <TextBlock Text="Recent exports" Margin="12,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False">
                                         <TextBlock.Style>
-                                            <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Section}">
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource Flick.Text.Caption}">
                                                 <Setter Property="Visibility" Value="Collapsed"/>
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding Visibility, ElementName=SharePanel}" Value="Visible">
+                                                    <DataTrigger Binding="{Binding SelectedItem, ElementName=CmbRecentExports}" Value="{x:Null}">
                                                         <Setter Property="Visibility" Value="Visible"/>
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </TextBlock.Style>
                                     </TextBlock>
-                                </DockPanel>
-                                <WrapPanel x:Name="ShareActionFooter" SizeChanged="ShareFooter_SizeChanged" DockPanel.Dock="Bottom" Margin="0,6,0,0" Visibility="{Binding Visibility, ElementName=SharePanel}">
-                                    <Button x:Name="BtnExport" Content="Export MP4" Click="BtnExport_Click" Style="{StaticResource Flick.Button.Primary}" IsEnabled="{Binding CanStartExport}" MinWidth="105" Padding="12,0" Margin="0,0,8,0" AutomationProperties.Name="Export local MP4"/>
-                                    <Button x:Name="BtnShareCopyFile" Content="Copy file" Click="BtnCopyFile_Click" Style="{StaticResource Flick.Button.Secondary}" IsEnabled="{Binding ShareCanCopy}" MinWidth="84" Margin="0,0,6,0" ToolTip="Copy the actual MP4 file, then paste it into Discord"/>
-                                    <Button x:Name="BtnShareOpenFolder" Content="Open folder" Click="BtnOpenExportFolder_Click" Style="{StaticResource Flick.Button.Ghost}" IsEnabled="{Binding ShareCanCopy}" MinWidth="85" Padding="8,0"/>
-                                    <Button x:Name="BtnShareCancel" Content="Cancel export" Click="BtnCancelExport_Click" Style="{StaticResource Flick.Button.Secondary}" Visibility="{Binding IsExporting, Converter={StaticResource BoolToVis}}" IsEnabled="{Binding ShareCanCancel}" Margin="6,0,0,0"/>
-                                </WrapPanel>
-                                <Grid x:Name="EditorContextContent">
-                                <ScrollViewer x:Name="EditorContextScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                                    <ScrollViewer.Style><Style TargetType="ScrollViewer"><Style.Triggers><DataTrigger Binding="{Binding Visibility, ElementName=SharePanel}" Value="Visible"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></ScrollViewer.Style>
-                                    <StackPanel x:Name="EditorContextHost"><Border IsEnabled="{Binding CanEditClip}" Background="Transparent" BorderThickness="0" Padding="12" Margin="0,8,0,0" x:Name="TrimPanel" Visibility="Collapsed">
-                            <StackPanel>
-                            <components:TrimRangeControl x:Name="TrimTimeline" RangeCommitted="TrimTimeline_RangeCommitted" RangeChanging="TrimTimeline_RangeChanging" RangeReverted="TrimTimeline_RangeReverted" SeekRequested="TrimTimeline_SeekRequested"/>
-                            <WrapPanel Margin="0,10,0,0">
-                                <Button Content="Set in (I)" Click="SetTrimIn_Click" Style="{StaticResource Flick.Button.Secondary}" Margin="0,0,8,6" Padding="9,0"/>
-                                <Button Content="Set out (O)" Click="SetTrimOut_Click" Style="{StaticResource Flick.Button.Secondary}" Margin="0,0,8,6" Padding="9,0"/>
-                                <Button Content="Undo trim" Click="UndoTrim_Click" IsEnabled="{Binding CanUndoTrim}" Style="{StaticResource Flick.Button.Ghost}" Margin="0,0,8,6" Padding="9,0"/>
-                                <Button Content="Add marker (M)" Click="AddMarker_Click" Style="{StaticResource Flick.Button.Ghost}" Margin="0,0,0,6" Padding="9,0"/>
-                            </WrapPanel>
-                            <TextBlock Text="{Binding EditorSaveState}" Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap" Margin="0,4,0,8"/>
-                            <ItemsControl ItemsSource="{Binding ClipMarkers}">
-                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate><DataTemplate>
-                                    <Button Content="{Binding DisplayText}" Tag="{Binding}" Click="SeekMarker_Click" Style="{StaticResource Flick.Button.Ghost}" Padding="8,0" Margin="0,0,6,6" ToolTip="Jump to marker; right-click to remove">
-                                        <Button.ContextMenu><ContextMenu><MenuItem Header="Remove marker" Click="RemoveMarker_Click"/></ContextMenu></Button.ContextMenu>
-                                    </Button>
-                                </DataTemplate></ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                            <Expander Header="Preview frames" Style="{StaticResource Flick.Expander.Disclosure}" Margin="0,8,0,0">
-                                <StackPanel Margin="0,8,0,0">
-                                    <Button Content="Load six frames" Click="LoadFilmstrip_Click" IsEnabled="{Binding CanLoadFilmstrip}" Style="{StaticResource Flick.Button.Secondary}" HorizontalAlignment="Left" Margin="0,0,0,8"/>
-                                    <ItemsControl ItemsSource="{Binding FilmstripFrames}">
-                                        <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate><DataTemplate>
-                                            <Button Tag="{Binding}" Click="SeekFrame_Click" Style="{StaticResource Flick.Button.Ghost}" Padding="3" Margin="0,0,6,6">
-                                                <StackPanel><Image Source="{Binding Image}" Width="96" Height="54" Stretch="Uniform"/><TextBlock Text="{Binding Label}" Style="{StaticResource Flick.Text.Caption}" HorizontalAlignment="Center"/></StackPanel>
-                                            </Button>
-                                        </DataTemplate></ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <TextBlock Text="{Binding FilmstripStatusText}" Style="{StaticResource Flick.Text.Muted}" TextWrapping="Wrap"/>
-                                </StackPanel>
-                            </Expander>
-                            <TextBlock Text="Keyboard shortcuts" ToolTip="Left/Right: seek · Ctrl+Left/Right: 5s · Home/End · I/O: trim · M: marker · Ctrl+Z: undo trim. Inactive while typing." Style="{StaticResource Flick.Text.Muted}" TextWrapping="Wrap" Margin="0,10,0,0"/>
-                            </StackPanel>
-                        </Border><Border Background="Transparent" BorderThickness="0" Padding="6,3" x:Name="AudioPanel" Visibility="Collapsed" Margin="0,8,0,0">
-                            <Expander x:Name="AudioExpander" Style="{StaticResource Flick.Expander.Disclosure}" IsEnabled="{Binding CanEditClip}" Header="Export audio" ToolTip="The original stays unchanged. Combined is a complete alternate mix and excludes the dedicated tracks." IsExpanded="False" Foreground="{DynamicResource Flick.Brush.TextPrimary}" Background="Transparent" Padding="4">
-                                <StackPanel Margin="5,8,5,8">
-                                    <ItemsControl ItemsSource="{Binding SelectedClip.AudioTracks}">
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <Grid Margin="0,0,0,8" MinHeight="32">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="130"/>
-                                                        <ColumnDefinition Width="72"/>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="50"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Grid.Column="0" Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Style="{StaticResource Flick.Text.Control}" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                                                    <CheckBox Grid.Column="1" Content="Mute" Style="{StaticResource Flick.Input.CheckBox}" IsChecked="{Binding IsMuted, Mode=TwoWay}" VerticalAlignment="Center" Foreground="{DynamicResource Flick.Brush.TextSecondary}" AutomationProperties.Name="{Binding Name, StringFormat=Mute {0}}" AutomationProperties.HelpText="Changes the exported mix; the original stays unchanged."/>
-                                                    <Slider Grid.Column="2" Minimum="0" Maximum="2" Style="{StaticResource Flick.Input.Slider}" Value="{Binding Gain, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Name, StringFormat={}{0} export volume}" Margin="0,0,8,0"/>
-                                                    <TextBlock Grid.Column="3" Text="{Binding Gain, StringFormat='{}{0:P0}'}" Style="{StaticResource Flick.Text.Caption}" TextAlignment="Right" VerticalAlignment="Center"/>
-                                                </Grid>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                    <DockPanel LastChildFill="True" Margin="0,2,0,0">
-                                        <Button DockPanel.Dock="Right" Content="Reset mix" Style="{StaticResource Flick.Button.Ghost}" Click="ResetAudioMix_Click" HorizontalAlignment="Right" MinHeight="28"/>
-                                        <Button x:Name="BtnAudioMixPreview" Content="Preview mix" Click="BuildAudioMixPreview_Click" Style="{StaticResource Flick.Button.Ghost}" HorizontalAlignment="Left"/>
-                                    </DockPanel>
-                                </StackPanel>
-                            </Expander>
-                        </Border></StackPanel></ScrollViewer>
-                        <Border Background="Transparent" BorderThickness="0" Padding="0" Margin="0" x:Name="SharePanel" Visibility="Collapsed">
-                            <StackPanel>
-                                <Border x:Name="DragHandle" Padding="8" CornerRadius="12" Focusable="True"
-                                        services:FlickHoverFeedback.Enabled="{Binding ShareCanCopy}"
-                                        services:FlickHoverFeedback.Surface="{Binding ElementName=ShareHoverSurface}"
-                                        PreviewMouseLeftButtonDown="DragHandle_MouseLeftButtonDown" PreviewMouseMove="DragHandle_PreviewMouseMove"
-                                        PreviewKeyDown="ShareTile_PreviewKeyDown" ToolTip="{Binding ShareTileHint}"
-                                        AutomationProperties.Name="{Binding ShareClipTitle}" AutomationProperties.HelpText="{Binding ShareTileHint}">
-                                    <Border.Style>
-                                        <Style TargetType="Border">
-                                            <Setter Property="Background" Value="{DynamicResource Flick.Brush.ShareTile}"/>
-                                            <Setter Property="BorderBrush" Value="Transparent"/><Setter Property="BorderThickness" Value="1"/>
-                                            <Setter Property="Cursor" Value="Arrow"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding ShareCanCopy}" Value="True"><Setter Property="Cursor" Value="Hand"/></DataTrigger>
-
-                                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{DynamicResource Flick.Brush.Focus}"/></Trigger>
-                                                <DataTrigger Binding="{Binding ShareHighContrast}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource {x:Static SystemColors.WindowBrushKey}}"/>
-                                                    <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.WindowTextBrushKey}}"/>
-                                                </DataTrigger>
-                                                <MultiDataTrigger>
-                                                    <MultiDataTrigger.Conditions>
-                                                        <Condition Binding="{Binding ShareHighContrast}" Value="True"/>
-                                                        <Condition Binding="{Binding IsKeyboardFocused, RelativeSource={RelativeSource Self}}" Value="True"/>
-                                                    </MultiDataTrigger.Conditions>
-                                                    <Setter Property="BorderBrush" Value="{DynamicResource {x:Static SystemColors.HighlightBrushKey}}"/>
-                                                    <Setter Property="BorderThickness" Value="2"/>
-                                                </MultiDataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Border.Style>
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="144"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                        <Border x:Name="ShareHoverSurface" Grid.ColumnSpan="2" Background="White" Opacity="0" CornerRadius="9" IsHitTestVisible="False"/>
-                                        <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                            <Border Height="74" Background="{DynamicResource Flick.Brush.SharePreview}" CornerRadius="6" ClipToBounds="True">
-                                                <Grid>
-                                                    <Path Style="{StaticResource Flick.Icon.Symbol}" Data="{StaticResource Flick.Icon.Geometry.Original}" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
-                                                    <Image x:Name="ShareThumbnail" Source="{Binding SharePreview}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
-                                                </Grid>
-                                            </Border>
-                                            <TextBlock x:Name="ShareOriginalLabel" Text="Original still" Style="{StaticResource Flick.Text.Dense}" Foreground="{DynamicResource Flick.Brush.TextSecondary}" TextWrapping="NoWrap" Margin="0,2,0,0" HorizontalAlignment="Center"/>
-                                        </StackPanel>
-                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                            <TextBlock x:Name="ShareTileTitle" Text="{Binding ShareClipTitle}" FontSize="16" FontWeight="SemiBold" LineHeight="20" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding ShareClipTitle}"/>
-                                            <TextBlock x:Name="ShareTileDetails" Text="{Binding ShareClipDetails}" Style="{StaticResource Flick.Text.Numeric}" Margin="0,3,0,0" TextWrapping="NoWrap"/>
-                                            <TextBlock x:Name="TxtShareTileState" Text="{Binding ShareTileStateText}" Margin="0,2,0,0" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding ExportStatusMessage}" AutomationProperties.LiveSetting="Polite">
-                                                <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Flick.Text.Control}"><Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Accent}"/><Style.Triggers>
-                                                    <DataTrigger Binding="{Binding ShareTileStateText}" Value="Export failed"><Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Danger}"/></DataTrigger>
-                                                    <DataTrigger Binding="{Binding ShareTileStateText}" Value="Original offline"><Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Warning}"/></DataTrigger>
-                                                </Style.Triggers></Style></TextBlock.Style>
-                                            </TextBlock>
-                                            <TextBlock x:Name="ShareTileHint" Text="{Binding ShareTileHint}" Style="{StaticResource Flick.Text.Caption}" Margin="0,3,0,0" TextWrapping="Wrap"/>
-                                        </StackPanel>
-                                    </Grid>
-                                </Border>
-                                <WrapPanel x:Name="ShareExportOptions" Margin="0,6,0,0" VerticalAlignment="Center">
-                                    <ComboBox x:Name="CmbExportCap" Style="{StaticResource Flick.Input.Combo}" Width="115" Height="34" MinWidth="0" Margin="0,0,8,0" SelectionChanged="ExportCap_SelectionChanged" AutomationProperties.Name="Export size limit" ToolTip="Maximum MP4 size in decimal MB">
-                                        <ComboBoxItem Content="10 MB" Tag="10"/><ComboBoxItem Content="20 MB" Tag="20"/>
-                                        <ComboBoxItem Content="50 MB" Tag="50"/><ComboBoxItem Content="100 MB" Tag="100"/><ComboBoxItem Content="Custom" Tag="Custom"/>
-                                    </ComboBox>
-                                    <StackPanel Orientation="Horizontal" x:Name="CustomCapPanel" Visibility="Collapsed" Margin="0,0,8,0">
-                                        <TextBox x:Name="TxtCustomMb" Width="68" Height="34" Padding="6,0" Style="{StaticResource Flick.Input.Text}" Text="20" AutomationProperties.Name="Custom maximum size in MB" ToolTip="1–250 decimal MB" LostFocus="TxtCustomMb_LostFocus" PreviewKeyDown="CustomMb_PreviewKeyDown"/>
-                                        <TextBlock Text="MB" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center" Margin="5,0,0,0"/>
+                                </Grid>
+                                <Expander x:Name="ShareAdvanced" Header="Post with webhook" Style="{StaticResource Flick.Expander}" Margin="0,8,0,0" IsExpanded="False">
+                                    <StackPanel Margin="0,8,0,0">
+                                        <TextBlock Text="Posts the MP4 to your channel after you confirm." Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                        <Button x:Name="ShareSendToChannel" Content="Send to channel…" Style="{StaticResource Flick.Button.Secondary}" HorizontalAlignment="Left"
+                                                Click="BtnSendWebhook_Click" IsEnabled="{Binding Main.ShareCanCopy}"
+                                                ToolTip="Optional webhook posting; confirm the destination before sending"/>
                                     </StackPanel>
-                                    <ComboBox x:Name="CmbShareAspect" Style="{StaticResource Flick.Input.Combo}" MinWidth="132" Height="34" ItemsSource="{Binding ExportAspectChoices}" SelectedItem="{Binding ExportAspectPreset, Mode=TwoWay}" IsEnabled="{Binding CanEditClip}" AutomationProperties.Name="Export frame shape" ToolTip="{Binding ExportAspectDescription}">
-                                        <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Converter={StaticResource Flick.ShareAspectLabel}}"/></DataTemplate></ComboBox.ItemTemplate>
-                                    </ComboBox>
-                                </WrapPanel>
-                                <TextBlock x:Name="ShareFormatHint" Visibility="Collapsed" Text="{Binding ShareFormatHint}" Style="{StaticResource Flick.Text.Muted}" TextWrapping="NoWrap" Margin="0,4,0,0" ToolTip="{Binding ExportAspectDescription}"/>
-                                <Grid x:Name="ShareRecentExportsRow" Margin="0,6,0,0">
-                                    <Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding RecentExports.Count}" Value="0"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style>
-                                    <ComboBox x:Name="CmbRecentExports" ItemsSource="{Binding RecentExports}" SelectionChanged="RecentExport_SelectionChanged" MinWidth="0" Height="32" AutomationProperties.Name="Open a recent prepared MP4" ToolTip="Restore a recent export and its size limit; your default preference stays unchanged.">
-                                        <ComboBox.Style><Style TargetType="ComboBox" BasedOn="{StaticResource Flick.Input.Combo}"><Style.Triggers><DataTrigger Binding="{Binding IsExporting}" Value="True"><Setter Property="IsEnabled" Value="False"/></DataTrigger></Style.Triggers></Style></ComboBox.Style>
-                                        <ComboBox.ItemTemplate><DataTemplate><StackPanel MaxWidth="420"><TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding Detail}" Style="{StaticResource Flick.Text.Caption}"/></StackPanel></DataTemplate></ComboBox.ItemTemplate>
-                                    </ComboBox>
-                                    <TextBlock Text="Recent exports" Margin="12,0,32,0" VerticalAlignment="Center" IsHitTestVisible="False">
-                                        <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource Flick.Text.Caption}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding SelectedItem, ElementName=CmbRecentExports}" Value="{x:Null}"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
-                                    </TextBlock>
-                                </Grid>
-                                <ProgressBar x:Name="ShareExportProgress" Height="4" Margin="0,4,0,0" IsIndeterminate="True" Foreground="{DynamicResource Flick.Brush.Accent}" Visibility="{Binding IsExporting, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="Local MP4 export activity"/>
-                                <Grid x:Name="ShareStatusRow" Margin="0,4,0,0">
-                                    <Grid.Style><Style TargetType="Grid"><Style.Triggers><DataTrigger Binding="{Binding ShareStatusSummary}" Value=""><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Grid.Style>
-                                    <TextBlock x:Name="TxtShareExportStatus" Text="{Binding ShareStatusSummary}" Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap" MaxHeight="32" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" ToolTip="{Binding ExportStatusMessage}" AutomationProperties.LiveSetting="Polite"/>
+                                </Expander>
+                            </StackPanel>
+                        </Border>
 
+                        <!-- Audio: one row per track (main's mute, volume and roles), Preview mix, Reset. -->
+                        <Border x:Name="AudioPanel" Style="{StaticResource Editor.Section}" Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,8">
+                                    <TextBlock Text="Audio" Style="{StaticResource Editor.SectionTitle}"/>
+                                    <Button x:Name="BtnResetAudioMix" Content="Reset" Style="{StaticResource Editor.HeaderAction}" Click="ResetAudioMix_Click"
+                                            IsEnabled="{Binding Main.CanEditClip}" ToolTip="Restore the default export mix"/>
                                 </Grid>
+                                <ItemsControl x:Name="AudioTrackList" ItemsSource="{Binding Main.SelectedClip.AudioTracks}" IsEnabled="{Binding Main.CanEditClip}"
+                                              ToolTip="Changes the exported mix; the original stays unchanged.">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid x:Name="TrackRow" MinHeight="36">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="72"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="40"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock x:Name="TrackName" Text="{Binding Name}" FontSize="{StaticResource Flick.FontSize.Control}" FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource Flick.Brush.Text1}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                                                           ToolTip="{Binding Role, StringFormat=Role: {0}}"/>
+                                                <ToggleButton Grid.Column="1" Style="{StaticResource Editor.MuteToggle}" IsChecked="{Binding IsMuted, Mode=TwoWay}" Margin="4,0"
+                                                              AutomationProperties.Name="{Binding Name, StringFormat=Mute {0}}" ToolTip="Mute in the export"/>
+                                                <Slider x:Name="TrackGain" Grid.Column="2" Minimum="0" Maximum="2" Style="{StaticResource Flick.Slider}" VerticalAlignment="Center"
+                                                        Value="{Binding Gain, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="4,0,8,0"
+                                                        AutomationProperties.Name="{Binding Name, StringFormat={}{0} export volume}"/>
+                                                <TextBlock Grid.Column="3" Text="{Binding Gain, StringFormat='{}{0:P0}'}" Style="{StaticResource Flick.Text.NumericCaption}"
+                                                           TextAlignment="Right" VerticalAlignment="Center"/>
+                                            </Grid>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding IsMuted}" Value="True">
+                                                    <Setter TargetName="TrackName" Property="Opacity" Value=".45"/>
+                                                    <Setter TargetName="TrackGain" Property="Opacity" Value=".45"/>
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock x:Name="TxtNoAudio" Text="This clip has no audio tracks." Style="{StaticResource Flick.Text.Caption}" Visibility="Collapsed"/>
+                                <Button x:Name="BtnAudioMixPreview" Style="{StaticResource Flick.Button.Subtle}" Padding="8,0" Margin="-8,4,0,0" HorizontalAlignment="Left"
+                                        Click="BuildAudioMixPreview_Click" ToolTip="Hear the trim and levels before exporting (up to 3 minutes)">
+                                    <StackPanel Orientation="Horizontal">
+                                        <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Speaker}" Margin="0,0,8,0"/>
+                                        <TextBlock Text="Preview mix" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
                             </StackPanel>
-                        </Border></Grid></DockPanel></Border><Border x:Name="ClipDetailsPanel" Grid.Row="1" Grid.RowSpan="4" Panel.ZIndex="6" VerticalAlignment="Top" HorizontalAlignment="Right" Width="320" Margin="0,0,12,0" Visibility="Collapsed" Background="{DynamicResource Flick.Brush.Surface}" BorderBrush="{DynamicResource Flick.Brush.Divider}" BorderThickness="1" CornerRadius="{StaticResource Flick.Corner.Panel}" Padding="12" KeyboardNavigation.TabNavigation="Cycle">
-                        <StackPanel>
-                            <DockPanel LastChildFill="True">
-                                <Button x:Name="BtnCloseClipDetails" DockPanel.Dock="Right" Content="Close" Click="CloseClipDetails_Click" Style="{StaticResource Flick.Button.Ghost}" MinHeight="32" Padding="8,0" AutomationProperties.Name="Close clip details"/>
-                                <TextBlock Text="Clip details" Style="{StaticResource Flick.Text.Section}" VerticalAlignment="Center"/>
-                            </DockPanel>
-                            <StackPanel Margin="0,8,0,0">
-                                <TextBlock Text="Game label" Style="{StaticResource Flick.Text.Caption}" Margin="0,0,0,4"/>
-                                <TextBox Text="{Binding GameDraft, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Flick.Input.Text}" MaxLength="80" AutomationProperties.Name="Clip Game Label"/>
-                                <TextBlock Text="Tags · comma separated" Style="{StaticResource Flick.Text.Caption}" Margin="0,8,0,4"/>
-                                <TextBox Text="{Binding TagsDraft, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Flick.Input.Text}" MaxLength="400" AutomationProperties.Name="Clip tags"/>
-                                <WrapPanel Margin="0,8,0,0">
-                                    <Button x:Name="BtnSaveClipDetails" Content="Save details" Click="SaveOrganization_Click" IsEnabled="{Binding HasUnsavedOrganization}" Style="{StaticResource Flick.Button.Secondary}" Padding="9,0" Margin="0,0,8,0"/>
-                                    <Button Content="Favorite" Click="ToggleFavorite_Click" Style="{StaticResource Flick.Button.Ghost}" Padding="9,0"/>
-                                </WrapPanel>
-                                <TextBlock x:Name="TxtClipDetailsState" Text="{Binding EditorSaveState}" Style="{StaticResource Flick.Text.Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding EditorSaveState}" Margin="0,8,0,0"/>
+                        </Border>
+
+                        <!-- Details: file facts, game label and tags (main's organization), markers. -->
+                        <Border x:Name="ClipDetailsPanel" Style="{StaticResource Editor.Section}" Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="Details" Style="{StaticResource Editor.SectionTitle}" Margin="0,0,0,12"/>
+                                <Grid x:Name="DetailsFacts">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" Text="Game" Style="{StaticResource Editor.Key}"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="1" x:Name="TxtDetailGame" Style="{StaticResource Editor.Value}"/>
+                                    <TextBlock Grid.Row="1" Text="Recorded" Style="{StaticResource Editor.Key}"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="TxtDetailRecorded" Style="{StaticResource Editor.Value}"/>
+                                    <TextBlock Grid.Row="2" Text="Original" Style="{StaticResource Editor.Key}"/>
+                                    <TextBlock Grid.Row="2" Grid.Column="1" x:Name="TxtDetailOriginal" Style="{StaticResource Editor.Value}"/>
+                                    <TextBlock Grid.Row="3" Text="File" Style="{StaticResource Editor.Key}"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" x:Name="TxtDetailFile" Style="{StaticResource Editor.Value}" TextTrimming="CharacterEllipsis"/>
+                                </Grid>
+                                <Button x:Name="BtnOpenOriginal" Content="Open original" Style="{StaticResource Flick.Button.Subtle}" Padding="8,0" Margin="-8,2,0,0"
+                                        HorizontalAlignment="Left" Foreground="{DynamicResource Flick.Brush.Accent}" Click="BtnOpenMediaFolder_Click"
+                                        ToolTip="Show the original video in its folder"/>
+                                <TextBlock Text="Game label" Style="{StaticResource Flick.Text.Caption}" Margin="0,12,0,4"/>
+                                <TextBox x:Name="TxtGameLabel" Text="{Binding Main.GameDraft, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Flick.TextBox}"
+                                         MaxLength="80" AutomationProperties.Name="Clip game label" Tag="Game name"/>
+                                <TextBlock Text="Tags" Style="{StaticResource Flick.Text.Caption}" Margin="0,8,0,4"/>
+                                <TextBox x:Name="TxtTags" Text="{Binding Main.TagsDraft, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource Flick.TextBox}"
+                                         MaxLength="400" AutomationProperties.Name="Clip tags" Tag="Comma separated"/>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="BtnSaveClipDetails" Content="Save details" Click="SaveOrganization_Click" IsEnabled="{Binding Main.HasUnsavedOrganization}"
+                                            Style="{StaticResource Flick.Button.Secondary}"/>
+                                    <TextBlock x:Name="TxtClipDetailsState" Grid.Column="1" Text="{Binding Main.EditorSaveState}" Style="{StaticResource Flick.Text.Caption}"
+                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" ToolTip="{Binding Main.EditorSaveState}" Margin="10,0,0,0" VerticalAlignment="Center"/>
+                                </Grid>
+                                <TextBlock Text="Markers" Style="{StaticResource Flick.Text.Caption}" Margin="0,16,0,4"/>
+                                <ItemsControl x:Name="MarkerList" ItemsSource="{Binding Main.ClipMarkers}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Button Tag="{Binding}" Click="SeekMarker_Click" Style="{StaticResource Flick.Button.Subtle}" Padding="8,0" Margin="-8,0,0,0"
+                                                        HorizontalContentAlignment="Left" ToolTip="Jump to marker">
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <Path Data="{StaticResource Editor.MarkerDiamond}" Fill="{DynamicResource Flick.Brush.Warning}" Stroke="{StaticResource Editor.MarkerEdge}"
+                                                              StrokeThickness="1.5" Width="9" Height="9" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding DisplayText}" FontWeight="Normal" FontSize="{StaticResource Flick.FontSize.Control}"
+                                                                   Typography.NumeralAlignment="Tabular" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Grid.Column="1" Tag="{Binding}" Click="RemoveMarker_Click" Style="{StaticResource Flick.Button.Icon}"
+                                                        ToolTip="Remove marker" AutomationProperties.Name="{Binding DisplayText, StringFormat=Remove marker {0}}">
+                                                    <ContentControl Style="{StaticResource Flick.Icon}" Width="14" Height="14" Content="{StaticResource Flick.Icon.Geometry.Close}"/>
+                                                </Button>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock x:Name="TxtNoMarkers" Text="Press M to mark the playhead." Style="{StaticResource Flick.Text.Caption}"/>
                             </StackPanel>
-                        </StackPanel>
-                    </Border>
-</Grid>
+                        </Border>
+
+                        <!-- Rewind: what the snapshot holds and what Keep / Discard do. -->
+                        <Border x:Name="RewindPanel" Padding="16" Visibility="{Binding IsRewind, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="Rewind" Style="{StaticResource Editor.SectionTitle}" Margin="0,0,0,12"/>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Text="Snapshot" Style="{StaticResource Editor.Key}"/>
+                                    <TextBlock Grid.Column="1" x:Name="TxtRewindLength" Text="{Binding RewindLength}" Style="{StaticResource Editor.Value}"/>
+                                    <TextBlock Grid.Row="1" Text="Selection" Style="{StaticResource Editor.Key}"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" x:Name="TxtRewindSelection" Style="{StaticResource Editor.Value}"/>
+                                </Grid>
+                                <TextBlock Text="Keep selection saves it as a clip. Discard deletes the snapshot." Style="{StaticResource Flick.Text.Caption}"
+                                           TextWrapping="Wrap" Margin="0,10,0,0"/>
+                                <TextBlock x:Name="TxtRewindBusy" Text="Keeping selection…" Style="{StaticResource Flick.Text.Caption}" Foreground="{DynamicResource Flick.Brush.Accent}"
+                                           Margin="0,10,0,0" Visibility="{Binding IsKeepingRewind, Converter={StaticResource BoolToVis}}" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </Grid>
 </UserControl>

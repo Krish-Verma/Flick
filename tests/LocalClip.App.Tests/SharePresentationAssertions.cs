@@ -140,17 +140,21 @@ internal static class SharePresentationAssertions
             Assert.Contains("Details", vm.ShareStatusSummary);
             Assert.True(vm.ShareStatusSummary.Length < 130);
             Assert.Equal(completeFailure, vm.ExportStatusMessage); // Details keeps the complete cause/recovery.
-            // The share card moved with main's editor into the shell's EditorView (Task 10).
+            // Task 11: Share is a section of the editor's side panel.
             var editor = ShellParts.Editor(window);
             Assert.Equal(vm.ShareStatusSummary, ((TextBlock)editor.FindName("TxtShareExportStatus")).Text);
-            var more = (Button)editor.FindName("ShareMoreButton");
-            more.ContextMenu.PlacementTarget = more;
+            // Posting stays behind the collapsed "Post with webhook" disclosure, bound to this model.
+            var advanced = (Expander)editor.FindName("ShareAdvanced");
+            var send = (Button)editor.FindName("ShareSendToChannel");
             for (int pass = 0; pass < 3; pass++)
                 dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle, CancellationToken.None, TimeSpan.FromSeconds(2));
-            Assert.Same(vm, more.ContextMenu.DataContext);
-            Assert.False(more.ContextMenu.IsOpen); // Inspecting More never posts or opens a native popup.
+            Assert.False(advanced.IsExpanded); // Inspecting the disclosure never posts.
+            Assert.Same(vm, Assert.IsType<LocalClip.App.ViewModels.EditorViewModel>(send.DataContext).Main);
+            Assert.Equal(vm.ShareCanCopy, send.IsEnabled);
 
-            var cap = (ComboBox)editor.FindName("CmbExportCap");
+            // Size presets are a segmented control: 10 | 20 | 50 | 100 MB | Custom (index 4).
+            var cap = (ListBox)editor.FindName("ExportCapChoices");
+            Assert.Equal(5, cap.Items.Count);
             var custom = (TextBox)editor.FindName("TxtCustomMb");
             int selectedCap = cap.SelectedIndex, appliedCap = vm.TargetSizeMb;
             string customBefore = custom.Text;
@@ -180,14 +184,14 @@ internal static class SharePresentationAssertions
                 Assert.True((bool)ShellParts.CallEditor(window, "TryApplyCustomSize")!);
                 Assert.Equal(recentCap, vm.TargetSizeMb); Assert.Equal(defaultCap, vm.Settings.DiscordTargetSizeMb);
                 Assert.Equal(globalStatus, vm.StatusDetails);
-                var layer = (System.Windows.Controls.Border)editor.FindName("EditorContextLayer");
                 var panel = (System.Windows.Controls.Border)editor.FindName("SharePanel");
+                var customPanel = (FrameworkElement)editor.FindName("CustomCapPanel");
                 // The shell routes Escape to the editor while it shows; the window's handler still sees it first.
                 ShellParts.SetRoutedContent(window, "Editor");
-                Visibility layerBefore = layer.Visibility, panelBefore = panel.Visibility;
+                Visibility panelBefore = panel.Visibility, customBeforeVisibility = customPanel.Visibility;
                 try
                 {
-                    layer.Visibility = panel.Visibility = Visibility.Visible;
+                    panel.Visibility = customPanel.Visibility = Visibility.Visible;
                     custom.Text = "251";
                     using var input = new HwndSource(new HwndSourceParameters("Flick compact Share keyboard fixture") {
                         Width = 1, Height = 1, WindowStyle = 0
@@ -199,11 +203,15 @@ internal static class SharePresentationAssertions
                     Assert.True(firstEscape.Handled); Assert.Equal(recentCap.ToString(), custom.Text);
                     Assert.Equal(globalStatus, vm.StatusDetails);
                     Assert.Equal(recentCap, vm.TargetSizeMb); Assert.Equal(defaultCap, vm.Settings.DiscordTargetSizeMb);
-                    Assert.Equal(Visibility.Visible, layer.Visibility);
+                    Assert.Equal(Visibility.Visible, panel.Visibility);
+                    // The second Escape only leaves the field: the panel stays and the editor stays open.
                     var secondEscape = Escape(); custom.RaiseEvent(secondEscape);
-                    Assert.True(secondEscape.Handled); Assert.Equal(Visibility.Collapsed, layer.Visibility);
+                    Assert.True(secondEscape.Handled);
+                    Assert.Equal(Visibility.Visible, panel.Visibility);
+                    Assert.Equal(ShellParts.Content("Editor"), typeof(MainWindow).GetProperty("CurrentContent", Private)!.GetValue(window));
+                    Assert.Equal(recentCap.ToString(), custom.Text);
                 }
-                finally { layer.Visibility = layerBefore; panel.Visibility = panelBefore; }
+                finally { panel.Visibility = panelBefore; customPanel.Visibility = customBeforeVisibility; }
             }
             finally
             {

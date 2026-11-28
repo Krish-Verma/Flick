@@ -59,7 +59,9 @@ public partial class MainViewModel
     }
     public string ExportAspectDescription => ExportAspectPreset == ExportAspectPresets.Original
         ? "Preserves the original picture shape; may reduce resolution to fit the file limit."
-        : ExportAspectPresets.Label(ExportAspectPreset) + " · Full picture fitted inside a black canvas; nothing is cropped. Resolution may reduce to fit the file limit.";
+        : ExportAspectPresets.Crops(ExportAspectPreset)
+            ? ExportAspectPresets.Label(ExportAspectPreset) + " · The centre of the picture fills a vertical frame; the sides are cropped. Resolution may reduce to fit the file limit."
+            : ExportAspectPresets.Label(ExportAspectPreset) + " · Full picture fitted inside a black canvas; nothing is cropped. Resolution may reduce to fit the file limit.";
 
     private void PublishOrganizationDirty()
     {

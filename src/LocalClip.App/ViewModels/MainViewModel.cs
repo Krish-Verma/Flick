@@ -898,6 +898,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _ = InitializeDiagnosticsAsync();
         // Banners for recovered settings, the zero-setup offer and low disk (no timers).
         _ = RunStartupChecksAsync();
+        // Rewind leftovers go before replay can start, so no snapshot is mid-move (spec 5.3).
+        await SweepRewindLeftoversAsync();
         await RefreshTargetsAsync();
         await ApplyGameDetectionPreferencesAsync();
     }
@@ -1380,6 +1382,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             void ReportFailure()
             {
+                bool rewindOnly = _saveContexts.Count == 0 && TryFailPendingRewind(reason);
+                if (rewindOnly) return;
+                TryFailPendingRewind(reason);
                 foreach (var pending in _saveContexts.Where(p => !p.Value.Validating).Select(p => p.Key).ToArray())
                     RecordSaveFailure(pending, reason, DiagnosticErrorCode.HostExited);
                 ReplaySaveFailed?.Invoke(reason);
@@ -1435,10 +1440,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (info.IsTemp)
             {
                 // A Rewind snapshot is a temporary file for the editor (Task 11). It is
-                // never indexed as an original; Keep creates the original later.
+                // never indexed as an original; Keep selection creates the original later.
                 Interlocked.Decrement(ref _replayIndexOperations);
                 OnPropertyChanged(nameof(IsReplaySavePending));
                 if (_saveContexts.Remove(saveId)) PublishHealth();
+                CompletePendingRewind(saveId);
                 RewindSnapshotSaved?.Invoke(info);
                 return;
             }
@@ -1529,6 +1535,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             _ = dispatcher.BeginInvoke(new Action(() =>
             {
                 string saveId = data.HasValue && data.Value.TryGetProperty("save_id", out var id) ? id.GetString() ?? "" : "";
+                // A failed Rewind snapshot is not a lost clip: the editor reports it, no failure toast.
+                if (IsPendingRewind(saveId) && TryFailPendingRewind(reason)) return;
                 RecordSaveFailure(saveId, "Replay save failed: " + reason,
                     reason.Contains("timed out", StringComparison.OrdinalIgnoreCase) ? DiagnosticErrorCode.SaveTimedOut
                         : DiagnosticErrorCode.CommandRejected);

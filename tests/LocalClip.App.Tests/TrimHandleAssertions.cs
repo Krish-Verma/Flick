@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
@@ -22,6 +24,7 @@ internal static class TrimHandleAssertions
         EndpointsAndShortRangesRemainReachable();
         KeyboardAndDragRemainBoundedAndCommitOnce();
         PreciseTimesSurviveFocusAndSingleFieldEdits();
+        BandMarkersFilmstripAndNudge();
     }
 
     private static void EndpointsAndShortRangesRemainReachable()
@@ -38,7 +41,9 @@ internal static class TrimHandleAssertions
             var start = Find<Thumb>(timeline, "StartHandle");
             var end = Find<Thumb>(timeline, "EndHandle");
             Assert.InRange(start.ActualWidth, 24, 32);
-            Assert.InRange(start.ActualHeight, 28, 36);
+            // Task 11: handles span the 56 px filmstrip (prototype), never under a 32 px target.
+            Assert.True(start.ActualHeight >= 32);
+            Assert.Equal(canvas.ActualHeight, start.ActualHeight, 6);
             Assert.Equal(start.ActualWidth, end.ActualWidth);
             Assert.True(start.Focusable && end.Focusable);
             Assert.True(start.IsTabStop && end.IsTabStop);
@@ -139,6 +144,73 @@ internal static class TrimHandleAssertions
         Assert.Equal(0, timeline.SelectionStart);
         Assert.Equal(10, timeline.SelectionEnd);
         Assert.Equal(2, commits);
+    }
+
+    /// <summary>
+    /// Task 11 timeline parts: the sunset band fills exactly the selection, ◆ markers sit at
+    /// their time and seek on click, the filmstrip takes the frames it is given, a handle drag
+    /// scrubs, and Shift+arrow nudges the active handle with exactly one commit.
+    /// </summary>
+    private static void BandMarkersFilmstripAndNudge()
+    {
+        var timeline = new TrimRangeControl { Width = 528 };
+        timeline.SetRange(10, 2, 8);
+        timeline.Measure(new Size(528, 160));
+        timeline.Arrange(new Rect(0, 0, 528, 160));
+        timeline.UpdateLayout();
+        var canvas = Find<Canvas>(timeline, "RangeCanvas");
+        var selection = Find<Grid>(timeline, "SelectedTrack");
+        var band = Find<HorizonBand>(timeline, "SelectionBand");
+        double travel = canvas.ActualWidth - 2 * 28;
+        Assert.Equal(1d, band.Progress);
+        Assert.Equal(28 + travel * 0.2, Canvas.GetLeft(selection), 6);
+        Assert.Equal(travel * 0.6, selection.Width, 6);
+        Assert.Equal(travel * 0.2, Find<System.Windows.Shapes.Rectangle>(timeline, "OutsideBefore").Width, 6);
+        Assert.Equal(travel * 0.2, Find<System.Windows.Shapes.Rectangle>(timeline, "OutsideAfter").Width, 6);
+
+        var first = new LocalClip.Core.Models.ClipMarker(5, "Marked moment");
+        timeline.SetMarkers([first, new LocalClip.Core.Models.ClipMarker(11, "Past the end"), new LocalClip.Core.Models.ClipMarker(double.NaN, "")]);
+        Assert.Equal(1, timeline.MarkerCount); // Out-of-range and invalid markers are skipped.
+        var layer = Find<Canvas>(timeline, "MarkerLayer");
+        var target = Assert.IsAssignableFrom<FrameworkElement>(layer.Children[0]);
+        Assert.Same(first, target.Tag);
+        Assert.Equal(28 + travel * 0.5 - target.Width / 2, Canvas.GetLeft(target), 6);
+        Assert.NotNull(target.ContextMenu);
+        LocalClip.Core.Models.ClipMarker? removed = null;
+        timeline.MarkerRemoveRequested += (_, e) => removed = e.Marker;
+        var remove = Assert.IsType<MenuItem>(target.ContextMenu!.Items[0]);
+        remove.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Assert.Same(first, removed);
+
+        var frame = new SolidColorBrush(Colors.Gray);
+        timeline.SetFilmstrip([frame, frame, frame]);
+        Assert.Equal(3, timeline.FilmstripFrameCount);
+        timeline.SetFilmstrip(null);
+        Assert.Equal(0, timeline.FilmstripFrameCount);
+
+        var scrubs = new List<double>();
+        timeline.ScrubRequested += (_, e) => scrubs.Add(e.Seconds);
+        Invoke(timeline, "EndHandle_DragDelta", Find<Thumb>(timeline, "EndHandle"), new DragDeltaEventArgs(-travel * 0.1, 0));
+        Assert.Equal(7, timeline.SelectionEnd, 6);
+        Assert.Equal(new[] { 7d }, scrubs.Select(v => Math.Round(v, 6)));
+        Assert.False(timeline.ActiveHandleIsStart);
+        Invoke(timeline, "Handle_DragCompleted", Find<Thumb>(timeline, "EndHandle"), new DragCompletedEventArgs(0, 0, false));
+
+        int commits = 0;
+        timeline.RangeCommitted += (_, _) => commits++;
+        Assert.Equal(6.9, timeline.NudgeActiveHandle(-1), 6);
+        Assert.Equal(1, commits);
+        Assert.Equal(6.9, timeline.SelectionEnd, 6);
+        Invoke(timeline, "Handle_PreviewMouseLeftButtonDown", Find<Thumb>(timeline, "StartHandle"),
+            new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent });
+        Assert.True(timeline.ActiveHandleIsStart);
+        Assert.Equal(2.1, timeline.NudgeActiveHandle(+1), 6);
+        Assert.Equal(2, commits);
+        Assert.Equal("I / O", (timeline.HintText = "I / O").Trim());
+        Assert.Equal("I / O", Find<TextBlock>(timeline, "KeysHint").Text);
+        timeline.SetRange(0, 0, 0);
+        Assert.True(double.IsNaN(timeline.NudgeActiveHandle(1)));
+        Assert.Equal(0, timeline.MarkerCount);
     }
 
     private static void AssertGripAndReservedFocus(Thumb thumb)

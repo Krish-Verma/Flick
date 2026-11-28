@@ -97,9 +97,9 @@ internal static class BugAuditUiAssertions
             var clip = new ClipMetadata { DurationSeconds = 30, TrimStartSeconds = 10, TrimEndSeconds = 20 };
             vm.CaptureStatus = "Starting"; // Prevent optional thumbnail work in this metadata-only fixture.
             vm.SelectedClip = clip;
-            // The player moved with main's editor into the shell's EditorView (Task 10).
+            // Task 11: the timeline is the scrubber; the loaded media's position is _playerPosition.
             var editor = ShellParts.Editor(window);
-            var slider = (Slider)editor.FindName("PlayerSlider"); slider.Maximum = 30; slider.Value = 5;
+            ShellParts.EditorField("_playerPosition").SetValue(editor, 5d);
             var mode = ShellParts.EditorField("_playerView");
             ShellParts.EditorField("_previewOriginalStartSeconds").SetValue(editor, 10d);
             double Playhead() => (double)typeof(LocalClip.App.Views.EditorView).GetProperty("OriginalPlayhead", Hidden)!.GetValue(editor)!;

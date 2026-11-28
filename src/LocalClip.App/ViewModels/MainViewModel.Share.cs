@@ -60,6 +60,7 @@ public partial class MainViewModel
     public string ShareFormatHint => (ExportAspectPreset switch
     {
         "Vertical9x16" => "Fit 9:16 · no crop · ",
+        "Fill9x16" => "Fill 9:16 · centre crop · ",
         "Square1x1" => "Fit 1:1 · no crop · ",
         _ => "Original shape · "
     }) + $"up to {TargetSizeMb.ToString(CultureInfo.CurrentCulture)} MB";

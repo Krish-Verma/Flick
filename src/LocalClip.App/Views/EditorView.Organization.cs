@@ -1,20 +1,222 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
+using System.Linq;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
-using System.Windows.Input;
-using LocalClip.App.Services;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using LocalClip.App.ViewModels;
 using LocalClip.App.Views.Components;
 using LocalClip.Core.Models;
 using LocalClip.Core.Rules;
+using Brush = System.Windows.Media.Brush;
 
 namespace LocalClip.App.Views;
 
+/// <summary>Trim, markers, the timeline filmstrip and clip details (main's organization model).</summary>
 public partial class EditorView
 {
+    private CancellationTokenSource? _filmstripCancellation;
+
     private void SaveOrganization_Click(object sender, RoutedEventArgs e) => _vm.SaveOrganization();
-    private void ToggleFavorite_Click(object sender, RoutedEventArgs e) => _vm.ToggleFavorite();
+    private void ToggleFavorite_Click(object sender, RoutedEventArgs e) { if (!_editor.IsRewind) _vm.ToggleFavorite(); }
+
+    /// <summary>The playhead on the original's timeline (export and mix previews start at their trim in point).</summary>
+    private double OriginalPlayhead => Math.Clamp(_playerPosition +
+        (_playerView is PlayerView.Exported or PlayerView.AudioMix ? _previewOriginalStartSeconds : 0),
+        0, CurrentClip?.DurationSeconds ?? 0);
+
+    /// <summary>Seeks the original, loading it paused when another preview (or nothing) is loaded.</summary>
+    private void SeekOriginal(double seconds)
+    {
+        if (CurrentClip is not { } clip || !NativePreviewAllowed) return;
+        seconds = Math.Clamp(seconds, 0, clip.DurationSeconds);
+        if (_playerView is PlayerView.Exported or PlayerView.AudioMix || VideoPlayer.Source == null)
+            SetPreviewSource(clip.OriginalFilePath, PlayerView.Original, startPlaying: false);
+        if (_playerView is not (PlayerView.Original or PlayerView.LocalCopy) || VideoPlayer.Source == null) return;
+        _playerLength = Math.Max(_playerLength, clip.DurationSeconds);
+        SeekPlayer(seconds);
+    }
+
+    private void RefreshTrimFromModel()
+    {
+        var clip = CurrentClip;
+        TrimTimeline.SetRange(clip?.DurationSeconds ?? 0, clip?.TrimStartSeconds ?? 0, clip?.TrimEndSeconds ?? 0);
+        TrimTimeline.SetPlayhead(OriginalPlayhead);
+        UpdateRewindSelection();
+    }
+
+    /// <summary>
+    /// Applies a trim. A library clip persists through main's ApplyTrim (with undo); a Rewind
+    /// snapshot keeps the range in memory until Keep selection.
+    /// </summary>
+    private bool ApplyTrimRange(double start, double end)
+    {
+        if (CurrentClip is not { } clip) return false;
+        if (_editor.IsRewind)
+        {
+            if (!TrimTimelineMath.TryCreate(clip.DurationSeconds, start, end, out double s, out double t)) return false;
+            clip.TrimStartSeconds = s;
+            clip.TrimEndSeconds = t;
+            RefreshTrimFromModel();
+            return true;
+        }
+        if (!_vm.ApplyTrim(start, end)) { RefreshTrimFromModel(); return false; }
+        RefreshTrimFromModel();
+        if (_playerView == PlayerView.Exported) ShowOriginalPreview(startPlaying: false);
+        return true;
+    }
+
+    private void SetTrimIn_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentClip is not { } clip || clip.DurationSeconds < TrimTimelineMath.MinSelectionSeconds) return;
+        double end = TrimTimeline.SelectionEnd > 0 ? TrimTimeline.SelectionEnd : clip.DurationSeconds;
+        ApplyTrimRange(TrimTimelineMath.MoveStart(OriginalPlayhead, end, clip.DurationSeconds), end);
+    }
+
+    private void SetTrimOut_Click(object sender, RoutedEventArgs e)
+    {
+        if (CurrentClip is not { } clip || clip.DurationSeconds < TrimTimelineMath.MinSelectionSeconds) return;
+        double start = TrimTimeline.SelectionStart;
+        ApplyTrimRange(start, TrimTimelineMath.MoveEnd(OriginalPlayhead, start, clip.DurationSeconds));
+    }
+
+    private void UndoTrim_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editor.IsRewind) return;
+        if (_vm.UndoTrim()) RefreshTrimFromModel();
+    }
+
+    private void ResetTrim_Click(object sender, RoutedEventArgs e) => TrimTimeline.ResetSelection();
+
+    private void AddMarker_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_editor.IsRewind) _vm.AddMarker(OriginalPlayhead);
+    }
+
+    private void SeekMarker_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: ClipMarker marker } &&
+            _vm.SelectedClip?.Markers.Exists(existing => ReferenceEquals(existing, marker)) == true)
+            SeekOriginal(marker.PositionSeconds);
+    }
+
+    private void RemoveMarker_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: ClipMarker marker }) _vm.RemoveMarker(marker);
+    }
+
+    private void TrimTimeline_MarkerRemoveRequested(object? sender, TrimMarkerEventArgs e)
+    {
+        if (!_editor.IsRewind) _vm.RemoveMarker(e.Marker);
+    }
+
+    private async void LoadFilmstrip_Click(object sender, RoutedEventArgs e)
+    {
+        if (!_editor.IsRewind) await _vm.LoadFilmstripAsync();
+    }
+
+    private void TrimTimeline_RangeCommitted(object? sender, TrimRangeCommittedEventArgs e) => ApplyTrimRange(e.Start, e.End);
+    private void TrimTimeline_RangeChanging(object? sender, EventArgs e)
+    {
+        if (_editor.IsRewind) UpdateRewindSelection();
+        else _vm.ReportUnsavedTrim();
+    }
+    private void TrimTimeline_RangeReverted(object? sender, EventArgs e)
+    {
+        if (_editor.IsRewind) UpdateRewindSelection();
+        else _vm.ReportRevertedTrim();
+    }
+    private void TrimTimeline_SeekRequested(object? sender, TrimSeekEventArgs e) => SeekOriginal(e.Seconds);
+
+    /// <summary>Dragging a handle scrubs the video to that frame (spec 5.3); playback pauses first.</summary>
+    private void TrimTimeline_ScrubRequested(object? sender, TrimSeekEventArgs e)
+    {
+        PausePlayback();
+        SeekOriginal(e.Seconds);
+    }
+
+    // ---- Timeline filmstrip: the idle sprite strip, or main's on-demand frames ----
+
+    private void FilmstripFramesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (Dispatcher.CheckAccess()) LoadTimelineFilmstrip();
+        else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(LoadTimelineFilmstrip));
+    }
+
+    private void OnSpriteReady(string clipId)
+    {
+        void Apply() { if (!_editor.IsRewind && _vm.SelectedClip?.Id == clipId) LoadTimelineFilmstrip(); }
+        if (Dispatcher.CheckAccess()) Apply();
+        else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(Apply));
+    }
+
+    private void CancelFilmstripLoad()
+    {
+        var pending = Interlocked.Exchange(ref _filmstripCancellation, null);
+        if (pending == null) return;
+        try { pending.Cancel(); } catch (ObjectDisposedException) { }
+    }
+
+    /// <summary>
+    /// Fills the timeline with frames: main's decoded frames for this clip when loaded, otherwise
+    /// the idle sprite strip (read and decoded off the UI thread by SpriteService). Nothing loads
+    /// while the editor is hidden, and a Rewind snapshot shows a plain track.
+    /// </summary>
+    private void LoadTimelineFilmstrip()
+    {
+        if (!_initialized) return;
+        CancelFilmstripLoad();
+        var clip = _vm.SelectedClip;
+        if (_editor.IsRewind || clip == null) { TrimTimeline.SetFilmstrip(null); return; }
+        var decoded = _vm.FilmstripFrames.Where(frame => frame.ClipId == clip.Id).ToList();
+        if (decoded.Count > 0)
+        {
+            TrimTimeline.SetFilmstrip(decoded.Select(frame => (Brush)Frozen(new ImageBrush(frame.Image) { Stretch = Stretch.UniformToFill })).ToList());
+            return;
+        }
+        TrimTimeline.SetFilmstrip(null);
+        if (_sprites == null || !IsVisible) return;
+        var cancellation = new CancellationTokenSource();
+        _filmstripCancellation = cancellation;
+        _ = ApplySpriteStripAsync(clip, cancellation);
+    }
+
+    private async Task ApplySpriteStripAsync(ClipMetadata clip, CancellationTokenSource cancellation)
+    {
+        try
+        {
+            BitmapSource? strip = await _sprites!.GetAsync(clip, cancellation.Token);
+            if (strip == null || cancellation.IsCancellationRequested || !ReferenceEquals(_vm.SelectedClip, clip) || _editor.IsRewind) return;
+            var frames = new List<Brush>(SpriteStrip.FrameCount);
+            for (int i = 0; i < SpriteStrip.FrameCount; i++)
+                frames.Add(Frozen(new ImageBrush(strip)
+                {
+                    ViewboxUnits = BrushMappingMode.RelativeToBoundingBox,
+                    Viewbox = new Rect(SpriteStrip.ViewboxX(i), 0, 1d / SpriteStrip.FrameCount, 1),
+                    Stretch = Stretch.UniformToFill
+                }));
+            TrimTimeline.SetFilmstrip(frames);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { Services.FlickLog.Write("Editor", "Timeline frames unavailable: " + error.Message); }
+        finally
+        {
+            Interlocked.CompareExchange(ref _filmstripCancellation, null, cancellation);
+            cancellation.Dispose();
+        }
+    }
+
+    private static T Frozen<T>(T freezable) where T : Freezable
+    {
+        if (freezable.CanFreeze) freezable.Freeze();
+        return freezable;
+    }
+
+    // ---- Recent exports ----
+
     private bool _selectingRecentExport;
     private void RecentExport_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -29,66 +231,5 @@ public partial class EditorView
             }
         }
         finally { selector.SelectedIndex = -1; _selectingRecentExport = false; }
-    }
-    private double OriginalPlayhead => Math.Clamp(PlayerSlider.Value +
-        (_playerView is PlayerView.Exported or PlayerView.AudioMix ? _previewOriginalStartSeconds : 0),
-        0, _vm.SelectedClip?.DurationSeconds ?? 0);
-    private void SeekOriginal(double seconds)
-    {
-        if (_vm.SelectedClip is not { } clip || !clip.IsAvailableForUi || _vm.IsCaptureActive) return;
-        seconds = Math.Clamp(seconds, 0, clip.DurationSeconds);
-        if (_playerView is PlayerView.Exported or PlayerView.AudioMix || VideoPlayer.Source == null)
-            SetPreviewSource(clip.OriginalFilePath, PlayerView.Original, startPlaying: false);
-        if (_playerView != PlayerView.Original || VideoPlayer.Source == null) return;
-        PlayerSlider.Maximum = Math.Max(.25, clip.DurationSeconds); PlayerSlider.Value = seconds;
-        VideoPlayer.Position = TimeSpan.FromSeconds(seconds); TrimTimeline.SetPlayhead(seconds);
-    }
-    private void RefreshTrimFromModel()
-    {
-        var clip = _vm.SelectedClip;
-        TrimTimeline.SetRange(clip?.DurationSeconds ?? 0, clip?.TrimStartSeconds ?? 0, clip?.TrimEndSeconds ?? 0);
-        TrimTimeline.SetPlayhead(OriginalPlayhead);
-    }
-    private void SetTrimIn_Click(object sender, RoutedEventArgs e)
-    {
-        if (_vm.SelectedClip is not { } clip || clip.DurationSeconds < TrimTimelineMath.MinSelectionSeconds) return;
-        double end = clip.TrimEndSeconds > 0 ? clip.TrimEndSeconds : clip.DurationSeconds;
-        if (_vm.ApplyTrim(TrimTimelineMath.MoveStart(OriginalPlayhead, end, clip.DurationSeconds), end)) RefreshTrimFromModel();
-    }
-    private void SetTrimOut_Click(object sender, RoutedEventArgs e)
-    {
-        if (_vm.SelectedClip is not { } clip || clip.DurationSeconds < TrimTimelineMath.MinSelectionSeconds) return;
-        if (_vm.ApplyTrim(clip.TrimStartSeconds, TrimTimelineMath.MoveEnd(OriginalPlayhead, clip.TrimStartSeconds, clip.DurationSeconds))) RefreshTrimFromModel();
-    }
-    private void UndoTrim_Click(object sender, RoutedEventArgs e) { if (_vm.UndoTrim()) RefreshTrimFromModel(); }
-    private void AddMarker_Click(object sender, RoutedEventArgs e) => _vm.AddMarker(OriginalPlayhead);
-    private void SeekMarker_Click(object sender, RoutedEventArgs e)
-    { if (sender is Button { Tag: ClipMarker marker } && _vm.SelectedClip?.Markers.Exists(existing => ReferenceEquals(existing, marker)) == true) SeekOriginal(marker.PositionSeconds); }
-    private void RemoveMarker_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is MenuItem item && item.Parent is ContextMenu { PlacementTarget: Button { Tag: ClipMarker marker } }) _vm.RemoveMarker(marker);
-    }
-    private async void LoadFilmstrip_Click(object sender, RoutedEventArgs e) => await _vm.LoadFilmstripAsync();
-    private void SeekFrame_Click(object sender, RoutedEventArgs e)
-    { if (sender is Button { Tag: TimelineFrame frame } && frame.ClipId == _vm.SelectedClip?.Id) SeekOriginal(frame.Seconds); }
-    private void TrimTimeline_RangeChanging(object? sender, EventArgs e) => _vm.ReportUnsavedTrim();
-    private void TrimTimeline_RangeReverted(object? sender, EventArgs e) => _vm.ReportRevertedTrim();
-    private void TrimTimeline_SeekRequested(object? sender, TrimSeekEventArgs e) => SeekOriginal(e.Seconds);
-    private bool HandleEditorShortcut(KeyEventArgs e)
-    {
-        if (_vm.SelectedClip == null || !TrimPanel.IsVisible || Keyboard.FocusedElement is TextBoxBase or PasswordBox or ComboBox or Slider or Thumb) return false;
-        if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Z) { UndoTrim_Click(this, new()); return true; }
-        if (Keyboard.Modifiers is not (ModifierKeys.None or ModifierKeys.Control)) return false;
-        switch (e.Key)
-        {
-            case Key.I when Keyboard.Modifiers == ModifierKeys.None: SetTrimIn_Click(this, new()); return true;
-            case Key.O when Keyboard.Modifiers == ModifierKeys.None: SetTrimOut_Click(this, new()); return true;
-            case Key.M when Keyboard.Modifiers == ModifierKeys.None: AddMarker_Click(this, new()); return true;
-            case Key.Left: SeekOriginal(OriginalPlayhead - (Keyboard.Modifiers == ModifierKeys.Control ? 5 : 1)); return true;
-            case Key.Right: SeekOriginal(OriginalPlayhead + (Keyboard.Modifiers == ModifierKeys.Control ? 5 : 1)); return true;
-            case Key.Home: SeekOriginal(0); return true;
-            case Key.End: SeekOriginal(_vm.SelectedClip.DurationSeconds); return true;
-            default: return false;
-        }
     }
 }
