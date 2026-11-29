@@ -32,7 +32,7 @@
     <!-- ===== ScrollBar ===== -->
     <!-- Native Track keeps wheel, page, drag, keyboard and the existing
          virtualized ListBox recycling. Thin 6 px grip in a 12 px lane. -->
-    <Style x:Key="Flick.ScrollBar.PageButton" TargetType="{x:Type RepeatButton}">
+    <Style x:Key="Flick.Scrollbar.PageButton" TargetType="{x:Type RepeatButton}">
         <Setter Property="OverridesDefaultStyle" Value="True"/>
         <Setter Property="Focusable" Value="False"/>
         <Setter Property="IsTabStop" Value="False"/>
@@ -44,7 +44,7 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <Style x:Key="Flick.ScrollBar.Thumb" TargetType="{x:Type Thumb}">
+    <Style x:Key="Flick.Scrollbar.Thumb" TargetType="{x:Type Thumb}">
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="services:FlickHoverFeedback.Enabled" Value="True"/>
         <Setter Property="OverridesDefaultStyle" Value="True"/>
@@ -67,19 +67,15 @@
             </Setter.Value>
         </Setter>
     </Style>
-    <!-- Main's key spelling (views, fixtures and tests use Flick.Scrollbar.*). -->
-    <Style x:Key="Flick.Scrollbar.Thumb" TargetType="{x:Type Thumb}" BasedOn="{StaticResource Flick.ScrollBar.Thumb}">
-        <Setter Property="services:FlickHoverFeedback.Enabled" Value="True"/>
-    </Style>
     <!-- Minimum grip length applies only along the travel axis. -->
-    <Style x:Key="Flick.ScrollBar.Thumb.Vertical" TargetType="{x:Type Thumb}" BasedOn="{StaticResource Flick.ScrollBar.Thumb}">
+    <Style x:Key="Flick.Scrollbar.Thumb.Vertical" TargetType="{x:Type Thumb}" BasedOn="{StaticResource Flick.Scrollbar.Thumb}">
         <Setter Property="MinHeight" Value="32"/>
     </Style>
-    <Style x:Key="Flick.ScrollBar.Thumb.Horizontal" TargetType="{x:Type Thumb}" BasedOn="{StaticResource Flick.ScrollBar.Thumb}">
+    <Style x:Key="Flick.Scrollbar.Thumb.Horizontal" TargetType="{x:Type Thumb}" BasedOn="{StaticResource Flick.Scrollbar.Thumb}">
         <Setter Property="MinWidth" Value="32"/>
     </Style>
 
-    <Style x:Key="Flick.ScrollBar" TargetType="{x:Type ScrollBar}">
+    <Style x:Key="Flick.Scrollbar" TargetType="{x:Type ScrollBar}">
         <Setter Property="OverridesDefaultStyle" Value="True"/>
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Width" Value="12"/>
@@ -94,14 +90,14 @@
                         <Track x:Name="PART_Track" IsDirectionReversed="True">
                             <Track.DecreaseRepeatButton>
                                 <RepeatButton Command="{x:Static ScrollBar.PageUpCommand}"
-                                              Style="{StaticResource Flick.ScrollBar.PageButton}"/>
+                                              Style="{StaticResource Flick.Scrollbar.PageButton}"/>
                             </Track.DecreaseRepeatButton>
                             <Track.Thumb>
-                                <Thumb Style="{StaticResource Flick.ScrollBar.Thumb.Vertical}"/>
+                                <Thumb Style="{StaticResource Flick.Scrollbar.Thumb.Vertical}"/>
                             </Track.Thumb>
                             <Track.IncreaseRepeatButton>
                                 <RepeatButton Command="{x:Static ScrollBar.PageDownCommand}"
-                                              Style="{StaticResource Flick.ScrollBar.PageButton}"/>
+                                              Style="{StaticResource Flick.Scrollbar.PageButton}"/>
                             </Track.IncreaseRepeatButton>
                         </Track>
                     </Grid>
@@ -125,14 +121,14 @@
                                 <Track x:Name="PART_Track" IsDirectionReversed="False">
                                     <Track.DecreaseRepeatButton>
                                         <RepeatButton Command="{x:Static ScrollBar.PageLeftCommand}"
-                                                      Style="{StaticResource Flick.ScrollBar.PageButton}"/>
+                                                      Style="{StaticResource Flick.Scrollbar.PageButton}"/>
                                     </Track.DecreaseRepeatButton>
                                     <Track.Thumb>
-                                        <Thumb Style="{StaticResource Flick.ScrollBar.Thumb.Horizontal}"/>
+                                        <Thumb Style="{StaticResource Flick.Scrollbar.Thumb.Horizontal}"/>
                                     </Track.Thumb>
                                     <Track.IncreaseRepeatButton>
                                         <RepeatButton Command="{x:Static ScrollBar.PageRightCommand}"
-                                                      Style="{StaticResource Flick.ScrollBar.PageButton}"/>
+                                                      Style="{StaticResource Flick.Scrollbar.PageButton}"/>
                                     </Track.IncreaseRepeatButton>
                                 </Track>
                             </Grid>
@@ -147,7 +143,7 @@
             </Trigger>
         </Style.Triggers>
     </Style>
-    <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource Flick.ScrollBar}"/>
+    <Style TargetType="{x:Type ScrollBar}" BasedOn="{StaticResource Flick.Scrollbar}"/>
 
     <!-- ===== ContextMenu ===== -->
     <Style x:Key="Flick.ContextMenu" TargetType="{x:Type ContextMenu}">
