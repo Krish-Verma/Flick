@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using LocalClip.App.Services;
 using LocalClip.App.ViewModels;
 using LocalClip.App.Views;
 using LocalClip.Core.Rules;
@@ -166,6 +167,7 @@ public partial class ClipCard : UserControl
         {
             try { hasThumbnail = await Task.Run(() => File.Exists(thumbnail)); }
             catch { hasThumbnail = false; }
+            await UiThread.Of(this);
             if (generation != _stillGeneration || !ReferenceEquals(item, _item)) return;
         }
         if (hasThumbnail)
@@ -176,6 +178,7 @@ public partial class ClipCard : UserControl
         BitmapSource? strip;
         try { strip = await item.Shelf.Sprites.GetAsync(item.Clip); }
         catch { return; }
+        await UiThread.Of(this);
         if (strip == null || generation != _stillGeneration || !ReferenceEquals(item, _item)) return;
         StillSurface.Fill = FrameBrush(strip, SpriteStrip.FrameCount / 2);
         StillSurface.Visibility = Visibility.Visible;
@@ -191,6 +194,7 @@ public partial class ClipCard : UserControl
         BitmapSource? strip;
         try { strip = await item.Shelf.Sprites.GetAsync(item.Clip); }
         catch { return; }
+        await UiThread.Of(this);
         if (strip == null || generation != _hoverGeneration || !ReferenceEquals(item, _item) || !ThumbHost.IsMouseOver) return;
         _scrubBrush = FrameBrush(strip, 0);
         _lastFrame = -1;
