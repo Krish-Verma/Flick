@@ -43,6 +43,7 @@ public partial class Banner : UserControl
         TxtBannerText.ToolTip = item.Text;
         BtnBannerAction.Content = item.ActionLabel;
         BtnBannerAction.Visibility = item.HasAction ? Visibility.Visible : Visibility.Collapsed;
+        BtnBannerDismiss.Visibility = item.CanDismiss ? Visibility.Visible : Visibility.Collapsed;
         System.Windows.Automation.AutomationProperties.SetName(BtnBannerAction, item.ActionLabel);
         string tone = item.Kind switch { BannerKind.Danger => "Danger", BannerKind.Warning => "Warning", _ => "Accent" };
         var color = TryFindResource("Flick.Brush." + tone) is SolidColorBrush brush ? brush.Color : Colors.Transparent;

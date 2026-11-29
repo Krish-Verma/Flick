@@ -202,9 +202,18 @@ internal static class SettingsInstantApplyAssertions
         fixture.Service.PostLoadBanner();
         var banner = Assert.Single(fixture.Banners.Items);
         Assert.Equal(AppSettingsService.ReviewBannerKey, banner.Key);
-        Assert.Equal("Saved settings were damaged, so Flick restored the last good copy.", banner.Text);
-        // No draft: the page applies changes live, held in memory until the banner is answered.
+        Assert.Equal("Saved settings were damaged, so Flick restored the last good copy. " +
+            "Automatic replay is paused until you review your settings.", banner.Text);
+        Assert.Equal("Review", banner.ActionLabel);
+        // Final review I2: the banner can't be closed, so changes held in memory are never dropped silently.
+        Assert.False(banner.CanDismiss);
+        fixture.Banners.Dismiss(AppSettingsService.ReviewBannerKey);
+        Assert.True(fixture.Banners.Contains(AppSettingsService.ReviewBannerKey));
+        // No draft: the page applies changes live, held in memory until the user keeps them.
         var view = fixture.View();
+        Assert.Equal(Visibility.Visible, Find<Border>(view, "ReviewRow").Visibility);
+        Assert.Equal("Not saved yet. Flick restored your settings from a backup.", Find<TextBlock>(view, "TxtReviewMessage").Text);
+        Assert.Equal("Keep these settings", Find<Button>(view, "BtnKeepReviewedSettings").Content);
         var recording = view.Page<RecordingPage>("Recording");
         Find<TextBox>(recording, "TxtReplayLength").Text = "70";
         recording.CommitReplayLengthText();
@@ -212,12 +221,17 @@ internal static class SettingsInstantApplyAssertions
         Assert.False(fixture.Service.HasPendingSave);
         fixture.Flush();
         Assert.Equal(0, fixture.Writes);
-        fixture.Banners.Invoke(AppSettingsService.ReviewBannerKey); // "Review" keeps the restored copy.
+        fixture.Banners.Invoke(AppSettingsService.ReviewBannerKey); // "Review" only opens Settings.
         Assert.True(reviewOpened);
+        Assert.Equal(0, fixture.Writes);
+        Assert.True(fixture.Settings.RequiresExplicitSettingsSave);
+        Assert.True(fixture.Banners.Contains(AppSettingsService.ReviewBannerKey));
+        Find<Button>(view, "BtnKeepReviewedSettings").RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); // The explicit save.
         Assert.Equal(1, fixture.Writes);
         Assert.Equal(70, fixture.Persisted!.ReplayDurationSeconds);
         Assert.False(fixture.Settings.RequiresExplicitSettingsSave);
         Assert.False(fixture.Banners.Contains(AppSettingsService.ReviewBannerKey));
+        Assert.Equal(Visibility.Collapsed, Find<Border>(view, "ReviewRow").Visibility);
         view.LeavePage();
         System.IO.Directory.Delete(directory, true);
     }

@@ -16,8 +16,9 @@ namespace LocalClip.App.Services;
 ///
 /// Main's damaged-file protection is kept: while the loaded file still needs review
 /// (<see cref="AppSettings.RequiresExplicitSettingsSave"/>, including a restore from
-/// .bak), changes apply in memory only and a banner offers to keep them. Pressing it
-/// (<see cref="KeepReviewedSettings"/>) is the explicit save that replaces the file.
+/// .bak), changes apply in memory only, a banner that can't be dismissed points to Settings, and
+/// Settings' "Keep these settings" (<see cref="KeepReviewedSettings"/>) is the explicit save that
+/// replaces the file. Automatic replay stays paused until then.
 /// </summary>
 public sealed class AppSettingsService : IDisposable
 {
@@ -125,27 +126,7 @@ public sealed class AppSettingsService : IDisposable
         Changed?.Invoke(_settings);
     }
 
-    /// <summary>
-    /// Main's reviewed save for a complete staged snapshot (the interim SettingsWindow
-    /// uses it). Supersedes any pending debounced write of older values.
-    /// </summary>
-    public void SaveReviewedSnapshot(AppSettings staged)
-    {
-        ArgumentNullException.ThrowIfNull(staged);
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        CancelPendingSave();
-        WriteSnapshot(staged, Interlocked.Increment(ref _snapshotVersion), throwOnFailure: true);
-    }
-
-    /// <summary>The interim SettingsWindow finished a reviewed save and committed it to the live model.</summary>
-    public void NotifyReviewedSaveCompleted()
-    {
-        _banners?.Remove(ReviewBannerKey);
-        _banners?.Remove(SaveFailedBannerKey);
-        Changed?.Invoke(_settings);
-    }
-
-    /// <summary>"Review and keep": the explicit save that replaces a recovered or repaired file.</summary>
+    /// <summary>Settings' "Keep these settings": the explicit save that replaces a recovered or repaired file.</summary>
     public bool KeepReviewedSettings(out string error)
     {
         error = "";
@@ -157,35 +138,26 @@ public sealed class AppSettingsService : IDisposable
         catch (Exception ex) { error = ex.Message; return false; }
         _settings.MarkExplicitSettingsSaveCompleted();
         _banners?.Remove(ReviewBannerKey);
+        _banners?.Remove(SaveFailedBannerKey);
         Changed?.Invoke(_settings);
         return true;
     }
 
-    /// <summary>Posts the one-time recovered/repaired settings banner when the loaded file needs review.</summary>
+    public const string ReviewPausedNote = "Automatic replay is paused until you review your settings.";
+
+    /// <summary>
+    /// Posts the recovered/repaired settings banner when the loaded file needs review. It can't be
+    /// dismissed (closing it would silently drop the changes held in memory): it stays until
+    /// "Keep these settings" in Settings saves them. Its "Review" action only opens Settings.
+    /// </summary>
     public void PostLoadBanner()
     {
         if (_banners == null || !_settings.RequiresExplicitSettingsSave) return;
-        if (_settings.RecoveredFromBackup)
-            _banners.Post(ReviewBannerKey, BannerKind.Warning,
-                "Saved settings were damaged, so Flick restored the last good copy.", "Review", OpenReview);
-        else
-            _banners.Post(ReviewBannerKey, BannerKind.Warning,
-                "Some saved settings couldn't be used, so Flick is using safe values.", "Review and keep these settings",
-                KeepFromBanner);
-    }
-
-    private void OpenReview()
-    {
-        // Review opens Settings; keeping the restored copy is the explicit save.
-        OpenSettingsForReview?.Invoke();
-        KeepFromBanner();
-    }
-
-    private void KeepFromBanner()
-    {
-        if (!KeepReviewedSettings(out string error) && _banners != null)
-            _banners.Post(SaveFailedBannerKey, BannerKind.Danger, "Flick couldn't save your settings. " + error,
-                "Try again", KeepFromBanner);
+        string text = _settings.RecoveredFromBackup
+            ? "Saved settings were damaged, so Flick restored the last good copy. " + ReviewPausedNote
+            : "Some saved settings couldn't be used, so Flick is using safe values. " + ReviewPausedNote;
+        _banners.Post(new BannerItem(ReviewBannerKey, BannerKind.Warning, text, "Review",
+            () => OpenSettingsForReview?.Invoke(), canDismiss: false));
     }
 
     /// <summary>Writes any pending change now (used when Flick quits).</summary>

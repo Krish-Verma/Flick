@@ -32,8 +32,42 @@ public partial class SettingsView : UserControl
         _context = context ?? throw new ArgumentNullException(nameof(context));
         InitializeComponent();
         _context.Service.Changed += OnSettingsChanged;
+        PresentReview();
         ShowCategory("Recording");
     }
+
+    public const string ReviewBackupMessage = "Not saved yet. Flick restored your settings from a backup.";
+    public const string ReviewRepairMessage = "Not saved yet. Flick reset settings it couldn't use to safe values.";
+
+    /// <summary>
+    /// The "Not saved yet" row: shown while the loaded settings still need review. Changes apply
+    /// but stay in memory (and automatic replay stays paused) until "Keep these settings" saves them.
+    /// </summary>
+    private void PresentReview()
+    {
+        bool pending = _context.Service.IsReviewPending;
+        ReviewRow.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+        TxtReviewMessage.Text = _context.Settings.RecoveredFromBackup ? ReviewBackupMessage : ReviewRepairMessage;
+        if (!pending) ShowReviewError("");
+    }
+
+    private void ShowReviewError(string error)
+    {
+        TxtReviewError.Text = error;
+        TxtReviewError.Visibility = error.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>"Keep these settings": the explicit save that replaces the recovered or repaired file.</summary>
+    public bool KeepReviewedSettings()
+    {
+        if (_left) return false;
+        bool kept = _context.Service.KeepReviewedSettings(out string error);
+        ShowReviewError(kept ? "" : "Flick couldn't save your settings. " + error);
+        PresentReview();
+        return kept;
+    }
+
+    private void KeepReviewedSettings_Click(object sender, RoutedEventArgs e) => KeepReviewedSettings();
 
     public SettingsContext Context => _context;
     public string CurrentCategory { get; private set; } = "";
@@ -113,7 +147,10 @@ public partial class SettingsView : UserControl
     /// <summary>A change from outside the pages (tray, pill menu, banner, editor): refresh what's on screen.</summary>
     private void OnSettingsChanged(AppSettings settings)
     {
-        if (_left || _context.IsPageApplying) return;
+        if (_left) return;
+        if (Dispatcher.CheckAccess()) PresentReview();
+        else Dispatcher.BeginInvoke(new Action(() => { if (!_left) PresentReview(); }));
+        if (_context.IsPageApplying) return;
         if (Dispatcher.CheckAccess()) CurrentPage?.OnSettingsChangedElsewhere();
         else Dispatcher.BeginInvoke(new Action(() => CurrentPage?.OnSettingsChangedElsewhere()));
     }

@@ -11,7 +11,7 @@ public enum BannerKind { Info, Warning, Danger }
 public sealed class BannerItem
 {
     public BannerItem(string key, BannerKind kind, string text, string actionLabel = "", Action? action = null,
-        Action? dismissed = null)
+        Action? dismissed = null, bool canDismiss = true)
     {
         if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("A banner needs a key.", nameof(key));
         Key = key;
@@ -20,6 +20,7 @@ public sealed class BannerItem
         ActionLabel = actionLabel ?? "";
         Action = action;
         Dismissed = dismissed;
+        CanDismiss = canDismiss;
     }
 
     /// <summary>De-duplication key: posting the same key again replaces the banner in place.</summary>
@@ -30,6 +31,8 @@ public sealed class BannerItem
     public Action? Action { get; }
     /// <summary>Runs when the user closes the banner (not when code removes it).</summary>
     public Action? Dismissed { get; }
+    /// <summary>False for a banner that stays until its condition clears (no close button).</summary>
+    public bool CanDismiss { get; }
     public bool HasAction => Action != null && ActionLabel.Length > 0;
     public string KindName => Kind.ToString();
 }
@@ -88,11 +91,11 @@ public sealed class BannerService
         if (changed) Changed?.Invoke();
     });
 
-    /// <summary>The user closed the banner.</summary>
+    /// <summary>The user closed the banner. A banner that can't be dismissed stays.</summary>
     public void Dismiss(string key) => OnUi(() =>
     {
         int index = IndexOf(key);
-        if (index < 0) return;
+        if (index < 0 || !Items[index].CanDismiss) return;
         var banner = Items[index];
         Items.RemoveAt(index);
         Changed?.Invoke();
