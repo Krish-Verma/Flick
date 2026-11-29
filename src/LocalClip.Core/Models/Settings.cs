@@ -167,14 +167,20 @@ public class AppSettings
         return Path.Combine(dir, "settings.json");
     }
 
-    public static AppSettings Load()
+    public static AppSettings Load() => Load(GetSettingsFilePath());
+
+    /// <summary>
+    /// Loads <paramref name="path"/>. A missing primary with a surviving .bak (a crash between the
+    /// durable write's steps, or a deleted file) recovers from the backup through the restored-settings
+    /// review flow; defaults are written only on a true first run, when neither file exists.
+    /// </summary>
+    public static AppSettings Load(string path)
     {
-        string path = GetSettingsFilePath();
-        if (File.Exists(path))
+        if (File.Exists(path) || File.Exists(DurableJson.BackupPath(path)))
             return LoadExistingFile(path);
 
         var initial = CreateDefault();
-        initial.Save();
+        initial.SaveToFile(path);
         return initial;
     }
 
@@ -294,6 +300,8 @@ public class AppSettings
             // Same clamp for the Games page lists: drop empties and keep the bounds.
             loaded.IgnoredGameExes = GameDetection.DetectedGames.CleanIgnored(loaded.IgnoredGameExes);
             loaded.DetectedGames = GameDetection.DetectedGames.CleanHistory(loaded.DetectedGames);
+            // Sharing offers only "When idle" and "Never"; anything else behaves and shows as "When idle".
+            loaded.AutoPrepareShareFile = NormalizeAutoPrepare(loaded.AutoPrepareShareFile);
 
             if (repaired)
             {
@@ -322,6 +330,11 @@ public class AppSettings
             return fallback;
         }
     }
+
+    /// <summary>"WhenIdle" or "Never" (any case); anything else, including a missing value, is "WhenIdle".</summary>
+    public static string NormalizeAutoPrepare(string? mode) =>
+        Rules.SettingsValidation.AutoPrepareModes.FirstOrDefault(known =>
+            string.Equals(known, mode?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "WhenIdle";
 
     public void Save() => SaveToFile(GetSettingsFilePath());
 

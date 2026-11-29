@@ -1,6 +1,8 @@
 using System;
 using System.IO;
+using System.Text.Json;
 using LocalClip.Core.Models;
+using LocalClip.Core.Storage;
 using Xunit;
 
 namespace LocalClip.Core.Tests;
@@ -108,6 +110,64 @@ public sealed class SettingsRecoveryTests
             Assert.Equal(2, restored.MonitorIndex);
             Assert.Equal(30, restored.ReplayDurationSeconds);
             Assert.Equal(20, restored.DiscordTargetSizeMb);
+        }
+        finally { try { File.Delete(path); } catch { } }
+    }
+
+    [Fact]
+    public void MissingPrimaryRecoversFromBackupWithoutWritingDefaults()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "flick-settings-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "settings.json");
+        try
+        {
+            var good = AppSettings.CreateDefault();
+            good.ReplayDurationSeconds = 50;
+            File.WriteAllText(DurableJson.BackupPath(path), JsonSerializer.Serialize(good));
+
+            var loaded = AppSettings.Load(path);
+
+            Assert.Equal(50, loaded.ReplayDurationSeconds);
+            Assert.True(loaded.RecoveredFromBackup); // The restored-settings banner and review row.
+            Assert.True(loaded.RequiresExplicitSettingsSave);
+            Assert.False(File.Exists(path)); // Nothing written until the user keeps it.
+        }
+        finally { try { Directory.Delete(folder, true); } catch { } }
+    }
+
+    [Fact]
+    public void FirstRunWithNoFilesWritesDefaults()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "flick-settings-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        string path = Path.Combine(folder, "settings.json");
+        try
+        {
+            var loaded = AppSettings.Load(path);
+            Assert.False(loaded.RequiresExplicitSettingsSave);
+            Assert.True(File.Exists(path));
+        }
+        finally { try { Directory.Delete(folder, true); } catch { } }
+    }
+
+    [Theory]
+    [InlineData("WhenIdle", "WhenIdle")]
+    [InlineData("Never", "Never")]
+    [InlineData("never", "Never")]
+    [InlineData("Always", "WhenIdle")]
+    [InlineData("", "WhenIdle")]
+    public void AutoPrepareShareFileIsClampedOnLoad(string stored, string expected)
+    {
+        string path = Path.Combine(Path.GetTempPath(), "flick-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var settings = AppSettings.CreateDefault();
+            settings.AutoPrepareShareFile = stored;
+            File.WriteAllText(path, JsonSerializer.Serialize(settings));
+            var loaded = AppSettings.LoadExistingFile(path);
+            Assert.Equal(expected, loaded.AutoPrepareShareFile);
+            Assert.False(loaded.RequiresExplicitSettingsSave); // A clamp, not a repair.
         }
         finally { try { File.Delete(path); } catch { } }
     }
