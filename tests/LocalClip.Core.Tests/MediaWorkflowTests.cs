@@ -34,13 +34,14 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         clip.AudioTracks[1].Gain = 0.35;
         var settings = fixture.Settings(1);
         Assert.False(settings.UseTwoPassSoftwareIfHardwareOvershoots);
-        var exporter = new ObservedExporter(fixture.Ffmpeg, fixture.Prober);
+        var exporter = new ObservedExporter(fixture.Ffmpeg, fixture.Prober, log: output.WriteLine);
         var result = await exporter.ExportForDiscordAsync(clip, settings);
         var exported = await fixture.AssertShareAsync(result, 2.5, 1);
 
         Assert.Contains(exporter.Encodes, attempt => !attempt.Software && !attempt.Success);
         Assert.Contains(exporter.Encodes, attempt => attempt.Software && attempt.Success);
-        // No GPU on CI: NVENC, AMF and QSV each fail with and without GPU decode, then libx264.
+        // No GPU on CI: NVENC, AMF and QSV fail (an encoder that cannot start is not retried
+        // without GPU decode), then libx264, which may need one size retry.
         Assert.InRange(result.AttemptsUsed, 2, 7);
         Assert.Equal("aac", Assert.Single(exported.AudioTracks).Codec);
         // The corner changes from red to blue at t=4 in the source. Duration
@@ -199,20 +200,25 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
         await using var fixture = await GeneratedMedia.CreateAsync(output);
         var media = await fixture.Prober.ProbeFileAsync(fixture.Source);
         Assert.Equal("yuv420p", media.PixelFormat);
-        var settings = fixture.Settings(2);
+        // 3 MB, not 2: the first 3 s of the generated source hold about 2.02 MB of H.264 alone
+        // (measured from CI evidence), so a 2 MB cap can never fit a copy and none is tried.
+        var settings = fixture.Settings(3);
 
         // The generated source has a single keyframe at t=0, so a trim from 0 copies cleanly.
-        var aligned = new ObservedExporter(fixture.Ffmpeg, fixture.Prober, allowStreamCopy: true);
+        var aligned = new ObservedExporter(fixture.Ffmpeg, fixture.Prober, allowStreamCopy: true, log: output.WriteLine);
         var copied = await aligned.ExportForDiscordAsync(fixture.Clip(media, 0, 3), settings);
-        await fixture.AssertShareAsync(copied, 3, 2);
+        await fixture.AssertShareAsync(copied, 3, 3);
+        Assert.Equal(1, aligned.CopyRuns);
         Assert.Empty(aligned.Encodes);
         Assert.Equal(1, copied.AttemptsUsed);
         await fixture.AssertCornerAsync(copied.ExportFilePath, 0.25, blue: false);
 
-        // A trim from 5 s is 5 s past the only keyframe: the copy runs long and is rejected.
-        var misaligned = new ObservedExporter(fixture.Ffmpeg, fixture.Prober, allowStreamCopy: true);
+        // A trim from 5 s is 5 s past the only keyframe: the copy carries those 5 s, runs long
+        // and is rejected, then the trim is re-encoded.
+        var misaligned = new ObservedExporter(fixture.Ffmpeg, fixture.Prober, allowStreamCopy: true, log: output.WriteLine);
         var reencoded = await misaligned.ExportForDiscordAsync(fixture.Clip(media, 5, 7), settings);
-        await fixture.AssertShareAsync(reencoded, 2, 2);
+        await fixture.AssertShareAsync(reencoded, 2, 3);
+        Assert.Equal(1, misaligned.CopyRuns);
         Assert.Contains(misaligned.Encodes, attempt => attempt.Success);
         await fixture.AssertCornerAsync(reencoded.ExportFilePath, 0.25, blue: true);
         await fixture.AssertOriginalUnchangedAsync();
@@ -227,13 +233,18 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
     // and each instance has its own encoder-failure set (no shared session state).
     private sealed class ObservedExporter : ClipExporter
     {
-        public ObservedExporter(string ffmpeg, MediaProber prober, bool allowStreamCopy = false)
+        private readonly Action<string>? _log;
+
+        public ObservedExporter(string ffmpeg, MediaProber prober, bool allowStreamCopy = false,
+            Action<string>? log = null)
             : base(ffmpeg, prober, new EncoderFailureSet())
         {
             AllowStreamCopy = allowStreamCopy;
+            _log = log;
         }
 
         public List<EncodeAttempt> Encodes { get; } = [];
+        public int CopyRuns { get; private set; }
         public int ProbeCalls { get; private set; }
         public int DecodeCalls { get; private set; }
         public Action<string>? AfterSoftwareEncode { get; init; }
@@ -243,8 +254,19 @@ public sealed class MediaWorkflowTests(ITestOutputHelper output)
             bool success = run.Success;
             bool software = job.Encoder == ExportStrategy.X264;
             Encodes.Add(new(software, success));
+            // FFmpeg's own words for each failed attempt, so CI evidence shows why a rung failed.
+            if (!success)
+                _log?.Invoke($"Encode {job.Encoder} (GPU decode {(job.HwDecode ? "on" : "off")}) failed: " +
+                    string.Join(" | ", run.Stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Take(4)));
             if (software && success) AfterSoftwareEncode?.Invoke(job.OutputPath);
             return run;
+        }
+        protected override async Task<bool> RunFfmpegStreamCopyAsync(StreamCopyJob job, CancellationToken ct)
+        {
+            CopyRuns++;
+            bool copied = await base.RunFfmpegStreamCopyAsync(job, ct);
+            _log?.Invoke($"Stream copy {job.StartSec:F3}+{job.DurationSec:F3}s exit ok={copied}");
+            return copied;
         }
         protected override Task<ProbeResult> ProbeExportAsync(string path, CancellationToken ct)
         { ProbeCalls++; return base.ProbeExportAsync(path, ct); }

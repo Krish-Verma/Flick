@@ -86,7 +86,14 @@ public static class ExportStrategy
     private static readonly string[] EncoderInitMarkers =
     {
         "Cannot load", "No capable devices", "OpenEncodeSessionEx", "Error while opening encoder",
-        "Could not open encoder", "No NVENC capable", "DLL"
+        "Could not open encoder", "No NVENC capable", "DLL", "MFX session"
+    };
+
+    // FFmpeg's messages when the -hwaccel decode device itself cannot be created or initialised.
+    private static readonly string[] GpuDecodeSetupMarkers =
+    {
+        "hwaccel requested", "cannot be initialized", "Device creation failed", "Device setup failed",
+        "Failed setup for format", "hwaccel initialisation returned error", "Failed to create Direct3D device"
     };
 
     private static readonly string[] EncoderLineMarkers = { Nvenc, Amf, Qsv, "encoder" };
@@ -110,6 +117,42 @@ public static class ExportStrategy
         return false;
     }
 
+    /// <summary>
+    /// True when FFmpeg's stderr shows the GPU decode device (the -hwaccel half of a hardware
+    /// attempt) could not be set up. Encoders that share that device skip GPU decode for the
+    /// rest of the export instead of paying one failed launch each.
+    /// </summary>
+    public static bool IsGpuDecodeSetupFailure(string? stderr)
+    {
+        if (string.IsNullOrWhiteSpace(stderr)) return false;
+        foreach (string marker in GpuDecodeSetupMarkers)
+            if (stderr.Contains(marker, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// What to do after a hardware encode attempt fails. An encoder-init error means the encoder
+    /// (or its driver) cannot start at all, so it is marked failed for the session and the
+    /// no-GPU-decode retry is skipped: it would fail the same way, and on a PC without that GPU
+    /// it is a wasted FFmpeg launch per encoder. Any other failure with GPU decode retries once
+    /// without it; any other failure without GPU decode skips the encoder for this export only.
+    /// </summary>
+    public static HardwareFailureAction ClassifyHardwareFailure(string? stderr, bool usedGpuDecode) =>
+        IsEncoderInitFailure(stderr) ? HardwareFailureAction.MarkEncoderFailed
+        : usedGpuDecode ? HardwareFailureAction.RetryWithoutGpuDecode
+        : HardwareFailureAction.SkipEncoderForThisExport;
+
+    /// <summary>
+    /// True when a stream-copied file may be shared: under the cap and within
+    /// <see cref="StreamCopyDurationToleranceSeconds"/> of the trim. A copy that starts before
+    /// the trim (the trim start is not on a keyframe) carries the extra video and runs long.
+    /// </summary>
+    public static bool IsAcceptableStreamCopy(long copiedBytes, long capBytes, double copiedSeconds,
+        double requestedSeconds) =>
+        copiedBytes > 0 && copiedBytes <= capBytes &&
+        double.IsFinite(copiedSeconds) && double.IsFinite(requestedSeconds) &&
+        Math.Abs(copiedSeconds - requestedSeconds) <= StreamCopyDurationToleranceSeconds;
+
     /// <summary>Encoder-specific FFmpeg options (rate control and speed).</summary>
     public static string[] EncoderOptions(string encoder) => encoder switch
     {
@@ -129,6 +172,17 @@ public static class ExportStrategy
         Qsv => "Intel hardware",
         _ => "CPU compatibility"
     };
+}
+
+/// <summary>Next step after a failed hardware encode attempt (<see cref="ExportStrategy.ClassifyHardwareFailure"/>).</summary>
+public enum HardwareFailureAction
+{
+    /// <summary>The encoder cannot start on this PC: remember it for the session and move on.</summary>
+    MarkEncoderFailed,
+    /// <summary>GPU decode may be the culprit: retry the same encoder once without it.</summary>
+    RetryWithoutGpuDecode,
+    /// <summary>Unclassified failure without GPU decode: skip the encoder for this export only.</summary>
+    SkipEncoderForThisExport
 }
 
 /// <summary>

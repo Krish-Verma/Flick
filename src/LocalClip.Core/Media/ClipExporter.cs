@@ -57,7 +57,9 @@ public class ClipExporter
     // Size-driven retries (overshoot safety net). Encoder failures don't consume these:
     // they walk the encoder ladder, which always ends at libx264.
     private const int MAX_SIZE_ATTEMPTS = 3;
-    // Copy + (with and without GPU decode) x 3 hardware encoders + libx264 + size retries.
+    // Upper bound: copy + (with and without GPU decode) x 3 hardware encoders + libx264 + size
+    // retries. An encoder-init error skips its no-GPU-decode retry, so a PC without those GPUs
+    // normally uses far fewer.
     private const int MAX_FFMPEG_RUNS = 12;
 
     public ClipExporter(string? ffmpegPath = null, MediaProber? prober = null,
@@ -231,6 +233,8 @@ public class ClipExporter
         // encoders) and encoders skipped for this export only after an unclassified failure.
         var sessionMarksThisExport = new List<string>();
         var skippedThisExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // GPU decode devices (HwDecodeArgs) that could not be set up during this export.
+        var gpuDecodeFailedThisExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         string NextEncoder() => ExportStrategy.ChooseEncoder(PreferredCaptureEncoderId,
             _encoderFailures.Snapshot().Concat(skippedThisExport).ToArray());
         string encoder = NextEncoder();
@@ -275,26 +279,30 @@ public class ClipExporter
                 try { File.Delete(tempExportPath); } catch { }
                 if (attemptEncoder != ExportStrategy.X264)
                 {
-                    // GPU decode can fail where the encoder works: retry once without it.
-                    if (usedGpuDecode)
-                    {
-                        decodeOnGpu = false;
-                        continue;
-                    }
                     // A hardware encoder may be registered in FFmpeg on a PC without that GPU.
-                    // Only an encoder-init error marks it for the session; anything else just
-                    // skips it for this export. Either way, walk the ladder to libx264.
-                    if (ExportStrategy.IsEncoderInitFailure(run.Stderr))
+                    // An encoder-init error marks it for the session with no GPU-decode retry
+                    // (that retry would fail the same way). GPU decode can fail where the encoder
+                    // works, so other failures with it retry once without it. Anything else skips
+                    // the encoder for this export. Every path walks the ladder to libx264.
+                    switch (ExportStrategy.ClassifyHardwareFailure(run.Stderr, usedGpuDecode))
                     {
-                        _encoderFailures.Add(attemptEncoder);
-                        sessionMarksThisExport.Add(attemptEncoder);
-                    }
-                    else
-                    {
-                        skippedThisExport.Add(attemptEncoder);
+                        case HardwareFailureAction.RetryWithoutGpuDecode:
+                            // A decode device that cannot be set up is skipped by the other
+                            // encoders sharing it (AMF and QSV both decode with D3D11VA).
+                            if (ExportStrategy.IsGpuDecodeSetupFailure(run.Stderr))
+                                gpuDecodeFailedThisExport.Add(ExportStrategy.HwDecodeArgs(attemptEncoder));
+                            decodeOnGpu = false;
+                            continue;
+                        case HardwareFailureAction.MarkEncoderFailed:
+                            _encoderFailures.Add(attemptEncoder);
+                            sessionMarksThisExport.Add(attemptEncoder);
+                            break;
+                        default:
+                            skippedThisExport.Add(attemptEncoder);
+                            break;
                     }
                     encoder = NextEncoder();
-                    decodeOnGpu = true;
+                    decodeOnGpu = !gpuDecodeFailedThisExport.Contains(ExportStrategy.HwDecodeArgs(encoder));
                     continue;
                 }
                 // libx264 failed on the same input: the input is the problem, so this export's
@@ -438,14 +446,15 @@ public class ClipExporter
         catch (Exception) { copied = false; } // includes TimeoutException: re-encode instead
         ct.ThrowIfCancellationRequested();
 
-        bool accepted = copied && File.Exists(copyPath) && new FileInfo(copyPath).Length <= targetCapBytes;
+        long copiedBytes = copied && File.Exists(copyPath) ? new FileInfo(copyPath).Length : 0;
+        bool accepted = copiedBytes > 0 && copiedBytes <= targetCapBytes;
         try
         {
             if (accepted)
             {
                 var probe = await ProbeExportAsync(copyPath, ct);
                 accepted = IsValidShareMedia(probe, duration, ExportAspectPresets.Original) &&
-                    Math.Abs(probe.DurationSeconds - duration) <= ExportStrategy.StreamCopyDurationToleranceSeconds;
+                    ExportStrategy.IsAcceptableStreamCopy(copiedBytes, targetCapBytes, probe.DurationSeconds, duration);
             }
             if (accepted)
             {

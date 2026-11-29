@@ -222,6 +222,7 @@ public class ExportPlanningTests
     [InlineData("[vost#0:0/h264_qsv @ 0x1] Could not open encoder before EOF")]
     [InlineData("[h264_qsv @ 0x1] Selected ratecontrol mode is not supported by the QSV runtime.")]
     [InlineData("ERROR WHILE OPENING ENCODER")]
+    [InlineData("[h264_qsv @ 0x1] Error creating a MFX session: -9.")]
     public void IsEncoderInitFailure_RecognisesEncoderSetupErrors(string stderr)
     {
         Assert.True(ExportStrategy.IsEncoderInitFailure(stderr));
@@ -235,6 +236,63 @@ public class ExportPlanningTests
     public void IsEncoderInitFailure_IgnoresInputAndFilterErrors(string stderr)
     {
         Assert.False(ExportStrategy.IsEncoderInitFailure(stderr.Replace("\\n", "\n")));
+    }
+
+    [Theory]
+    [InlineData("d3d11va hwaccel requested for input stream #0:0, but cannot be initialized.")]
+    [InlineData("Device creation failed: -1313558101.")]
+    [InlineData("Device setup failed for decoder on input stream #0:0 : Generic error in an external library")]
+    [InlineData("[h264 @ 0x1] Failed setup for format d3d11: hwaccel initialisation returned error.")]
+    public void IsGpuDecodeSetupFailure_RecognisesDecodeDeviceErrors(string stderr)
+    {
+        Assert.True(ExportStrategy.IsGpuDecodeSetupFailure(stderr));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("[h264_amf @ 0x1] DLL amfrt64.dll failed to open")]
+    [InlineData("source.mkv: Invalid data found when processing input")]
+    public void IsGpuDecodeSetupFailure_IgnoresEncoderAndInputErrors(string stderr)
+    {
+        Assert.False(ExportStrategy.IsGpuDecodeSetupFailure(stderr));
+    }
+
+    [Theory]
+    // The encoder cannot start: no retry without GPU decode, whichever run it was.
+    [InlineData("Cannot load nvcuda.dll", true, HardwareFailureAction.MarkEncoderFailed)]
+    [InlineData("[h264_amf @ 0x1] DLL amfrt64.dll failed to open", false, HardwareFailureAction.MarkEncoderFailed)]
+    // GPU decode may be the problem: retry once without it.
+    [InlineData("d3d11va hwaccel requested for input stream #0:0, but cannot be initialized.", true, HardwareFailureAction.RetryWithoutGpuDecode)]
+    [InlineData("Invalid data found when processing input", true, HardwareFailureAction.RetryWithoutGpuDecode)]
+    // Unclassified, and GPU decode was already off.
+    [InlineData("Invalid data found when processing input", false, HardwareFailureAction.SkipEncoderForThisExport)]
+    [InlineData("", false, HardwareFailureAction.SkipEncoderForThisExport)]
+    public void ClassifyHardwareFailure_SkipsPointlessRetries(string stderr, bool usedGpuDecode, HardwareFailureAction expected)
+    {
+        Assert.Equal(expected, ExportStrategy.ClassifyHardwareFailure(stderr, usedGpuDecode));
+    }
+
+    [Theory]
+    [InlineData(2_050_000, 3_000_000, 3.02, 3.0, true)]
+    [InlineData(2_050_000, 3_000_000, 3.45, 3.0, true)]
+    // The trim did not start on a keyframe: the copy carries the earlier video and runs long.
+    [InlineData(2_050_000, 3_000_000, 7.0, 2.0, false)]
+    [InlineData(3_000_001, 3_000_000, 3.0, 3.0, false)]
+    [InlineData(0, 3_000_000, 3.0, 3.0, false)]
+    [InlineData(2_050_000, 3_000_000, double.NaN, 3.0, false)]
+    public void IsAcceptableStreamCopy_RequiresCapAndTrimDuration(long bytes, long cap, double copied, double requested, bool expected)
+    {
+        Assert.Equal(expected, ExportStrategy.IsAcceptableStreamCopy(bytes, cap, copied, requested));
+    }
+
+    [Fact]
+    public void CanStreamCopy_DeclinesWhenTheTrimsShareOfTheSourceExceedsTheCap()
+    {
+        // The real-media fixture: 6,965,001 bytes over 8 s (5.42 MB H.264 + two PCM tracks).
+        // Its first 3 s hold 2,015,938 bytes of video alone, over a 2 MB cap, so no copy is tried.
+        Assert.False(ExportStrategy.CanStreamCopy("h264", 3, 8, 6_965_001, 2));
+        // At 3 MB the same trim qualifies, and the copy (about 2.05 MB) fits.
+        Assert.True(ExportStrategy.CanStreamCopy("h264", 3, 8, 6_965_001, 3));
     }
 
     [Theory]
@@ -467,9 +525,9 @@ public class ExportPlanningTests
         var first = new PlanExporter(failures) { PreferredCaptureEncoderId = "h264_texture_amf", FailEncoders = ["h264_amf"] };
         var result = await first.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        // AMF fails with GPU decode, again without it (an init error), then NVENC runs.
-        Assert.Equal(new[] { "h264_amf", "h264_amf", "h264_nvenc" }, first.Encoders);
-        Assert.Equal(new[] { true, false, true }, first.Jobs.Select(job => job.HwDecode));
+        // AMF fails to start (an init error), so it is not retried without GPU decode; NVENC runs.
+        Assert.Equal(new[] { "h264_amf", "h264_nvenc" }, first.Encoders);
+        Assert.Equal(new[] { true, true }, first.Jobs.Select(job => job.HwDecode));
         Assert.True(failures.Contains("h264_amf"));
 
         fixture.Clip.TrimStartSeconds = 1; // new fingerprint, so no cache reuse

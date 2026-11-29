@@ -13,20 +13,24 @@ public class ClipExporterCompatibilityTests
     private static EncodeOutcome InitFail => new(false, 128, "[h264 @ 0x1] Cannot load runtime DLL");
     // A failure that says nothing about the encoder (input or filter problem).
     private static EncodeOutcome PlainFail => new(false, 128, "Invalid data found when processing input");
+    // The -hwaccel decode device could not be set up (FFmpeg 7+ makes an explicit hwaccel fatal).
+    private static EncodeOutcome DecodeFail => new(false, 128,
+        "d3d11va hwaccel requested for input stream #0:0, but cannot be initialized.");
     private static EncodeOutcome Ok(int bytes = 100_000) => new(true, bytes);
 
     [Fact]
-    public async Task FailedNvencRetriesWithoutGpuDecodeThenFallsThrough()
+    public async Task EncoderInitFailureWithGpuDecodeSkipsTheRetryAndFallsThrough()
     {
         using var fixture = new ExportFixture();
         Assert.False(fixture.Settings.UseTwoPassSoftwareIfHardwareOvershoots);
         fixture.Settings.AllowSoftwareFallback = false; // This preference controls recording, not explicit exports.
-        var exporter = new FixtureExporter([InitFail, InitFail, Ok()]);
+        var exporter = new FixtureExporter([InitFail, Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(new[] { Nvenc, Nvenc, Amf }, exporter.Encoders);
-        Assert.Equal(new[] { true, false, true }, exporter.HwDecode);
-        Assert.Equal(3, result.AttemptsUsed);
+        // The encoder itself cannot start, so a retry without GPU decode would fail the same way.
+        Assert.Equal(new[] { Nvenc, Amf }, exporter.Encoders);
+        Assert.Equal(new[] { true, true }, exporter.HwDecode);
+        Assert.Equal(2, result.AttemptsUsed);
         Assert.Equal(new[] { Nvenc }, exporter.Failures.Snapshot());
         Assert.Equal(1, exporter.ProbeCalls);
         Assert.Equal(1, exporter.DecodeCalls);
@@ -36,15 +40,60 @@ public class ClipExporterCompatibilityTests
     }
 
     [Fact]
+    public async Task UnclassifiedFailureWithGpuDecodeRetriesTheEncoderWithoutIt()
+    {
+        using var fixture = new ExportFixture();
+        var exporter = new FixtureExporter([PlainFail, InitFail, Ok()]);
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(new[] { Nvenc, Nvenc, Amf }, exporter.Encoders);
+        Assert.Equal(new[] { true, false, true }, exporter.HwDecode);
+        Assert.Equal(3, result.AttemptsUsed);
+        Assert.Equal(new[] { Nvenc }, exporter.Failures.Snapshot());
+    }
+
+    [Fact]
     public async Task GpuDecodeFailureKeepsTheEncoderAndDropsDecodeForRetries()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([InitFail, Ok(3_000_000), Ok()]);
+        var exporter = new FixtureExporter([DecodeFail, Ok(3_000_000), Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
         Assert.Equal(new[] { Nvenc, Nvenc, Nvenc }, exporter.Encoders);
         Assert.Equal(new[] { true, false, false }, exporter.HwDecode);
         Assert.Empty(exporter.Failures.Snapshot());
+    }
+
+    [Fact]
+    public async Task GpuDecodeDeviceFailureIsSkippedByTheEncodersThatShareIt()
+    {
+        using var fixture = new ExportFixture();
+        var exporter = new FixtureExporter([InitFail, DecodeFail, InitFail, Ok()]);
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        // AMF's D3D11VA decode cannot be set up, so QSV (also D3D11VA) starts without it.
+        Assert.Equal(new[] { Nvenc, Amf, Amf, Qsv }, exporter.Encoders);
+        Assert.Equal(new[] { true, true, false, false }, exporter.HwDecode);
+        Assert.Equal(new[] { Amf, Nvenc }, exporter.Failures.Snapshot().Order());
+    }
+
+    [Fact]
+    public async Task GpuLessMachineReachesCpuInABoundedNumberOfLaunches()
+    {
+        using var fixture = new ExportFixture();
+        // What FFmpeg prints on a PC with no NVIDIA, AMD or Intel GPU (the Windows CI runner),
+        // then one libx264 size retry.
+        var exporter = new FixtureExporter([
+            new(false, 0, "Cannot load nvcuda.dll\nDevice creation failed: -1313558101."),
+            DecodeFail,
+            new(false, 0, "[h264_amf @ 0x1] DLL amfrt64.dll failed to open"),
+            new(false, 0, "[h264_qsv @ 0x1] Error creating a MFX session: -9."),
+            Ok(3_000_000), Ok()]);
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(new[] { Nvenc, Amf, Amf, Qsv, X264, X264 }, exporter.Encoders);
+        Assert.Equal(6, result.AttemptsUsed);
+        Assert.Equal(new[] { Amf, Nvenc, Qsv }, exporter.Failures.Snapshot().Order());
     }
 
     [Fact]
@@ -62,11 +111,11 @@ public class ClipExporterCompatibilityTests
     public async Task NoHardwareEncoderEndsOnCpu()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([InitFail, InitFail, InitFail, InitFail, InitFail, InitFail, Ok()]);
+        var exporter = new FixtureExporter([InitFail, InitFail, InitFail, Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(new[] { Nvenc, Nvenc, Amf, Amf, Qsv, Qsv, X264 }, exporter.Encoders);
-        Assert.Equal(7, result.AttemptsUsed);
+        Assert.Equal(new[] { Nvenc, Amf, Qsv, X264 }, exporter.Encoders);
+        Assert.Equal(4, result.AttemptsUsed);
         Assert.Equal(3, exporter.Failures.Snapshot().Count);
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder, ".flick-export-*"));
 
@@ -81,11 +130,11 @@ public class ClipExporterCompatibilityTests
     public async Task FallbackEncoderStaysSelectedWhenItsOutputNeedsASmallerBitrate()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([InitFail, InitFail, Ok(3_000_000), Ok()]);
+        var exporter = new FixtureExporter([InitFail, Ok(3_000_000), Ok()]);
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.True(result.Success, result.ErrorMessage);
-        Assert.Equal(new[] { Nvenc, Nvenc, Amf, Amf }, exporter.Encoders);
-        Assert.True(exporter.Plans[3].VideoBps <= exporter.Plans[2].VideoBps * 0.9);
+        Assert.Equal(new[] { Nvenc, Amf, Amf }, exporter.Encoders);
+        Assert.True(exporter.Plans[2].VideoBps <= exporter.Plans[1].VideoBps * 0.9);
         Assert.InRange(result.FileSizeBytes, 1, 2_000_000);
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder, ".flick-export-*"));
     }
@@ -110,12 +159,12 @@ public class ClipExporterCompatibilityTests
     public async Task CpuFailureMeansBadInputAndClearsThisExportsHardwareMarks()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([InitFail, InitFail, InitFail, InitFail, InitFail, InitFail, PlainFail]);
+        var exporter = new FixtureExporter([InitFail, InitFail, InitFail, PlainFail]);
         exporter.Failures.Add("h264_vaapi"); // a mark from an earlier export survives
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.False(result.Success);
-        Assert.Equal(7, result.AttemptsUsed);
-        Assert.Equal(new[] { Nvenc, Nvenc, Amf, Amf, Qsv, Qsv, X264 }, exporter.Encoders);
+        Assert.Equal(4, result.AttemptsUsed);
+        Assert.Equal(new[] { Nvenc, Amf, Qsv, X264 }, exporter.Encoders);
         Assert.Equal(new[] { "h264_vaapi" }, exporter.Failures.Snapshot());
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder));
         Assert.Equal(fixture.OriginalBytes, File.ReadAllBytes(fixture.Clip.OriginalFilePath));
@@ -137,10 +186,10 @@ public class ClipExporterCompatibilityTests
     public async Task FallbackFileThatFailsDecodeIsNeverPromotedForSharing()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([InitFail, InitFail, Ok()]) { DecodeClean = false };
+        var exporter = new FixtureExporter([InitFail, Ok()]) { DecodeClean = false };
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.False(result.Success);
-        Assert.Equal(new[] { Nvenc, Nvenc, Amf }, exporter.Encoders);
+        Assert.Equal(new[] { Nvenc, Amf }, exporter.Encoders);
         Assert.Equal(1, exporter.DecodeCalls);
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder));
     }
