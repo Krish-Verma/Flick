@@ -108,8 +108,11 @@ public static class FlickDialog
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Focusable = false };
         layout.Children.Add(scroll);
+        // Opaque: the glass card brush suits cards on the Mica backdrop, but a dialog sits over page
+        // text, which would read through it.
         var surface = new Border { Child = layout,
-            Style = (Style)main.FindResource("Flick.Surface.Panel") };
+            Style = (Style)main.FindResource("Flick.Surface.Panel"),
+            Background = (System.Windows.Media.Brush)main.FindResource("Flick.Brush.SurfaceSolid") };
         KeyboardNavigation.SetTabNavigation(surface, KeyboardNavigationMode.Cycle);
         KeyEventHandler keys = (_, e) =>
         {

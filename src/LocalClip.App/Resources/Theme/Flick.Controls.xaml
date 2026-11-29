@@ -50,6 +50,17 @@
             </Setter.Value>
         </Setter>
     </Style>
+    <!-- Shelf card: the same ring on the selection chrome's outline (ClipCard SelectionChrome). -->
+    <Style x:Key="Flick.FocusVisual.ClipCard">
+        <Setter Property="Control.Template">
+            <Setter.Value>
+                <ControlTemplate>
+                    <Border Margin="-6,-6,-6,-10" BorderThickness="2" CornerRadius="18" SnapsToDevicePixels="True"
+                            BorderBrush="{DynamicResource Flick.Brush.Accent}"/>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
     <Style x:Key="Flick.FocusVisual.Pill">
         <Setter Property="Control.Template">
             <Setter.Value>
@@ -704,6 +715,9 @@
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextMuted}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
+                            <!-- The fill and thumb draw with their own brushes; dim the whole slider so a
+                                 disabled one (Storage limit while it's off) never looks live. -->
+                            <Setter TargetName="Root" Property="Opacity" Value="0.4"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>
@@ -1198,6 +1212,7 @@
     </Style>
     <Style x:Key="Flick.Library.Item" TargetType="{x:Type ListBoxItem}">
         <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
         <Setter Property="services:FlickHoverFeedback.Enabled" Value="True"/>
         <Setter Property="MinHeight" Value="{StaticResource Flick.Size.Control}"/>
         <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Text}"/>
@@ -1333,6 +1348,11 @@
                         <Trigger Property="HasDetail" Value="True">
                             <Setter TargetName="DetailSite" Property="Visibility" Value="Visible"/>
                         </Trigger>
+                        <!-- A Detail that is itself collapsed (update progress before a download) takes no
+                             room: without this its 12 px top margin made the row taller than its siblings. -->
+                        <DataTrigger Binding="{Binding Detail.Visibility, RelativeSource={RelativeSource Self}}" Value="Collapsed">
+                            <Setter TargetName="DetailSite" Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter TargetName="Labels" Property="Opacity" Value="0.45"/>
                         </Trigger>

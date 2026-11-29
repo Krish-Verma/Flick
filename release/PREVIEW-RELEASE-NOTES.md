@@ -1,8 +1,17 @@
-# Flick 1.1 Preview 2 — UNSIGNED SOUND & GAMING PREVIEW
+# Flick 1.1 Preview 3 — UNSIGNED SOUND & GAMING PREVIEW
 
-Flick 1.1.0 Preview 2 adds a Features page with two optional modules, Sound & Bluetooth and Gaming mode. Both are **off until you turn them on**, so if you only want clipping, Flick runs exactly what it ran before. Your clips, library and preferences carry over.
+Flick 1.1.0 Preview 3 is a polish release. Everything below from Preview 2 is unchanged.
 
-## What's new in Preview 2
+- **Connect button.** On Settings → Sound, Connect appeared as a plain, clipped system button for headphones that weren't connected. It now matches the rest of Flick.
+- **Dialogs are solid.** Confirmation and rename dialogs no longer let the page behind show through their text.
+- **Settings at the smallest window size.** The section list scrolls, so About is always reachable, and the selected section stays in view. Storage legend labels end in "…" instead of being cut mid-word, and notes wrap inside their card.
+- **Disabled sliders look disabled.** The storage limit slider dims while the limit is off.
+- **Shelf selection.** A selected clip's highlight now has room around the title and details instead of touching them.
+- **Tidier spacing.** No extra gap under Linked folders on Storage or under the version row in General, and the editor's keyboard hint hides when there isn't room for it instead of showing a lone "…".
+
+## Preview 2: Features, Sound & Bluetooth and Gaming mode
+
+Flick 1.1.0 Preview 2 added a Features page with two optional modules, Sound & Bluetooth and Gaming mode. Both are **off until you turn them on**, so if you only want clipping, Flick runs exactly what it ran before. Your clips, library and preferences carry over.
 
 - **Features page.** Settings → Features lists what Flick can do. Clipping is always on; Sound & Bluetooth and Gaming mode each have one switch. A feature that is off loads nothing.
 - **Sound & Bluetooth (optional).** Switch your output and microphone, set their volume and mute, and set each app's volume. Connect or disconnect headphones you've already paired in Windows. AirPods and Beats show left, right and case battery; Flick listens for it only while the Sound panel or page is open, or for a minute after they connect. No drivers, admin rights or background service.

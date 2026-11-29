@@ -4,7 +4,7 @@
              xmlns:components="clr-namespace:LocalClip.App.Views.Components"
              xmlns:services="clr-namespace:LocalClip.App.Services"
              Focusable="True" IsTabStop="True" Cursor="Hand" Background="Transparent"
-             FocusVisualStyle="{StaticResource Flick.FocusVisual.Card}"
+             FocusVisualStyle="{StaticResource Flick.FocusVisual.ClipCard}"
              AutomationProperties.Name="{Binding AccessibleName}">
     <!-- Spec 5.2 shelf card: 16:9 still with hover scrub, duration badge, star, Ready chip
          and the horizon band as export progress. 1 px strokes, no effects (spec 6.3). -->
@@ -33,8 +33,10 @@
     </UserControl.Resources>
     <Grid>
     <!-- Selection: a Hover fill and a 1 px BorderStrong stroke around the whole card. Keyboard
-         focus keeps the only accent ring (Flick.FocusVisual.Card), so the two never double up. -->
-    <Border x:Name="SelectionChrome" Margin="-4" CornerRadius="16" BorderThickness="1" IsHitTestVisible="False"
+         focus keeps the only accent ring (Flick.FocusVisual.ClipCard), so the two never double up.
+         It reaches 6 px past the still and 10 px below the caption so the text never sits on its edge;
+         with the shelf's 16 px gutter, two selected neighbours still keep 4 px apart. -->
+    <Border x:Name="SelectionChrome" Margin="-6,-6,-6,-10" CornerRadius="18" BorderThickness="1" IsHitTestVisible="False"
             Background="Transparent" BorderBrush="Transparent"/>
     <StackPanel>
         <Grid x:Name="ThumbOuter">

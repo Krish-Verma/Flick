@@ -184,10 +184,12 @@ public partial class SoundPage : SettingsPage
             var button = new Button
             {
                 Content = device.IsConnected ? "Disconnect" : "Connect",
-                Style = device.IsConnected ? (Style)FindResource("Flick.Button.Subtle") : null,
                 Tag = device,
                 IsEnabled = !busy,
             };
+            // Only set a style when one is wanted: a local Style of null hides the theme's
+            // implicit Button style and draws the unstyled system button.
+            if (device.IsConnected) button.Style = (Style)FindResource("Flick.Button.Subtle");
             AutomationPropertiesHelper.SetName(button, (device.IsConnected ? "Disconnect " : "Connect ") + device.Name);
             button.Click += Connection_Click;
             row.Content = button;

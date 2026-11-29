@@ -1,4 +1,4 @@
-Flick 1.1.0-preview.2 — UNRELEASED UNSIGNED preview
+Flick 1.1.0-preview.3 — UNRELEASED UNSIGNED preview
 
 THIS BUILD IS AN UNQUALIFIED DEVELOPMENT CANDIDATE:
 - Targets Windows 11 with a 64-bit x86-64 CPU and working Direct3D 11 graphics.

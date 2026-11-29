@@ -1,6 +1,6 @@
 # Flick — lightweight gameplay clipping for Windows
 
-**Latest download: [Flick 1.1 Preview 2 — UNSIGNED Sound & Gaming Preview](https://github.com/Krish-Verma/Flick/releases/tag/v1.1.0-preview.2).** See [software updates](docs/SOFTWARE-UPDATES.md) for the one-time upgrade from older builds.
+**Latest download: [Flick 1.1 Preview 3 — UNSIGNED Sound & Gaming Preview](https://github.com/Krish-Verma/Flick/releases/tag/v1.1.0-preview.3).** See [software updates](docs/SOFTWARE-UPDATES.md) for the one-time upgrade from older builds.
 
 
 Flick is a Windows-native game clipper for capturing the last 15–120 seconds, trimming a clip without altering its original file, and exporting an MP4 suitable for sharing. The product is designed to be free, offline-first and open source, without accounts, telemetry, forced uploads or a heavyweight permanent gaming overlay.
@@ -9,7 +9,7 @@ Flick is a Windows-native game clipper for capturing the last 15–120 seconds, 
 
 ## Features
 
-The **Flick 1.1 redesign** ships in the unsigned **v1.1.0-preview.2** preview. It is implemented and CI-tested, but physical gameplay, GPU, audio-device and Discord acceptance is still pending, and AMD/Intel hardware export and stream copy are untested on real hardware. The older 1.0.x previews described below do not contain it.
+The **Flick 1.1 redesign** ships in the unsigned **v1.1.0-preview.3** preview. It is implemented and CI-tested, but physical gameplay, GPU, audio-device and Discord acceptance is still pending, and AMD/Intel hardware export and stream copy are untested on real hardware. The older 1.0.x previews described below do not contain it.
 
 - **Replay you control.** Keep the last 15–120 seconds (default 30) in a bounded buffer via a separate libobs capture worker, with automatic NVIDIA/AMD/Intel H.264 selection and an optional CPU fallback. Replay is **off** when you open Flick; it starts by itself only through automatic replay for games or the Keep replay ready in the background option when Flick launches into the tray. Global shortcuts save a clip and start or stop replay.
 - **Zero-setup game detection and automatic replay (opt-in).** When you turn it on in first-run setup or Settings → Games, Flick recognises games from its built-in list or from Steam, Epic, Riot, Battle.net, EA, Ubisoft and Xbox library folders, checking only the foreground window every 3 seconds. Replay starts with the game and stops when it exits. You can ignore a game, add one Flick missed, and give a game its own quality, length and microphone setting.
@@ -49,9 +49,9 @@ Keep the entire bundled OBS and FFmpeg runtime with the application. Self-contai
 
 ## Download Flick for Windows
 
-**[Current public latest — Flick 1.1.0 Preview 2 (UNSIGNED)](https://github.com/Krish-Verma/Flick/releases/tag/v1.1.0-preview.2)**
+**[Current public latest — Flick 1.1.0 Preview 3 (UNSIGNED)](https://github.com/Krish-Verma/Flick/releases/tag/v1.1.0-preview.3)**
 
-**[Download Flick-Setup.exe](https://github.com/Krish-Verma/Flick/releases/download/v1.1.0-preview.2/Flick-Setup.exe)**
+**[Download Flick-Setup.exe](https://github.com/Krish-Verma/Flick/releases/download/v1.1.0-preview.3/Flick-Setup.exe)**
 
 Run Setup to install Flick for your Windows account, with a Start Menu shortcut and optional desktop shortcut. The package includes .NET, OBS and FFmpeg. Windows may block this unsigned preview; it has no verified publisher identity. Check SHA-256 against the release's SHA256SUMS.txt. Trusted signing and fresh physical GPU/CPU acceptance remain pending.
 
@@ -60,7 +60,7 @@ Installed 1.0.4 and 1.0.5 previews can use the in-app updater. Versions 1.0.3 an
 ## Run or install
 
 1. **Flick-Setup.exe** installs under **%LOCALAPPDATA%\Programs\Flick**, registers Flick in Windows Installed Apps and needs no administrator access.
-2. **[Flick-v1.1.0-win-x64.zip](https://github.com/Krish-Verma/Flick/releases/download/v1.1.0-preview.2/Flick-v1.1.0-win-x64.zip)** runs as a portable copy. Extract the entire folder before launching Flick.exe; keep the packaged runtime files together. Portable copies link to Releases for manual folder replacement after quitting Flick.
+2. **[Flick-v1.1.0-win-x64.zip](https://github.com/Krish-Verma/Flick/releases/download/v1.1.0-preview.3/Flick-v1.1.0-win-x64.zip)** runs as a portable copy. Extract the entire folder before launching Flick.exe; keep the packaged runtime files together. Portable copies link to Releases for manual folder replacement after quitting Flick.
 
 Flick saves settings, indexes and thumbnail cache under the **legacy %LOCALAPPDATA%\LocalClip** path for compatibility with previous builds. Default original videos are in your Videos/LocalClip/Originals folder (or a user-selected folder). The new program directory is **different**: an ordinary uninstall removes program files, not your recordings or legacy profile data. **Do not run older LocalClip uninstall.ps1 scripts:** those previously removed the whole legacy data directory.
 

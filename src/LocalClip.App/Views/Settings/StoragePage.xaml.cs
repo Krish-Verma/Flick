@@ -107,6 +107,8 @@ public partial class StoragePage : SettingsPage
             : StoragePresentation.LinkedFoldersSummary(folders.Count, clips.Count(clip => clip.IsImported));
         TxtImportStatus.Text = vm.ImportStatusText;
         BtnCancelScan.Visibility = vm.IsImporting ? Visibility.Visible : Visibility.Collapsed;
+        ImportStatusRow.Visibility = vm.IsImporting || !string.IsNullOrWhiteSpace(vm.ImportStatusText)
+            ? Visibility.Visible : Visibility.Collapsed;
         BtnAddFolder.IsEnabled = !vm.IsImporting;
     }
 

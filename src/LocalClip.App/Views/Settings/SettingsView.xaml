@@ -19,8 +19,9 @@
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- Section list (prototype .nav): fixed; only the page scrolls. -->
-        <DockPanel Grid.Column="0" Margin="12,20,12,20" LastChildFill="False">
+        <!-- Section list (prototype .nav): fixed beside the page. It scrolls on its own only when the
+             window is too short for every section (the 480 px minimum with the Sound section shown). -->
+        <DockPanel Grid.Column="0" Margin="12,20,12,20" LastChildFill="True">
             <Button x:Name="BtnSettingsBack" DockPanel.Dock="Top" Style="{StaticResource Flick.Button.Subtle}"
                     HorizontalAlignment="Left" Padding="8,0,12,0" Margin="0,0,0,12" Click="Back_Click"
                     ToolTip="Back to clips (Esc)" AutomationProperties.Name="Back to clips">
@@ -29,7 +30,9 @@
                     <TextBlock Text="Clips"/>
                 </StackPanel>
             </Button>
-            <StackPanel x:Name="SettingsNavigation" DockPanel.Dock="Top" AutomationProperties.Name="Settings sections"
+            <ScrollViewer x:Name="SettingsNavigationScroll" Focusable="False" Margin="0,0,-12,0" Padding="0,0,12,0"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="SettingsNavigation" VerticalAlignment="Top" AutomationProperties.Name="Settings sections"
                         KeyboardNavigation.DirectionalNavigation="Cycle">
                 <RadioButton x:Name="NavRecording" Tag="Recording" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
@@ -92,6 +95,7 @@
                     </StackPanel>
                 </RadioButton>
             </StackPanel>
+            </ScrollViewer>
         </DockPanel>
 
         <ScrollViewer x:Name="SettingsScroll" Grid.Column="1" Focusable="False"

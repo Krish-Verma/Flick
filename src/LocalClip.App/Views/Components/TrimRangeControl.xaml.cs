@@ -34,7 +34,12 @@ public partial class TrimRangeControl : UserControl
 {
     public static readonly DependencyProperty HintTextProperty = DependencyProperty.Register(
         nameof(HintText), typeof(string), typeof(TrimRangeControl),
-        new PropertyMetadata("", (d, e) => ((TrimRangeControl)d).KeysHint.Text = e.NewValue as string ?? ""));
+        new PropertyMetadata("", (d, e) =>
+        {
+            var control = (TrimRangeControl)d;
+            control.KeysHint.Text = e.NewValue as string ?? "";
+            control.FitKeysHint();
+        }));
 
     private const double MarkerTarget = 16;
     private double _duration;
@@ -77,6 +82,21 @@ public partial class TrimRangeControl : UserControl
     {
         InitializeComponent();
         SetRange(0, 0, 0);
+        TrimValuesRow.SizeChanged += (_, _) => FitKeysHint();
+    }
+
+    /// <summary>
+    /// The keyboard hint is a nicety: when the row is too narrow for all of it (the window minimum),
+    /// hide it rather than show a lone "…" or half a shortcut list.
+    /// </summary>
+    private void FitKeysHint()
+    {
+        var hint = KeysHint;
+        if (string.IsNullOrEmpty(hint.Text)) return;
+        hint.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double available = TrimValuesRow.ColumnDefinitions[6].ActualWidth - hint.Margin.Left - hint.Margin.Right;
+        hint.Visibility = hint.DesiredSize.Width - hint.Margin.Left - hint.Margin.Right <= available + 0.5
+            ? Visibility.Visible : Visibility.Hidden;
     }
 
     public void SetRange(double duration, double start, double end)
