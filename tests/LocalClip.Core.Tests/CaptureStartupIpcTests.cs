@@ -125,8 +125,9 @@ public sealed class CaptureStartupIpcTests
         await verified.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
         // Enter the actual guarded-send operation with the process already
         // selected by the outer check: deterministic OS-exit race coverage.
+        // Reflection passes every parameter, including the optional saveId (null: not a save).
         var send = (Task<IpcResponse>)typeof(CaptureHostClient).GetMethod("SendCommandCoreAsync", hidden)!.Invoke(client,
-            ["start_capture", CaptureHostClient.CreateStartParameters(Settings(fixture.Root), Monitor), 60000, verified])!;
+            ["start_capture", CaptureHostClient.CreateStartParameters(Settings(fixture.Root), Monitor), 60000, verified, null])!;
         var failure = await Assert.ThrowsAsync<IOException>(() => send);
         Assert.Contains("verified capture helper", failure.Message);
         Assert.Equal("get_capabilities", Assert.Single(fixture.Requests()).GetProperty("cmd").GetString());

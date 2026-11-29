@@ -48,10 +48,11 @@ jobs:
           $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
           $counter = $report.SelectSingleNode('/t:TestRun/t:ResultSummary/t:Counters',$ns)
           $cases = @($report.SelectNodes('/t:TestRun/t:Results/t:UnitTestResult',$ns))
-          if ($null -eq $counter -or [int]$counter.total -ne 8 -or [int]$counter.executed -ne 8 -or
-              [int]$counter.passed -ne 8 -or [int]$counter.failed -ne 0 -or [int]$counter.notExecuted -ne 0 -or
-              $cases.Count -ne 8 -or @($cases | Where-Object outcome -ne 'Passed').Count -ne 0) {
-            throw 'Exactly eight real media tests must execute and pass; skipped tests are not acceptance.'
+          # Nine: main's eight plus the keyframe stream-copy test (Flick 1.1 export fast path).
+          if ($null -eq $counter -or [int]$counter.total -ne 9 -or [int]$counter.executed -ne 9 -or
+              [int]$counter.passed -ne 9 -or [int]$counter.failed -ne 0 -or [int]$counter.notExecuted -ne 0 -or
+              $cases.Count -ne 9 -or @($cases | Where-Object outcome -ne 'Passed').Count -ne 0) {
+            throw 'Exactly nine real media tests must execute and pass; skipped tests are not acceptance.'
           }
       - name: Record exact FFmpeg build configuration
         if: always()

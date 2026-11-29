@@ -510,9 +510,12 @@ internal static class SettingsInstantApplyAssertions
         Assert.True(Find<StorageBar>(storage, "UsageBar").IsLoading || fixture.Context.Storage == null);
         Find<CheckBox>(storage, "ChkStorageCap").IsChecked = true;
         Assert.True(fixture.Settings.StorageCapEnabled);
-        Find<Slider>(storage, "SldCapGb").Value = 247;
+        // No drive size in this fixture, so the slider tops out at the 200 GB default cap;
+        // 147 snaps to the 10 GB step.
+        Assert.Equal(200, Find<Slider>(storage, "SldCapGb").Maximum);
+        Find<Slider>(storage, "SldCapGb").Value = 147;
         Assert.True(Wait(storage.CommitCapAsync()));
-        Assert.Equal(250, fixture.Settings.StorageCapGb);
+        Assert.Equal(150, fixture.Settings.StorageCapGb);
         string newClips = Path.Combine(fixture.Directory, "NewClips");
         Assert.True(storage.ChangeFolder(originals: true, newClips));
         Assert.Equal(newClips, fixture.Settings.OriginalsFolder);
@@ -659,7 +662,10 @@ internal static class SettingsInstantApplyAssertions
         PumpUntil(() => applied == 1);
         Assert.True(fixture.Settings.StorageCapEnabled);
         Assert.Equal(200, fixture.Settings.StorageCapGb);
-        // Raising the limit removes nothing: no question, it just applies.
+        // Raising the limit removes nothing: no question, it just applies. This fixture has no
+        // StorageService, so give the slider the range a measured 1 TB drive gets
+        // (StoragePresentation.CapMaximumGb); unmeasured, it stops at the current 200 GB cap.
+        Find<Slider>(storage, "SldCapGb").Maximum = StoragePresentation.CapMaximumGb(1000L * 1024 * 1024 * 1024, 200);
         Find<Slider>(storage, "SldCapGb").Value = 400;
         Assert.True(Wait(storage.CommitCapAsync()));
         Assert.Equal(400, fixture.Settings.StorageCapGb);
