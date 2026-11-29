@@ -573,7 +573,8 @@ internal static class SettingsInstantApplyAssertions
             page.Measure(new Size(680, 4000));
             page.Arrange(new Rect(0, 0, 680, 4000));
             page.UpdateLayout();
-            var rows = Descendants<SettingRow>(page).Where(row => row.IsVisible).ToList();
+            // The view is never shown in a window, so IsVisible is false; use Visibility up the tree.
+            var rows = Descendants<SettingRow>(page).Where(row => IsShownWithin(row, page)).ToList();
             Assert.NotEmpty(rows);
             foreach (var row in rows)
             {
@@ -789,7 +790,9 @@ internal static class SettingsInstantApplyAssertions
         Assert.Equal("Saved webhook can't be read on this PC. Paste it again.", row.Error);
         var box = Find<PasswordBox>(sharing, "TxtWebhookUrl");
         Assert.Equal("", box.Password);
-        box.RaiseEvent(new RoutedEventArgs(UIElement.LostKeyboardFocusEvent)); // Leaving the empty box.
+        // Leaving the empty box (LostKeyboardFocus handlers take KeyboardFocusChangedEventArgs).
+        box.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, Environment.TickCount, box, null)
+            { RoutedEvent = UIElement.LostKeyboardFocusEvent });
         Assert.Equal("other-pc-secret", fixture.Settings.MaskedWebhookUrl);
         Assert.True(fixture.Settings.EnableDiscordWebhook);
         Assert.False(fixture.Service.HasPendingSave);
@@ -841,6 +844,17 @@ internal static class SettingsInstantApplyAssertions
     {
         PumpUntil(() => task.IsCompleted);
         return task.GetAwaiter().GetResult();
+    }
+
+    /// <summary>True when the element and every visual ancestor up to <paramref name="root"/> are Visible.</summary>
+    private static bool IsShownWithin(DependencyObject element, DependencyObject root)
+    {
+        for (var current = element; current != null; current = System.Windows.Media.VisualTreeHelper.GetParent(current))
+        {
+            if (current is UIElement { Visibility: not Visibility.Visible }) return false;
+            if (ReferenceEquals(current, root)) return true;
+        }
+        return false;
     }
 
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
