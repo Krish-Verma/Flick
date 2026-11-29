@@ -105,6 +105,46 @@ public static class RewindRules
     }
 
     /// <summary>
+    /// Names a snapshot's probed audio tracks from the capture host's track list and gives them
+    /// the default mix, exactly as Keep selection will register them, so the Rewind card's Audio
+    /// section starts where the kept clip would.
+    /// </summary>
+    public static void NameSnapshotTracks(List<Models.AudioTrackInfo> tracks, IReadOnlyList<string>? names)
+    {
+        ArgumentNullException.ThrowIfNull(tracks);
+        if (names?.Count != tracks.Count) return;
+        for (int i = 0; i < names.Count; i++)
+        {
+            if (string.IsNullOrWhiteSpace(names[i])) continue;
+            tracks[i].Name = names[i];
+            tracks[i].Role = Audio.AudioTrackRoles.FromNativeName(names[i]);
+        }
+        Audio.AudioTrackRoles.Reset(new Models.ClipMetadata { AudioTracks = tracks });
+    }
+
+    /// <summary>
+    /// Carries the mute and volume chosen in Rewind onto the kept clip's tracks, matched by track
+    /// index (the copy maps every stream, so indexes line up). True when anything changed.
+    /// </summary>
+    public static bool CarryMix(IEnumerable<Models.AudioTrackInfo>? chosen, IEnumerable<Models.AudioTrackInfo> kept)
+    {
+        ArgumentNullException.ThrowIfNull(kept);
+        if (chosen == null) return false;
+        var byIndex = chosen.GroupBy(track => track.TrackIndex).ToDictionary(group => group.Key, group => group.First());
+        bool changed = false;
+        foreach (var track in kept)
+        {
+            if (!byIndex.TryGetValue(track.TrackIndex, out var choice)) continue;
+            double gain = double.IsFinite(choice.Gain) ? Math.Clamp(choice.Gain, 0, 2) : track.Gain;
+            if (track.IsMuted == choice.IsMuted && track.Gain.Equals(gain)) continue;
+            track.IsMuted = choice.IsMuted;
+            track.Gain = gain;
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>
     /// Stream-copy trim into Matroska: every stream (all audio tracks) copied, no re-encode.
     /// Input seeking starts the copy on the key frame at or before <paramref name="start"/>.
     /// The output format is explicit because the caller writes to a temporary name first.

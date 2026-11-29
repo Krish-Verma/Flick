@@ -333,4 +333,44 @@ public class RewindRulesTests
         var id = Guid.Parse("0123456789abcdef0123456789abcdef");
         Assert.Equal("Flick_clip_20261128_210000_0123456789abcdef0123456789abcdef.mkv", RewindRules.OriginalFileName(Now, id));
     }
+
+    private static List<Models.AudioTrackInfo> Tracks(int count) =>
+        Enumerable.Range(0, count).Select(i => new Models.AudioTrackInfo { TrackIndex = i, StreamIndex = i + 1, Gain = 0.3, IsMuted = true }).ToList();
+
+    [Fact]
+    public void SnapshotTracksGetTheNamesAndDefaultMixKeepWillRegister()
+    {
+        var tracks = Tracks(2);
+        RewindRules.NameSnapshotTracks(tracks, ["Game Audio (process tree)", "Microphone"]);
+        Assert.Equal(["Game Audio (process tree)", "Microphone"], tracks.Select(track => track.Name));
+        Assert.Equal([Audio.AudioTrackRole.Game, Audio.AudioTrackRole.Microphone], tracks.Select(track => track.Role));
+        Assert.All(tracks, track => Assert.Equal(1, track.Gain));
+        Assert.All(tracks, track => Assert.False(track.IsMuted));
+
+        // A track list that doesn't match the probe is not guessed at.
+        var unmatched = Tracks(3);
+        RewindRules.NameSnapshotTracks(unmatched, ["Game"]);
+        Assert.All(unmatched, track => Assert.Equal("", track.Name));
+    }
+
+    [Fact]
+    public void KeepCarriesTheRewindMixByTrackIndex()
+    {
+        var chosen = Tracks(2);
+        chosen[0].IsMuted = false; chosen[0].Gain = 1.5;
+        chosen[1].IsMuted = true; chosen[1].Gain = 0.8;
+        var kept = Tracks(3);
+        kept.ForEach(track => { track.IsMuted = false; track.Gain = 1; });
+
+        Assert.True(RewindRules.CarryMix(chosen, kept));
+        Assert.Equal((false, 1.5), (kept[0].IsMuted, kept[0].Gain));
+        Assert.Equal((true, 0.8), (kept[1].IsMuted, kept[1].Gain));
+        Assert.Equal((false, 1.0), (kept[2].IsMuted, kept[2].Gain)); // No choice for this index: untouched.
+        Assert.False(RewindRules.CarryMix(chosen, kept)); // Already applied.
+        Assert.False(RewindRules.CarryMix(null, kept));
+
+        chosen[1].Gain = 5; // AudioTrackInfo clamps to the slider's range.
+        Assert.True(RewindRules.CarryMix(chosen, kept));
+        Assert.Equal(2, kept[1].Gain);
+    }
 }

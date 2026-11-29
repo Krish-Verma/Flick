@@ -91,12 +91,22 @@ internal static partial class Program
             Fps = 60, Width = 1920, Height = 1080, GameName = FixtureLibrary.Valorant
         };
         clip.ApplyAvailabilityObservation(snapshot, true);
-        var info = new ReplaySavedInfo("rewind_render", snapshot, ["Game", "Microphone"], FixtureLibrary.ValorantExe, FixtureLibrary.Valorant, IsTemp: true);
+        var info = new ReplaySavedInfo("rewind_render", snapshot, ["Game Audio (process tree)", "Microphone"], FixtureLibrary.ValorantExe,
+            FixtureLibrary.Valorant, IsTemp: true);
+        // The tracks a probe of the snapshot finds, named the way production names them.
+        clip.AudioTracks = new()
+        {
+            new AudioTrackInfo { StreamIndex = 1, TrackIndex = 0, Codec = "aac" },
+            new AudioTrackInfo { StreamIndex = 2, TrackIndex = 1, Codec = "aac" },
+        };
+        LocalClip.Core.Rules.RewindRules.NameSnapshotTracks(clip.AudioTracks, info.Tracks);
+        clip.AudioTracks[0].Name = "Game"; // Short labels, as on the library fixtures' tracks.
+        clip.AudioTracks[1].Gain = .8;
         h.Call("OpenRewindNow", new RewindSession(info, clip, FixtureLibrary.Valorant));
         Require(model.IsRewind, "Rewind mode did not open.");
         RenderEditor(h, "228-editor-rewind.png", WideWidth, WideHeight,
-            "Rewind mode: header 'Rewind · last 2:00' with Discard and Keep selection, a plain track (snapshots have no filmstrip), and the Rewind card " +
-            "(length, selection) in place of Share, Audio and Details.", filmstrip: false);
+            "Rewind mode: header 'Rewind · last 2:00' with Discard and Keep selection, a plain track (snapshots have no filmstrip), the Rewind card " +
+            "(length, selection) and its Audio section (Game and Microphone mute and volume for the kept clip's export) in place of Share and Details.", filmstrip: false);
 
         // Leaving Rewind discards with Undo (R2): the shelf shows "Rewind discarded" · Undo.
         h.Call("ShowShelf");

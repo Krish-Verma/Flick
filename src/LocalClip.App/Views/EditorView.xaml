@@ -28,6 +28,8 @@
             <Setter Property="TextAlignment" Value="Right"/>
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
             <Setter Property="TextWrapping" Value="NoWrap"/>
+            <!-- One line with an ellipsis; the tooltip shows the whole value (File sets the full path). -->
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             <Setter Property="Margin" Value="0,0,0,6"/>
         </Style>
         <!-- A small subtle action in a section header ("Details", "Reset"). -->
@@ -97,6 +99,33 @@
                       Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}"
                       ToolTip="Decode six frames now when no hover-scrub strip exists yet"/>
         </ContextMenu>
+        <!-- One audio track: name, mute, export volume (clip Audio section and the Rewind card). -->
+        <DataTemplate x:Key="Editor.AudioTrackRow">
+            <Grid x:Name="TrackRow" MinHeight="36">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="72"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="40"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TrackName" Text="{Binding Name}" FontSize="{StaticResource Flick.FontSize.Control}" FontWeight="SemiBold"
+                           Foreground="{DynamicResource Flick.Brush.Text1}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                           ToolTip="{Binding Role, StringFormat=Role: {0}}"/>
+                <ToggleButton Grid.Column="1" Style="{StaticResource Editor.MuteToggle}" IsChecked="{Binding IsMuted, Mode=TwoWay}" Margin="4,0"
+                              AutomationProperties.Name="{Binding Name, StringFormat=Mute {0}}" ToolTip="Mute in the export"/>
+                <Slider x:Name="TrackGain" Grid.Column="2" Minimum="0" Maximum="2" Style="{StaticResource Flick.Slider}" VerticalAlignment="Center"
+                        Value="{Binding Gain, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="4,0,8,0"
+                        AutomationProperties.Name="{Binding Name, StringFormat={}{0} export volume}"/>
+                <TextBlock Grid.Column="3" Text="{Binding Gain, StringFormat='{}{0:P0}'}" Style="{StaticResource Flick.Text.NumericCaption}"
+                           TextAlignment="Right" VerticalAlignment="Center"/>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsMuted}" Value="True">
+                    <Setter TargetName="TrackName" Property="Opacity" Value=".45"/>
+                    <Setter TargetName="TrackGain" Property="Opacity" Value=".45"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
     </UserControl.Resources>
 
     <Grid x:Name="ClipEditorPanel" Margin="24,12,24,24" Background="Transparent">
@@ -298,13 +327,20 @@
                         <Border x:Name="SharePanel" Padding="16" Visibility="{Binding IsClipMode, Converter={StaticResource BoolToVis}}">
                             <StackPanel>
                                 <TextBlock Text="Share" Style="{StaticResource Editor.SectionTitle}" Margin="0,0,0,12"/>
+                                <!-- Five segments in a 320 px panel: natural widths plus an equal share of the
+                                     rest, so "Custom" never clips the way a uniform grid cell did. -->
                                 <ListBox x:Name="ExportCapChoices" Style="{StaticResource Flick.Segmented.Fill}" SelectionChanged="ExportCap_SelectionChanged"
                                          AutomationProperties.Name="Export size limit" ToolTip="Maximum MP4 size in decimal MB">
-                                    <ListBoxItem Content="10 MB" Tag="10" Padding="4,0"/>
-                                    <ListBoxItem Content="20 MB" Tag="20" Padding="4,0"/>
-                                    <ListBoxItem Content="50 MB" Tag="50" Padding="4,0"/>
-                                    <ListBoxItem Content="100 MB" Tag="100" Padding="4,0"/>
-                                    <ListBoxItem Content="Custom" Tag="Custom" Padding="4,0"/>
+                                    <ListBox.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <components:SegmentFillPanel/>
+                                        </ItemsPanelTemplate>
+                                    </ListBox.ItemsPanel>
+                                    <ListBoxItem Content="10 MB" Tag="10" Padding="2,0"/>
+                                    <ListBoxItem Content="20 MB" Tag="20" Padding="2,0"/>
+                                    <ListBoxItem Content="50 MB" Tag="50" Padding="2,0"/>
+                                    <ListBoxItem Content="100 MB" Tag="100" Padding="2,0"/>
+                                    <ListBoxItem Content="Custom" Tag="Custom" Padding="2,0"/>
                                 </ListBox>
                                 <StackPanel x:Name="CustomCapPanel" Orientation="Horizontal" Margin="0,8,0,0" Visibility="Collapsed">
                                     <TextBox x:Name="TxtCustomMb" Width="72" Style="{StaticResource Flick.TextBox}" Text="20" Typography.NumeralAlignment="Tabular"
@@ -460,35 +496,8 @@
                                             IsEnabled="{Binding Main.CanEditClip}" ToolTip="Restore the default export mix"/>
                                 </Grid>
                                 <ItemsControl x:Name="AudioTrackList" ItemsSource="{Binding Main.SelectedClip.AudioTracks}" IsEnabled="{Binding Main.CanEditClip}"
+                                              ItemTemplate="{StaticResource Editor.AudioTrackRow}"
                                               ToolTip="Changes the exported mix; the original stays unchanged.">
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <Grid x:Name="TrackRow" MinHeight="36">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="72"/>
-                                                    <ColumnDefinition Width="Auto"/>
-                                                    <ColumnDefinition Width="*"/>
-                                                    <ColumnDefinition Width="40"/>
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock x:Name="TrackName" Text="{Binding Name}" FontSize="{StaticResource Flick.FontSize.Control}" FontWeight="SemiBold"
-                                                           Foreground="{DynamicResource Flick.Brush.Text1}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                                                           ToolTip="{Binding Role, StringFormat=Role: {0}}"/>
-                                                <ToggleButton Grid.Column="1" Style="{StaticResource Editor.MuteToggle}" IsChecked="{Binding IsMuted, Mode=TwoWay}" Margin="4,0"
-                                                              AutomationProperties.Name="{Binding Name, StringFormat=Mute {0}}" ToolTip="Mute in the export"/>
-                                                <Slider x:Name="TrackGain" Grid.Column="2" Minimum="0" Maximum="2" Style="{StaticResource Flick.Slider}" VerticalAlignment="Center"
-                                                        Value="{Binding Gain, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Margin="4,0,8,0"
-                                                        AutomationProperties.Name="{Binding Name, StringFormat={}{0} export volume}"/>
-                                                <TextBlock Grid.Column="3" Text="{Binding Gain, StringFormat='{}{0:P0}'}" Style="{StaticResource Flick.Text.NumericCaption}"
-                                                           TextAlignment="Right" VerticalAlignment="Center"/>
-                                            </Grid>
-                                            <DataTemplate.Triggers>
-                                                <DataTrigger Binding="{Binding IsMuted}" Value="True">
-                                                    <Setter TargetName="TrackName" Property="Opacity" Value=".45"/>
-                                                    <Setter TargetName="TrackGain" Property="Opacity" Value=".45"/>
-                                                </DataTrigger>
-                                            </DataTemplate.Triggers>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                                 <TextBlock x:Name="TxtNoAudio" Text="This clip has no audio tracks." Style="{StaticResource Flick.Text.Caption}" Visibility="Collapsed"/>
                                 <Button x:Name="BtnAudioMixPreview" Style="{StaticResource Flick.Button.Subtle}" Padding="8,0" Margin="-8,4,0,0" HorizontalAlignment="Left"
@@ -596,6 +605,28 @@
                                            TextWrapping="Wrap" Margin="0,10,0,0"/>
                                 <TextBlock x:Name="TxtRewindBusy" Text="Keeping selection…" Style="{StaticResource Flick.Text.Caption}" Foreground="{DynamicResource Flick.Brush.Accent}"
                                            Margin="0,10,0,0" Visibility="{Binding IsKeepingRewind, Converter={StaticResource BoolToVis}}" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Rewind audio: per-track mute and volume, carried onto the kept clip's export mix. -->
+                        <Border x:Name="RewindAudioPanel" Style="{StaticResource Editor.Section}" Visibility="{Binding IsRewind, Converter={StaticResource BoolToVis}}">
+                            <StackPanel>
+                                <TextBlock Text="Audio" Style="{StaticResource Editor.SectionTitle}" Margin="0,0,0,8"/>
+                                <ItemsControl x:Name="RewindAudioTrackList" ItemsSource="{Binding Rewind.Clip.AudioTracks}"
+                                              ItemTemplate="{StaticResource Editor.AudioTrackRow}" IsEnabled="{Binding CanDecideRewind}"
+                                              ToolTip="Changes the kept clip's export mix; the recording stays unchanged."/>
+                                <TextBlock x:Name="TxtRewindAudioNote" TextWrapping="Wrap" Margin="0,6,0,0">
+                                    <TextBlock.Style>
+                                        <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}">
+                                            <Setter Property="Text" Value="The kept clip exports with this mix."/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Rewind.Clip.AudioTracks.Count}" Value="0">
+                                                    <Setter Property="Text" Value="This snapshot has no audio tracks."/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
                             </StackPanel>
                         </Border>
                     </StackPanel>

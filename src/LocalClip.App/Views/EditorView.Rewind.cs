@@ -6,8 +6,9 @@ namespace LocalClip.App.Views;
 
 /// <summary>
 /// Rewind mode (spec 5.3): the editor plays a temporary snapshot of the live buffer. The header
-/// reads "Rewind · last m:ss" with Keep selection and Discard; Share, Audio and Details give way
-/// to a Rewind card, because the snapshot is not a clip until it is kept. Leaving any way but
+/// reads "Rewind · last m:ss" with Keep selection and Discard; Share and Details give way to a
+/// Rewind card, because the snapshot is not a clip until it is kept. Its Audio section edits the
+/// snapshot's mix in memory, and Keep carries it onto the kept clip. Leaving any way but
 /// Keep (Discard, Esc, Back, another view) discards the snapshot with an Undo in the shell.
 /// </summary>
 public partial class EditorView

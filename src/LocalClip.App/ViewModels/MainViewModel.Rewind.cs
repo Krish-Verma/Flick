@@ -136,16 +136,21 @@ public partial class MainViewModel
             TrimStartSeconds = 0,
             TrimEndSeconds = probe.DurationSeconds,
         };
+        // Named with the default mix as Keep will register them; the Rewind card edits this mix.
+        RewindRules.NameSnapshotTracks(probe.AudioTracks, info.Tracks);
+        clip.AudioTracks = probe.AudioTracks;
         clip.ApplyAvailabilityObservation(path, true);
         return clip;
     }
 
     /// <summary>
     /// "Keep selection": stream-copies the selection into the originals folder, registers it as a
-    /// normal clip (title rules, game name), selects it and deletes the snapshot.
+    /// normal clip (title rules, game name) with the audio mix chosen in Rewind, selects it and
+    /// deletes the snapshot.
     /// </summary>
     public async Task<ClipMetadata> KeepRewindSelectionAsync(ReplaySavedInfo info, string targetName,
-        double snapshotSeconds, double start, double end, CancellationToken cancellationToken = default)
+        double snapshotSeconds, double start, double end, CancellationToken cancellationToken = default,
+        IReadOnlyList<AudioTrackInfo>? audioMix = null)
     {
         ArgumentNullException.ThrowIfNull(info);
         var (from, duration) = RewindRules.KeepRange(snapshotSeconds, start, end);
@@ -175,6 +180,7 @@ public partial class MainViewModel
         }
         clip.ApplyAvailabilityObservation(output, true);
         ApplyKeptClipTrim(clip, output, duration);
+        ApplyKeptClipMix(clip, output, audioMix);
         ApplySavedClipMetadata(clip, output, _pendingRewindRequestedUtc, 0, info, takeMarkers: false);
         ReloadClips();
         SelectedClip = FilteredClips.FirstOrDefault(c => c.Id == clip.Id) ?? clip;
@@ -203,6 +209,14 @@ public partial class MainViewModel
                 clip.NotifyOrganizationChanged();
         }
         catch (Exception error) { Debug.WriteLine("[Flick] Kept selection trim not applied: " + error.Message); }
+    }
+
+    /// <summary>The mute and volume chosen in Rewind become the kept clip's export mix.</summary>
+    private void ApplyKeptClipMix(ClipMetadata clip, string path, IReadOnlyList<AudioTrackInfo>? audioMix)
+    {
+        if (audioMix == null || audioMix.Count == 0) return;
+        try { _storage.TryUpdateExistingClip(clip, path, "", current => RewindRules.CarryMix(audioMix, current.AudioTracks)); }
+        catch (Exception error) { Debug.WriteLine("[Flick] Kept selection audio mix not applied: " + error.Message); }
     }
 
     /// <summary>"Discard": deletes the snapshot file (best effort; the startup sweep retries).</summary>

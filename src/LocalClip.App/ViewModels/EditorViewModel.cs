@@ -103,7 +103,8 @@ public sealed class EditorViewModel : INotifyPropertyChanged, IDisposable
         IsKeepingRewind = true;
         try
         {
-            var clip = await _main.KeepRewindSelectionAsync(session.Info, session.TargetName, session.Seconds, start, end);
+            var clip = await _main.KeepRewindSelectionAsync(session.Info, session.TargetName, session.Seconds, start, end,
+                audioMix: session.Clip.AudioTracks);
             if (ReferenceEquals(_rewind, session))
             {
                 _rewind = null;

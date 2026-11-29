@@ -67,7 +67,10 @@ internal static partial class Program
             for (int index = 0; index < specs.Length; index++)
             {
                 var (title, game, created, seconds) = specs[index];
-                string original = Path.Combine(settings.OriginalsFolder, $"Flick_clip_{created:yyyyMMdd_HHmmss}_{index:D2}.mkv");
+                // The editor's clip has a long imported-style name, so Details shows its ellipsis.
+                string original = Path.Combine(settings.OriginalsFolder, index == 0
+                    ? $"Valorant {created:yyyy.MM.dd - HH.mm.ss}.{index:D2}.DVR - Clutch 1v3 on Haven (imported).mkv"
+                    : $"Flick_clip_{created:yyyyMMdd_HHmmss}_{index:D2}.mkv");
                 File.WriteAllBytes(original, Array.Empty<byte>());
                 string still = Path.Combine(stills, $"still-{index:D2}.png");
                 WriteSyntheticStill(still, index, 320, 180);
