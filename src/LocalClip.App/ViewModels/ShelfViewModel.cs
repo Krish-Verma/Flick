@@ -574,6 +574,7 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         try { await _vm.DeleteClipsAsync(ids); }
         finally
         {
+            await UiThread.On(_dispatcher); // The rows are bound: rebuild them on the UI thread.
             foreach (string id in ids) _pendingDelete.Remove(id);
             if (!_disposed) Rebuild();
         }
@@ -690,17 +691,20 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         try
         {
             string? path = await _vm.ShareService.EnsureShareFileAsync(item.Clip, _vm.TargetSizeMb, progress, _lifetime.Token);
+            await UiThread.On(_dispatcher);
             if (path == null) ShowSnackbar("Couldn't prepare this clip for Discord. Open it to see why.");
             return path;
         }
         catch (OperationCanceledException) { return null; }
         catch (Exception error)
         {
+            await UiThread.On(_dispatcher);
             ShowSnackbar("Couldn't prepare this clip for Discord. " + FirstLine(error.Message));
             return null;
         }
         finally
         {
+            await UiThread.On(_dispatcher);
             item.IsPreparing = false;
             item.RaiseAll();
             if (ReferenceEquals(_vm.SelectedClip, item.Clip)) _vm.RecheckShareReadiness();
@@ -717,11 +721,15 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
             if (!TryGetReady(item, out _) && await PrepareAsync(item) == null) return;
             try
             {
-                if (await _vm.ShareService.CopyForDiscordAsync(item.Clip, _vm.TargetSizeMb, _lifetime.Token))
-                    ShowSnackbar("Copied, paste in Discord");
+                bool copied = await _vm.ShareService.CopyForDiscordAsync(item.Clip, _vm.TargetSizeMb, _lifetime.Token);
+                await UiThread.On(_dispatcher);
+                if (copied) ShowSnackbar("Copied, paste in Discord");
             }
             catch (Exception error) when (error is not OperationCanceledException)
-            { ShowSnackbar("Couldn't copy the file. " + FirstLine(error.Message)); }
+            {
+                await UiThread.On(_dispatcher);
+                ShowSnackbar("Couldn't copy the file. " + FirstLine(error.Message));
+            }
             return;
         }
         var paths = new List<string>();
@@ -731,6 +739,7 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
             if (path != null) paths.Add(path);
         }
         if (paths.Count == 0) return;
+        await UiThread.On(_dispatcher); // The clipboard needs the STA UI thread.
         try
         {
             var files = new System.Collections.Specialized.StringCollection();
@@ -748,6 +757,7 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         int ready = 0;
         foreach (var item in items)
             if (await PrepareAsync(item) != null) ready++;
+        await UiThread.On(_dispatcher);
         if (items.Count > 1) ShowSnackbar(ready == items.Count ? $"{ready} clips ready for Discord" : $"{ready} of {items.Count} clips ready for Discord");
     }
 

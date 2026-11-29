@@ -21,6 +21,12 @@ public readonly struct UiThread : INotifyCompletion
         return new UiThread(owner.Dispatcher);
     }
 
+    public static UiThread On(Dispatcher dispatcher)
+    {
+        ArgumentNullException.ThrowIfNull(dispatcher);
+        return new UiThread(dispatcher);
+    }
+
     public UiThread GetAwaiter() => this;
     public bool IsCompleted => _dispatcher.CheckAccess();
     public void OnCompleted(Action continuation) => _dispatcher.BeginInvoke(continuation);
