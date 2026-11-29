@@ -548,8 +548,12 @@ public sealed class ClipStorage
     /// registry) cannot be written, both are restored in memory and on disk and the error is
     /// thrown. Originals already moved to the Recycle Bin or deleted are not restored, which
     /// is the same contract as <see cref="DeleteClip"/>.
+    /// <para>With <paramref name="recycleOnly"/> (the storage cap, which runs unattended, often
+    /// mid-game) no dialog can appear: only originals the Recycle Bin will really take are handed to
+    /// the shell, without the permanent-delete warning. An original that can't be recycled (no
+    /// Recycle Bin on its drive, the bin turned off or too small) stays put and is reported as failed.</para>
     /// </summary>
-    public ClipDeleteBatch DeleteClips(IEnumerable<string> ids, bool moveToRecycleBin = true)
+    public ClipDeleteBatch DeleteClips(IEnumerable<string> ids, bool moveToRecycleBin = true, bool recycleOnly = false)
     {
         ArgumentNullException.ThrowIfNull(ids);
         var requested = ids.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
@@ -579,9 +583,10 @@ public sealed class ClipStorage
             // 2. The shell operation, with the lock released.
             BeforeBatchFileOperation?.Invoke(marked);
             var onDisk = owned.Where(t => File.Exists(t.Original)).Select(t => t.Original).ToList();
+            if (moveToRecycleBin && recycleOnly) onDisk = onDisk.Where(RecycleBinProbe.WillRecycle).ToList();
             if (onDisk.Count > 0)
             {
-                if (moveToRecycleBin) SendToRecycleBin(onDisk);
+                if (moveToRecycleBin) SendToRecycleBin(onDisk, nukeWarning: !recycleOnly);
                 else foreach (string path in onDisk)
                     try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
             }
@@ -642,7 +647,9 @@ public sealed class ClipStorage
     /// One shell operation for every path (a double-null-terminated list), so a batch is one
     /// Recycle Bin entry set and one undo step. The caller checks which files actually left.
     /// </summary>
-    private static bool SendToRecycleBin(IReadOnlyCollection<string> paths)
+    /// <param name="nukeWarning">Ask before destroying a file the bin can't take. Off only for
+    /// <see cref="DeleteClips"/>' recycle-only mode, whose paths were checked first.</param>
+    private static bool SendToRecycleBin(IReadOnlyCollection<string> paths, bool nukeWarning = true)
     {
         if (paths.Count == 0) return true;
         try
@@ -652,7 +659,7 @@ public sealed class ClipStorage
                 wFunc = FoDelete,
                 pFrom = string.Join('\0', paths) + '\0' + '\0',
                 fFlags = (short)(FofAllowUndo | FofNoConfirmation | FofNoErrorUi |
-                                 FofSilent | FofWantNukeWarning)
+                                 FofSilent | (nukeWarning ? FofWantNukeWarning : 0))
             };
             return SHFileOperation(ref shf) == 0 && !shf.fAnyOperationsAborted;
         }

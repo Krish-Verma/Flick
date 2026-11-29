@@ -199,11 +199,10 @@ public partial class MainViewModel
                 .Concat(_shareService.ActiveExportClipIds)
                 .Where(id => !string.IsNullOrEmpty(id)).Select(id => id!).Distinct().ToArray();
             var result = await _storageService.ApplyCapAsync(protectedIds);
-            if (result.Removed.Count == 0) return;
-            ReloadClips();
-            StatusDetails = result.Removed.Count == 1
-                ? "Storage cap: moved 1 old clip to the Recycle Bin."
-                : $"Storage cap: moved {result.Removed.Count} old clips to the Recycle Bin.";
+            if (result.Removed.Count == 0 && result.KeptClips.Count == 0) return;
+            await UiThread.On(_pollTimer.Dispatcher); // ReloadClips changes bound collections.
+            if (result.Removed.Count > 0) ReloadClips();
+            StatusDetails = StorageCapStatus("Storage cap", result);
         }
         catch (Exception error)
         {
@@ -220,14 +219,24 @@ public partial class MainViewModel
     public async Task<StorageCapResult> ApplyStorageCapNowAsync()
     {
         var result = await _storageService.ApplyCapAsync(CapProtectedClipIds());
-        if (result.Removed.Count > 0)
-        {
-            ReloadClips();
-            StatusDetails = result.Removed.Count == 1
-                ? "Storage limit: moved 1 old clip to the Recycle Bin."
-                : $"Storage limit: moved {result.Removed.Count} old clips to the Recycle Bin.";
-        }
+        if (result.Removed.Count == 0 && result.KeptClips.Count == 0) return result;
+        await UiThread.On(_pollTimer.Dispatcher);
+        if (result.Removed.Count > 0) ReloadClips();
+        StatusDetails = StorageCapStatus("Storage limit", result);
         return result;
+    }
+
+    /// <summary>"Storage cap: moved 2 old clips to the Recycle Bin. 1 clip couldn't be recycled and was kept."</summary>
+    internal static string StorageCapStatus(string prefix, StorageCapResult result)
+    {
+        int moved = result.Removed.Count, kept = result.KeptClips.Count;
+        string text = moved == 0 ? "" : moved == 1
+            ? $"{prefix}: moved 1 old clip to the Recycle Bin."
+            : $"{prefix}: moved {moved} old clips to the Recycle Bin.";
+        if (kept == 0) return text;
+        string keptText = kept == 1 ? "1 clip couldn't be moved to the Recycle Bin and was kept."
+            : $"{kept} clips couldn't be moved to the Recycle Bin and were kept.";
+        return moved == 0 ? $"{prefix}: {keptText}" : text + " " + keptText;
     }
 
     private void OnSharePrepared(ClipMetadata clip)

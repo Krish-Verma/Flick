@@ -11,10 +11,17 @@ using LocalClip.Core.Storage;
 namespace LocalClip.App.Services;
 
 /// <summary>Outcome of one storage-cap pass.</summary>
-public sealed record StorageCapResult(IReadOnlyList<ClipMetadata> Removed, long UsedBytes, long CapBytes)
+/// <param name="Removed">Clips moved to the Recycle Bin.</param>
+/// <param name="UsedBytes">Known clip usage before the pass (<see cref="StorageCapPlanner.Plan"/>).</param>
+/// <param name="CapBytes">The cap.</param>
+/// <param name="Kept">Clips the pass chose but couldn't recycle; they stay where they are.</param>
+/// <param name="Reachable">False when favorites, imports and protected clips alone exceed the cap, so nothing was removed.</param>
+public sealed record StorageCapResult(IReadOnlyList<ClipMetadata> Removed, long UsedBytes, long CapBytes,
+    IReadOnlyList<ClipMetadata>? Kept = null, bool Reachable = true)
 {
     public static readonly StorageCapResult None = new(Array.Empty<ClipMetadata>(), 0, 0);
-    /// <summary>Favorites and imported clips alone exceed the cap (Task 12 shows a warning).</summary>
+    public IReadOnlyList<ClipMetadata> KeptClips => Kept ?? Array.Empty<ClipMetadata>();
+    /// <summary>Usage is still over the cap after the pass (unreachable, or some clips couldn't be recycled).</summary>
     public bool StillOverCap => CapBytes > 0 && UsedBytes - Removed.Sum(clip => Math.Max(0, clip.FileSizeBytes) +
         Math.Max(0, clip.ExportedFileSizeBytes)) > CapBytes;
 }
@@ -104,9 +111,13 @@ public sealed class StorageService
 
     /// <summary>
     /// When the cap is on, sends the oldest non-favorite Flick-owned originals (and their
-    /// exports) to the Recycle Bin until usage is under the cap. Imported clips and the
-    /// <paramref name="protectedClipIds"/> (the clip just saved, the open clip, an
-    /// exporting clip) are never touched.
+    /// exports) to the Recycle Bin until usage is under the cap. Usage and the clips that may go
+    /// come from the same known set (<see cref="StorageCapPlanner.Plan"/>), so files the cap can't
+    /// remove never drive it. Imported clips and the <paramref name="protectedClipIds"/> (the clip
+    /// just saved, the open clip, an exporting clip) are never touched. When the cap is out of reach
+    /// nothing is removed and the Storage page keeps its warning. The delete is one batch
+    /// (<see cref="ClipStorage.DeleteClips"/>, recycle-only, no dialogs): a clip the Recycle Bin
+    /// can't take stays and is reported in <see cref="StorageCapResult.Kept"/>.
     /// </summary>
     public async Task<StorageCapResult> ApplyCapAsync(IEnumerable<string>? protectedClipIds = null,
         CancellationToken cancellationToken = default)
@@ -116,32 +127,35 @@ public sealed class StorageService
         await _capGate.WaitAsync(cancellationToken);
         try
         {
-            long capBytes = StorageAlerts.CapBytes(settings.StorageCapGb);
-            var usage = await MeasureAsync(cancellationToken);
-            long used = usage.OriginalsBytes + usage.ExportsBytes;
-            if (used <= capBytes) return new StorageCapResult(Array.Empty<ClipMetadata>(), used, capBytes);
-            var excluded = new HashSet<string>(protectedClipIds ?? Array.Empty<string>(), StringComparer.Ordinal);
+            var plan = await PlanAsync(settings.StorageCapGb, protectedClipIds, cancellationToken);
+            if (!plan.Reachable)
+                return new StorageCapResult(Array.Empty<ClipMetadata>(), plan.UsedBytes, plan.CapBytes, Reachable: false);
+            if (plan.Selected.Count == 0)
+                return new StorageCapResult(Array.Empty<ClipMetadata>(), plan.UsedBytes, plan.CapBytes);
             var storage = _storage();
-            var candidates = storage.GetAllClips().Where(clip => !excluded.Contains(clip.Id)).ToList();
-            var selected = StorageCapPlanner.SelectForRemoval(candidates, used, capBytes);
-            if (selected.Count == 0) return new StorageCapResult(Array.Empty<ClipMetadata>(), used, capBytes);
-            var removed = await Task.Run(() =>
-            {
-                var done = new List<ClipMetadata>();
-                foreach (var clip in selected)
-                {
-                    if (cancellationToken.IsCancellationRequested) break;
-                    try { if (storage.DeleteClip(clip.Id, moveToRecycleBin: true)) done.Add(clip); }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-                    {
-                        // Keep going: one locked file must not stop the cap.
-                    }
-                }
-                return (IReadOnlyList<ClipMetadata>)done;
-            }, CancellationToken.None);
-            return new StorageCapResult(removed, used, capBytes);
+            var ids = plan.Selected.Select(clip => clip.Id).ToList();
+            var batch = await Task.Run(() => storage.DeleteClips(ids, moveToRecycleBin: true, recycleOnly: true),
+                CancellationToken.None);
+            var removedIds = new HashSet<string>(batch.Removed, StringComparer.Ordinal);
+            var removed = plan.Selected.Where(clip => removedIds.Contains(clip.Id)).ToList();
+            var kept = plan.Selected.Where(clip => !removedIds.Contains(clip.Id)).ToList();
+            return new StorageCapResult(removed, plan.UsedBytes, plan.CapBytes, kept);
         }
         finally { _capGate.Release(); }
+    }
+
+    /// <summary>
+    /// The cap plan at <paramref name="capGb"/> over the library's known clips: which clips exist in
+    /// the originals folder is checked off the UI thread. Nothing is deleted.
+    /// </summary>
+    public Task<StorageCapPlan> PlanAsync(int capGb, IEnumerable<string>? protectedClipIds = null,
+        CancellationToken cancellationToken = default)
+    {
+        string originals = _settings().OriginalsFolder;
+        var clips = _storage().GetAllClips();
+        var excluded = (protectedClipIds ?? Array.Empty<string>()).ToArray();
+        long cap = StorageAlerts.CapBytes(capGb);
+        return Task.Run(() => StorageCapPlanner.Plan(clips, originals, cap, File.Exists, excluded), cancellationToken);
     }
 
     /// <summary>
@@ -154,16 +168,9 @@ public sealed class StorageService
     /// <summary>
     /// A dry run of the storage cap at <paramref name="capGb"/>: the clips a pass would send to the
     /// Recycle Bin now, with the same protected ids and planner as <see cref="ApplyCapAsync"/>.
-    /// Nothing is deleted. Measures off the UI thread.
+    /// Nothing is deleted.
     /// </summary>
     public async Task<IReadOnlyList<ClipMetadata>> PlanCapAsync(int capGb, IEnumerable<string>? protectedClipIds = null,
-        CancellationToken cancellationToken = default)
-    {
-        var usage = await MeasureAsync(cancellationToken);
-        long used = usage.OriginalsBytes + usage.ExportsBytes, cap = StorageAlerts.CapBytes(capGb);
-        if (used <= cap) return Array.Empty<ClipMetadata>();
-        var excluded = new HashSet<string>(protectedClipIds ?? Array.Empty<string>(), StringComparer.Ordinal);
-        var candidates = _storage().GetAllClips().Where(clip => !excluded.Contains(clip.Id)).ToList();
-        return StorageCapPlanner.SelectForRemoval(candidates, used, cap);
-    }
+        CancellationToken cancellationToken = default) =>
+        (await PlanAsync(capGb, protectedClipIds, cancellationToken)).Selected;
 }

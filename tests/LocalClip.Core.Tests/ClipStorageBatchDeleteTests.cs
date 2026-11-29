@@ -59,6 +59,30 @@ public sealed class ClipStorageBatchDeleteTests : IDisposable
         Assert.Single(sources.RootElement.GetProperty("IgnoredImportedPaths").EnumerateArray());
     }
 
+    [Fact]
+    public void RecycleOnlyKeepsAnOriginalTheRecycleBinWouldNotTake()
+    {
+        var storage = new ClipStorage(_settings, metadataDirectory: _metadata);
+        var clip = new ClipMetadata { OriginalFilePath = Media("cap.mkv") };
+        storage.AddOrUpdateClip(clip);
+        bool recyclable = RecycleBinProbe.WillRecycle(clip.OriginalFilePath); // false off Windows or without a bin
+
+        var result = storage.DeleteClips(new[] { clip.Id }, moveToRecycleBin: true, recycleOnly: true);
+
+        if (recyclable)
+        {
+            Assert.Equal(new[] { clip.Id }, result.Removed);
+            Assert.False(File.Exists(clip.OriginalFilePath));
+        }
+        else
+        {
+            Assert.Empty(result.Removed);
+            Assert.Equal(new[] { clip.Id }, result.Failed);
+            Assert.True(File.Exists(clip.OriginalFilePath)); // Never destroyed, never asked about.
+            Assert.Equal(clip.Id, Assert.Single(storage.GetAllClips()).Id);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

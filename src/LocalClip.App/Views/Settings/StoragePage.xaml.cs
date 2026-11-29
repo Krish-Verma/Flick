@@ -66,6 +66,8 @@ public partial class StoragePage : SettingsPage
     /// <summary>Keyboard steps on the cap slider settle for this long before one confirmation.</summary>
     public static readonly TimeSpan CapKeyboardSettle = TimeSpan.FromMilliseconds(600);
     private StorageBreakdown? _breakdown;
+    /// <summary>The cap's own view of usage (known clips only), measured with the breakdown.</summary>
+    private StorageCapPlan? _capPlan;
 
     public StoragePage() => InitializeComponent();
 
@@ -154,7 +156,10 @@ public partial class StoragePage : SettingsPage
         {
             var breakdown = await storage.MeasureAsync(cancellation.Token);
             if (!ReferenceEquals(_measure, cancellation)) return;
+            var plan = await storage.PlanAsync(S.StorageCapGb, cancellationToken: cancellation.Token);
+            if (!ReferenceEquals(_measure, cancellation)) return;
             _breakdown = breakdown;
+            _capPlan = plan;
             Reload();
         }
         catch (OperationCanceledException) { }
@@ -181,15 +186,19 @@ public partial class StoragePage : SettingsPage
         PresentCap();
     }
 
+    /// <summary>
+    /// "Currently X of Y" and the unreachable-cap warning use the cap's own figures (Flick clips in
+    /// the clips folder and their exports), so the page says exactly what a cap pass would do.
+    /// </summary>
     private void PresentCap()
     {
-        long used = _breakdown is { } b ? b.OriginalsBytes + b.ExportsBytes : -1;
+        var plan = _breakdown == null ? null : _capPlan;
+        long used = plan?.UsedBytes ?? -1;
         RowCapSize.Help = used >= 0 ? StoragePresentation.CapUsage(used, S.StorageCapGb) : "Clips and exports together.";
         long cap = StorageAlerts.CapBytes(S.StorageCapGb);
-        var clips = Context.ViewModel?.AllClips ?? (IReadOnlyList<ClipMetadata>)Array.Empty<ClipMetadata>();
-        bool warn = S.StorageCapEnabled && used >= 0 && !StoragePresentation.CapReachable(clips, used, cap);
+        bool warn = S.StorageCapEnabled && plan != null && !StorageCapPlan.IsReachable(plan.UsedBytes, plan.MinimumReachableBytes, cap);
         CapWarning.Visibility = warn ? Visibility.Visible : Visibility.Collapsed;
-        TxtCapWarning.Text = warn ? StoragePresentation.CapWarning(StoragePresentation.MinimumReachableBytes(clips, used)) : "";
+        TxtCapWarning.Text = warn ? StoragePresentation.CapWarning(plan!.MinimumReachableBytes) : "";
     }
 
     private async void StorageCap_Changed(object sender, RoutedEventArgs e)
@@ -278,7 +287,12 @@ public partial class StoragePage : SettingsPage
             }
             if (plan.Count > 0)
             {
-                try { await Context.ApplyCapNowAsync(); }
+                try
+                {
+                    var result = await Context.ApplyCapNowAsync();
+                    if (result.KeptClips.Count > 0)
+                        row.Error = "Some clips couldn't be moved to the Recycle Bin, so they were kept.";
+                }
                 catch (Exception error) { row.Error = "Some clips couldn't be moved. " + error.Message; }
             }
             string kept = row.Error;
