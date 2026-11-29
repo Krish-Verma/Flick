@@ -101,6 +101,21 @@ public sealed class FlickNotificationService : IDisposable
         Show(new ToastRequest(ToastText.NotSaved, FailureDetail(message), true, "", "", false, null, null, ToastText.LongDuration));
     }
 
+    /// <summary>
+    /// A short click-through notice from an optional module ("Microphone muted", "Output: AirPods").
+    /// Never takes focus from the game; replaced by the next toast.
+    /// </summary>
+    public void NotifyStatus(string heading, string detail)
+    {
+        if (_disposed || string.IsNullOrWhiteSpace(heading)) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _ = _dispatcher.BeginInvoke(new Action(() => NotifyStatus(heading, detail)));
+            return;
+        }
+        Show(new ToastRequest(heading, detail ?? "", false, "", "", false, null, null, ToastText.SavedDuration));
+    }
+
     /// <summary>The soft tick for the mark-moment hotkey (callers check the save-sound preference).</summary>
     public void PlayMarkTick()
     {

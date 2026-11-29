@@ -49,6 +49,12 @@
                         <TextBlock Text="Audio"/>
                     </StackPanel>
                 </RadioButton>
+                <RadioButton x:Name="NavSound" Tag="Sound" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Headphones}"/>
+                        <TextBlock Text="Sound"/>
+                    </StackPanel>
+                </RadioButton>
                 <RadioButton x:Name="NavShortcuts" Tag="Shortcuts" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
                     <StackPanel Orientation="Horizontal">
                         <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Key}"/>
@@ -65,6 +71,12 @@
                     <StackPanel Orientation="Horizontal">
                         <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Share}"/>
                         <TextBlock Text="Sharing"/>
+                    </StackPanel>
+                </RadioButton>
+                <RadioButton x:Name="NavFeatures" Tag="Features" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">
+                    <StackPanel Orientation="Horizontal">
+                        <ContentControl Style="{StaticResource NavIcon}" Content="{StaticResource Flick.Icon.Geometry.Modules}"/>
+                        <TextBlock Text="Features"/>
                     </StackPanel>
                 </RadioButton>
                 <RadioButton x:Name="NavGeneral" Tag="General" GroupName="SettingsNav" Style="{StaticResource Flick.Settings.NavItem}" Checked="Nav_Checked">

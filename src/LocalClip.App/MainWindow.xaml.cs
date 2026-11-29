@@ -144,6 +144,8 @@ public partial class MainWindow : Window
             _vm.ReportHotkeyFailures(CurrentHotkeyFailures());
         };
 
+        InitializeFeatureModules();
+
         // Shelf and editor (content host).
         _sprites = new SpriteService(() => _vm.Library, () => _vm.Prober);
         _vm.IsSpriteWorkRunning = () => _sprites.IsGenerating; // Share auto-prepare waits for it.
@@ -224,6 +226,8 @@ public partial class MainWindow : Window
 
         // Setup Tray Icon
         SetupSystemTray();
+        // Settings → Features: start only the modules the user turned on.
+        ApplyFeatureModules();
 
         var arguments = Environment.GetCommandLineArgs();
         bool launchInTray = _vm.Settings.StartMinimizedToTray || arguments.Any(a =>
@@ -347,8 +351,10 @@ public partial class MainWindow : Window
                     settings.SaveReplayHotkey = oldSave;
                 }, out _);
         }
+        bool sound = _vm.Settings.SoundModuleEnabled;
         failures.AddRange(_hotkeyManager.ConfigureExtras(_vm.Settings.ExtraSaveHotkeys,
-            _vm.Settings.MarkMomentHotkey, _vm.Settings.RewindHotkey));
+            _vm.Settings.MarkMomentHotkey, _vm.Settings.RewindHotkey,
+            sound ? _vm.Settings.MicMuteHotkey : null, sound ? _vm.Settings.SwitchOutputHotkey : null));
         _vm.ReportHotkeyFailures(failures);
         _vm.ReportHotkeyHealth("Toggle replay", _vm.Settings.CaptureToggleHotkey,
             _hotkeyManager.RegisteredToggleHotkey, error);
@@ -560,7 +566,12 @@ public partial class MainWindow : Window
 
         _notifyIcon.ContextMenuStrip = CreateTrayMenu();
         _notifyIcon.DoubleClick += (sender, args) =>
-            _ = Dispatcher.BeginInvoke(new Action(ShowAndRestoreWindow));
+            _ = Dispatcher.BeginInvoke(new Action(() => { CloseSoundPanel(); ShowAndRestoreWindow(); }));
+        _notifyIcon.MouseClick += (sender, args) =>
+        {
+            if (args.Button == System.Windows.Forms.MouseButtons.Left)
+                _ = Dispatcher.BeginInvoke(new Action(OnTrayIconClicked));
+        };
         UpdateStatusBadgeColor(); // Initialize tray/menu from the same presentation as the capture bar.
     }
 
@@ -902,6 +913,7 @@ public partial class MainWindow : Window
 
         _settingsPage?.LeavePage();
         _settingsPage = null;
+        DisposeFeatureModules();
         WorkspacePageHost.Content = null;
         _vm.SettingsService.Changed -= OnSettingsServiceChanged;
         _idleWorkTimer.Stop();
@@ -1335,6 +1347,8 @@ public partial class MainWindow : Window
         CapProtectedClipIds = () => _vm.CapProtectedClipIds(),
         ApplyCapNow = () => _vm.ApplyStorageCapNowAsync(),
         ActiveGameSession = () => _vm.AutomaticGameSession,
+        IsGamingModeActive = () => _gaming?.IsActive == true,
+        SoundModule = () => _sound,
     };
 
     /// <summary>
@@ -1361,6 +1375,7 @@ public partial class MainWindow : Window
         PresentFirstRun();
         UpdateStatusBadgeColor();
         if (!_runtimeInitialized) return;
+        if (effects.HasFlag(SettingsEffects.Features)) ApplyFeatureModules();
         if (effects.HasFlag(SettingsEffects.MicrophoneTurnedOff) && _vm.IsCaptureActive)
         {
             // The Audio page asked first; the microphone must not stay open.

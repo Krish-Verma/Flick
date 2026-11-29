@@ -20,7 +20,7 @@ namespace LocalClip.App.Views.Settings;
 public partial class SettingsView : UserControl
 {
     public static readonly IReadOnlyList<string> Categories =
-        ["Recording", "Games", "Audio", "Shortcuts", "Storage", "Sharing", "General", "About"];
+        ["Recording", "Games", "Audio", "Sound", "Shortcuts", "Storage", "Sharing", "Features", "General", "About"];
 
     private readonly SettingsContext _context;
     private readonly Dictionary<string, SettingsPage> _pages = new(StringComparer.Ordinal);
@@ -33,6 +33,7 @@ public partial class SettingsView : UserControl
         InitializeComponent();
         _context.Service.Changed += OnSettingsChanged;
         PresentReview();
+        PresentModules();
         ShowCategory("Recording");
     }
 
@@ -49,6 +50,28 @@ public partial class SettingsView : UserControl
         ReviewRow.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
         TxtReviewMessage.Text = _context.Settings.RecoveredFromBackup ? ReviewBackupMessage : ReviewRepairMessage;
         if (!pending) ShowReviewError("");
+    }
+
+    /// <summary>The Sound section shows in the list only while its module is on (the page itself explains how to turn it on).</summary>
+    private void PresentModules()
+    {
+        bool sound = _context.Settings.SoundModuleEnabled;
+        NavSound.Visibility = sound || CurrentCategory == "Sound" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>The Sound module started or stopped: the Sound page re-attaches to it.</summary>
+    public void OnSoundModuleChanged()
+    {
+        if (_left) return;
+        PresentModules();
+        if (_pages.GetValueOrDefault("Sound") is SoundPage sound) sound.OnModuleChanged();
+        if (CurrentPage is FeaturesPage features) features.Reload();
+    }
+
+    /// <summary>Gaming mode entered or left: the Features page's status line follows.</summary>
+    public void OnGamingModeChanged()
+    {
+        if (!_left && CurrentPage is FeaturesPage features) features.Reload();
     }
 
     private void ShowReviewError(string error)
@@ -97,6 +120,7 @@ public partial class SettingsView : UserControl
         CurrentCategory = category;
         var page = GetOrCreate(category);
         PageHost.Content = page;
+        PresentModules();
         NavButton(category).IsChecked = true;
         SettingsScroll.ScrollToTop();
         if (_visible) page.Show();
@@ -120,6 +144,8 @@ public partial class SettingsView : UserControl
             "Shortcuts" => new ShortcutsPage(),
             "Storage" => new StoragePage(),
             "Sharing" => new SharingPage(),
+            "Sound" => new SoundPage(),
+            "Features" => new FeaturesPage(),
             "General" => new GeneralPage(),
             "About" => new AboutPage(),
             _ => throw new ArgumentOutOfRangeException(nameof(category))
@@ -134,6 +160,8 @@ public partial class SettingsView : UserControl
                 general.InstallUpdateRequested += (download, token) =>
                     InstallUpdateRequested?.Invoke(download, token) ?? Task.FromResult<string?>("Open Settings again to install the update.");
                 break;
+            case FeaturesPage features: features.SoundPageRequested += () => ShowCategory("Sound"); break;
+            case SoundPage sound: sound.FeaturesPageRequested += () => ShowCategory("Features"); break;
             case AboutPage about:
                 about.UninstallRequested += () => UninstallRequested?.Invoke();
                 about.DiagnosticsRequested += () => DiagnosticsRequested?.Invoke();
@@ -148,8 +176,8 @@ public partial class SettingsView : UserControl
     private void OnSettingsChanged(AppSettings settings)
     {
         if (_left) return;
-        if (Dispatcher.CheckAccess()) PresentReview();
-        else Dispatcher.BeginInvoke(new Action(() => { if (!_left) PresentReview(); }));
+        if (Dispatcher.CheckAccess()) { PresentReview(); PresentModules(); }
+        else Dispatcher.BeginInvoke(new Action(() => { if (!_left) { PresentReview(); PresentModules(); } }));
         if (_context.IsPageApplying) return;
         if (Dispatcher.CheckAccess()) CurrentPage?.OnSettingsChangedElsewhere();
         else Dispatcher.BeginInvoke(new Action(() => CurrentPage?.OnSettingsChangedElsewhere()));

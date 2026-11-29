@@ -116,6 +116,25 @@ public class AppSettings
     // feeds the "Detected games" list; never a consent.
     public List<GameDetection.DetectedGame> DetectedGames { get; set; } = new();
 
+    // Settings → Features. Clipping is always on; every other module is a toggle
+    // and loads nothing while off. Absent from older files, so they take these defaults.
+    public bool SoundModuleEnabled { get; set; } = false;
+    // Left-click on the tray icon opens the Sound quick panel (only while the module is on).
+    public bool SoundQuickPanelFromTray { get; set; } = true;
+    // AirPods/Beats battery from their Bluetooth LE broadcasts (only while the module is on).
+    public bool ShowAirPodsBattery { get; set; } = true;
+    // Device priority: when devices connect or disconnect, the highest-ranked connected one
+    // becomes the Windows default. A manual pick holds until the next connect or disconnect.
+    public bool AutoSwitchToPreferredDevices { get; set; } = true;
+    public List<Sound.PreferredSoundDevice> PreferredSoundDevices { get; set; } = new();
+    // While Bluetooth headphones play, apps' default microphone is a non-Bluetooth mic when one
+    // exists, so opening a mic never drops the headphones to low-quality hands-free audio.
+    public bool KeepBluetoothStereo { get; set; } = true;
+    public string MicMuteHotkey { get; set; } = "";
+    public string SwitchOutputHotkey { get; set; } = "";
+    // Gaming mode is opt-in like every module: off, Flick runs no foreground poll at all.
+    public bool GamingModeEnabled { get; set; } = false;
+
     // Nonpersistent diagnostic: unreadable/invalid settings are not deleted or
     // silently overwritten. Display the warning after app initialization.
     [JsonIgnore]
@@ -302,6 +321,8 @@ public class AppSettings
             loaded.DetectedGames = GameDetection.DetectedGames.CleanHistory(loaded.DetectedGames);
             // Sharing offers only "When idle" and "Never"; anything else behaves and shows as "When idle".
             loaded.AutoPrepareShareFile = NormalizeAutoPrepare(loaded.AutoPrepareShareFile);
+            // Sound priorities: drop blanks, duplicates and anything past each flow's bound.
+            loaded.PreferredSoundDevices = Sound.SoundPriority.Clean(loaded.PreferredSoundDevices);
 
             if (repaired)
             {

@@ -74,6 +74,17 @@ public sealed class SettingsContext
             LocalClip.Core.Rules.StoragePresentation.CapRemovalCancel);
     /// <summary>The automatic game session recording now, if any (Games: "Applies after this game").</summary>
     public Func<AutomaticGameSessionInfo?> ActiveGameSession { get; init; } = () => null;
+    /// <summary>Settings → Features: Gaming mode is active right now (a game is in front).</summary>
+    public Func<bool> IsGamingModeActive { get; init; } = () => false;
+    /// <summary>The running Sound module, or null while it is off (and in isolated tests).</summary>
+    public Func<LocalClip.App.Services.Sound.SoundModule?> SoundModule { get; init; } = () => null;
+    /// <summary>Opens Windows Settings at a page ("ms-settings:bluetooth"). Tests replace it.</summary>
+    public Action<string> OpenWindowsSettings { get; init; } = uri =>
+    {
+        if (!uri.StartsWith("ms-settings:", StringComparison.Ordinal)) return;
+        try { using var _ = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri) { UseShellExecute = true }); }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+    };
 
     public Task<IReadOnlyList<ClipMetadata>> PlanCapAsync(int capGb) =>
         PlanCap?.Invoke(capGb) ?? Storage?.PlanCapAsync(capGb, CapProtectedClipIds())
