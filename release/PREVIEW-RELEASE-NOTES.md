@@ -1,8 +1,10 @@
-# Flick 1.1 Preview 2 — UNSIGNED SOUND & GAMING PREVIEW
+# Flick 1.1 Preview 3 — UNSIGNED SOUND & GAMING PREVIEW
 
-Flick 1.1.0 Preview 2 adds a Features page with two optional modules, Sound & Bluetooth and Gaming mode. Both are **off until you turn them on**, so if you only want clipping, Flick runs exactly what it ran before. Your clips, library and preferences carry over.
+Flick 1.1.0 Preview 3 fixes the Connect button on Settings → Sound, which appeared as a plain, clipped system button for headphones that weren't connected. It now matches the rest of Flick. Everything below from Preview 2 is unchanged.
 
-## What's new in Preview 2
+## Preview 2: Features, Sound & Bluetooth and Gaming mode
+
+Flick 1.1.0 Preview 2 added a Features page with two optional modules, Sound & Bluetooth and Gaming mode. Both are **off until you turn them on**, so if you only want clipping, Flick runs exactly what it ran before. Your clips, library and preferences carry over.
 
 - **Features page.** Settings → Features lists what Flick can do. Clipping is always on; Sound & Bluetooth and Gaming mode each have one switch. A feature that is off loads nothing.
 - **Sound & Bluetooth (optional).** Switch your output and microphone, set their volume and mute, and set each app's volume. Connect or disconnect headphones you've already paired in Windows. AirPods and Beats show left, right and case battery; Flick listens for it only while the Sound panel or page is open, or for a minute after they connect. No drivers, admin rights or background service.
