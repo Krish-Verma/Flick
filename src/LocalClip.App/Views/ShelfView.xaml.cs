@@ -255,12 +255,17 @@ public partial class ShelfView : UserControl
 
     private void ChipBar_SizeChanged(object sender, SizeChangedEventArgs e) => FitGameChips();
 
-    /// <summary>The chip row never wraps: game chips get only the room beside All, Favorites and Filters.</summary>
+    /// <summary>
+    /// The chip row never wraps: game chips get only the room beside All, Favorites, Filters and
+    /// the sort and Import group. Measured from ShelfRoot, which the window sizes: an overflowing
+    /// row is arranged at its natural width, so the chip bar's own width would never fold anything.
+    /// </summary>
     private void FitGameChips()
     {
-        if (ChipBar.ActualWidth <= 0) return; // Not laid out yet; SizeChanged follows.
+        if (ShelfRoot.ActualWidth <= 0) return; // Not laid out yet; SizeChanged follows.
         static double Outer(FrameworkElement element) => element.ActualWidth + element.Margin.Left + element.Margin.Right;
-        double room = ChipBar.ActualWidth - Outer(RadioAllClips) - Outer(RadioFavorites) - Outer(BtnLibraryFilters);
+        double room = ShelfRoot.ActualWidth - ShelfToolbar.Margin.Left - ShelfToolbar.Margin.Right - Outer(ShelfToolbarActions)
+            - Outer(RadioAllClips) - Outer(RadioFavorites) - Outer(BtnLibraryFilters);
         double maxWidth = Math.Max(0, Math.Floor(room));
         if (Math.Abs(GameChipsHost.MaxWidth - maxWidth) >= 1) GameChipsHost.MaxWidth = maxWidth;
     }

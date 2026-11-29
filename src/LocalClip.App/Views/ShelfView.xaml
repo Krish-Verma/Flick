@@ -73,7 +73,7 @@
         </DataTemplate>
     </UserControl.Resources>
 
-    <Grid x:Name="ShelfRoot" Background="Transparent">
+    <Grid x:Name="ShelfRoot" Background="Transparent" SizeChanged="ChipBar_SizeChanged">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -82,7 +82,8 @@
         <!-- Toolbar: chips on the left, sort and Import folder on the right. -->
         <DockPanel x:Name="ShelfToolbar" Margin="24,16,24,4" LastChildFill="True"
                    Visibility="{Binding ShowToolbar, Converter={StaticResource BoolToVis}}">
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,0,0,0">
+            <StackPanel x:Name="ShelfToolbarActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,0,0,0"
+                        SizeChanged="ChipBar_SizeChanged">
                 <Button x:Name="BtnSort" Style="{StaticResource Flick.Button.Subtle}" Padding="12,0,8,0" Click="Sort_Click"
                         ToolTip="Sort clips" AutomationProperties.Name="Sort clips">
                     <StackPanel Orientation="Horizontal">
@@ -105,8 +106,8 @@
                         Click="ImportFolder_Click" ToolTip="Link clips already saved by other recording software"/>
             </StackPanel>
             <!-- One row, never wrapping: game chips that don't fit fold into the Filters menu.
-                 GameChipsHost.MaxWidth is the room left beside All, Favorites and Filters. -->
-            <Grid x:Name="ChipBar" SizeChanged="ChipBar_SizeChanged">
+                 GameChipsHost.MaxWidth is the room left beside All, Favorites, Filters, sort and Import. -->
+            <Grid x:Name="ChipBar">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
