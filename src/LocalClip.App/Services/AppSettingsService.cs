@@ -58,6 +58,12 @@ public sealed class AppSettingsService : IDisposable
     public event Action<AppSettings>? Changed;
     /// <summary>Raised when a background save fails. The live settings keep the change.</summary>
     public event Action<string>? SaveFailed;
+    /// <summary>
+    /// Raised on the UI thread after "Keep these settings" saved the reviewed file and cleared
+    /// the review hold. The hold isn't a saved field, so <see cref="Changed"/> listeners that diff
+    /// saved fields see no change; this is the signal to resume what the hold paused.
+    /// </summary>
+    public event Action? ReviewCompleted;
 
     /// <summary>Opens Settings for the recovered-settings banner. Set by the shell.</summary>
     public Action? OpenSettingsForReview { get; set; }
@@ -140,6 +146,7 @@ public sealed class AppSettingsService : IDisposable
         _banners?.Remove(ReviewBannerKey);
         _banners?.Remove(SaveFailedBannerKey);
         Changed?.Invoke(_settings);
+        ReviewCompleted?.Invoke();
         return true;
     }
 

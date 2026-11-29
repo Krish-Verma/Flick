@@ -147,6 +147,20 @@ public partial class MainViewModel
         await RunAutomaticReplayTickAsync();
     }
 
+    /// <summary>
+    /// "Keep these settings" lifted the review hold that stopped game automation and background
+    /// replay. The hold isn't a saved field, so the shell's settings diff reports no change:
+    /// re-arm here (game polling, then a tick that also tries background replay) and refresh
+    /// "Review Settings" at once, so replay never stays blocked until a restart.
+    /// </summary>
+    private async void OnSettingsReviewCompleted()
+    {
+        OnPropertyChanged(nameof(ReplayWaitingText));
+        if (_gameAutomationDisposed || _isPreparingToQuit) return;
+        try { await ApplyGameDetectionPreferencesAsync(); }
+        catch (Exception) { StatusDetails = "Check recording health to resume replay."; }
+    }
+
     private async void GameTimerTick(object? sender, EventArgs e) => await RunAutomaticReplayTickAsync();
 
     /// <summary>

@@ -51,6 +51,7 @@ public partial class MainViewModel
         {
             OpenSettingsForReview = () => SettingsPageRequested?.Invoke(null)
         };
+        _settingsService.ReviewCompleted += OnSettingsReviewCompleted;
         string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string dataRoot = metadataDirectory ?? Path.Combine(localAppData, "LocalClip");
         // Fixtures with an isolated metadata root never sweep the real profile's Rewind folder.

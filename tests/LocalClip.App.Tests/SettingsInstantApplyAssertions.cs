@@ -1,5 +1,6 @@
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -7,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Threading;
 using LocalClip.App.Hotkeys;
 using LocalClip.App.Services;
+using LocalClip.App.ViewModels;
 using LocalClip.App.Views.Components;
 using LocalClip.App.Views.Settings;
 using LocalClip.Core.Audio;
@@ -44,6 +46,7 @@ internal static class SettingsInstantApplyAssertions
         ChangesApplyAtOnceAndSaveThroughTheService();
         InvalidValuesAreRejectedInlineAndNotApplied();
         RecoveredSettingsShowTheBannerAndHoldWritesUntilKept();
+        KeepingReviewedSettingsRearmsGameAutomation();
         WindowsStartupFailureIsNeverPersisted();
         ResourceUsageAndRestoreDefaultsArePerPage();
         AudioChoicesKeepExactIdsAndNewPicksMustBeAvailable();
@@ -234,6 +237,90 @@ internal static class SettingsInstantApplyAssertions
         Assert.Equal(Visibility.Collapsed, Find<Border>(view, "ReviewRow").Visibility);
         view.LeavePage();
         System.IO.Directory.Delete(directory, true);
+    }
+
+    /// <summary>
+    /// The review hold stops game automation and background replay. It isn't a saved field, so
+    /// the shell's settings diff sees no change when "Keep these settings" clears it: the view
+    /// model re-arms on the service's ReviewCompleted, and the game timer runs again at once.
+    /// </summary>
+    private static void KeepingReviewedSettingsRearmsGameAutomation()
+    {
+        const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+        string directory = Path.Combine(Path.GetTempPath(), "Flick-settings-tests", Guid.NewGuid().ToString("N"));
+        var good = AppSettings.CreateDefault();
+        good.OriginalsFolder = Path.Combine(directory, "Originals");
+        good.ExportsFolder = Path.Combine(directory, "Exports");
+        good.TempFolder = Path.Combine(directory, "Temp");
+        foreach (string folder in new[] { good.OriginalsFolder, good.ExportsFolder, good.TempFolder })
+            System.IO.Directory.CreateDirectory(folder);
+        good.AutoStartReplayForGames = true;
+        good.ShowClipSavedOverlay = false;
+        good.PlayClipSavedSound = false;
+        good.FailureSoundEnabled = false;
+        string file = Path.Combine(directory, "settings.json");
+        File.WriteAllText(DurableJson.BackupPath(file), JsonSerializer.Serialize(good));
+        File.WriteAllText(file, "{ torn");
+        var recovered = AppSettings.LoadExistingFile(file);
+        Assert.True(recovered.RequiresExplicitSettingsSave);
+        Assert.True(recovered.AutoStartReplayForGames);
+        // An isolated metadata root also isolates the view model's settings file.
+        var vm = (MainViewModel)(typeof(MainViewModel).GetConstructor(hidden, null, [typeof(AppSettings), typeof(string)], null)
+            ?? throw new InvalidOperationException("Owned MainViewModel(AppSettings, metadataDirectory) constructor is missing."))
+            .Invoke([recovered, Path.Combine(directory, "Metadata")]);
+        void StopTimers()
+        {
+            foreach (var field in typeof(MainViewModel).GetFields(hidden))
+                if (field.GetValue(vm) is DispatcherTimer timer) timer.Stop();
+        }
+        StopTimers();
+        var gameTimerField = typeof(MainViewModel).GetField("_gameTimer", hidden)
+            ?? throw new InvalidOperationException("MainViewModel._gameTimer is missing.");
+        bool GameTimerRunning() => gameTimerField.GetValue(vm) is DispatcherTimer { IsEnabled: true };
+        SettingsView? view = null;
+        try
+        {
+            // Owned seams: an isolated suppression file (never the real profile) and an inert tick
+            // (no foreground probe, no helper start). The timer itself is the production one.
+            (typeof(MainViewModel).GetField("_gameSuppressionStore", hidden)
+                ?? throw new InvalidOperationException("MainViewModel._gameSuppressionStore is missing."))
+                .SetValue(vm, new GameSuppressionStore(Path.Combine(directory, "game-replay-state.json")));
+            vm.DiagnosticReservationAllowed = () => false;
+            // Startup under the hold: automation stays stopped and the shell says "Review Settings".
+            Task startup = vm.ApplyGameDetectionPreferencesAsync();
+            PumpUntil(() => startup.IsCompleted);
+            Assert.True(startup.IsCompletedSuccessfully);
+            Assert.False(GameTimerRunning());
+            Assert.Equal("Review Settings", vm.ReplayWaitingText);
+            var raised = new List<string?>();
+            vm.PropertyChanged += (_, args) => raised.Add(args.PropertyName);
+            view = new SettingsView(new SettingsContext(vm.SettingsService)
+            {
+                LoadAudioEndpoints = _ => [],
+                ApplyWindowsStartup = (_, _) => throw new InvalidOperationException("No startup change."),
+                ReadWindowsStartupStatus = _ => new WindowsStartupStatus(WindowsStartupRegistrationState.Registered, "Owned fixture"),
+                PickFolder = (_, _) => null,
+                PickGameExecutable = () => null,
+            });
+            Assert.Equal(Visibility.Visible, Find<Border>(view, "ReviewRow").Visibility);
+            Find<Button>(view, "BtnKeepReviewedSettings").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert.False(vm.Settings.RequiresExplicitSettingsSave);
+            Assert.Contains(nameof(MainViewModel.ReplayWaitingText), raised);
+            // No restart and no game-detection edit: Keep alone re-arms automatic replay.
+            PumpUntil(GameTimerRunning);
+            Assert.NotEqual("Review Settings", vm.ReplayWaitingText);
+            Assert.Equal("Waiting for a game.", vm.GameDetectionStatus);
+        }
+        finally
+        {
+            view?.LeavePage();
+            StopTimers();
+            vm.Dispose();
+            StopTimers();
+            try { System.IO.Directory.Delete(directory, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     private static void WindowsStartupFailureIsNeverPersisted()
