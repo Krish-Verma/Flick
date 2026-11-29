@@ -104,15 +104,24 @@
                 <Button x:Name="BtnImportFolder" Content="Import folder" Style="{StaticResource Flick.Button.Secondary}" Margin="8,0,0,0"
                         Click="ImportFolder_Click" ToolTip="Link clips already saved by other recording software"/>
             </StackPanel>
-            <WrapPanel x:Name="ChipBar" Orientation="Horizontal">
-                <RadioButton x:Name="RadioAllClips" Style="{StaticResource Flick.Chip}" GroupName="ShelfChips" Tag="all" Margin="0,0,8,8"
+            <!-- One row, never wrapping: game chips that don't fit fold into the Filters menu.
+                 GameChipsHost.MaxWidth is the room left beside All, Favorites and Filters. -->
+            <Grid x:Name="ChipBar" SizeChanged="ChipBar_SizeChanged">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <RadioButton x:Name="RadioAllClips" Grid.Column="0" SizeChanged="ChipBar_SizeChanged" Style="{StaticResource Flick.Chip}" GroupName="ShelfChips" Tag="all" Margin="0,0,8,8"
                              IsChecked="{Binding AllChip.IsChecked, Mode=OneWay}" Click="Chip_Click" AutomationProperties.Name="{Binding AllChip.AccessibleName}">
                     <StackPanel Orientation="Horizontal">
                         <TextBlock Text="All"/>
                         <TextBlock Text="{Binding AllChip.CountText}" FontWeight="Normal" Margin="6,0,0,0" Foreground="{DynamicResource Flick.Brush.Text3}"/>
                     </StackPanel>
                 </RadioButton>
-                <RadioButton x:Name="RadioFavorites" Style="{StaticResource Flick.Chip}" GroupName="ShelfChips" Tag="favorites" Margin="0,0,8,8"
+                <RadioButton x:Name="RadioFavorites" Grid.Column="1" SizeChanged="ChipBar_SizeChanged" Style="{StaticResource Flick.Chip}" GroupName="ShelfChips" Tag="favorites" Margin="0,0,8,8"
                              IsChecked="{Binding FavoritesChip.IsChecked, Mode=OneWay}" Click="Chip_Click" AutomationProperties.Name="{Binding FavoritesChip.AccessibleName}">
                     <StackPanel Orientation="Horizontal">
                         <ContentControl Style="{StaticResource Flick.Icon}" Width="14" Height="14" Margin="0,0,6,0" Content="{StaticResource Flick.Icon.Geometry.Star}"/>
@@ -120,9 +129,9 @@
                         <TextBlock Text="{Binding FavoritesChip.CountText}" FontWeight="Normal" Margin="6,0,0,0" Foreground="{DynamicResource Flick.Brush.Text3}"/>
                     </StackPanel>
                 </RadioButton>
-                <ItemsControl x:Name="GameChipsHost" ItemsSource="{Binding GameChips}" Focusable="False">
+                <ItemsControl x:Name="GameChipsHost" Grid.Column="2" ItemsSource="{Binding GameChips}" Focusable="False">
                     <ItemsControl.ItemsPanel>
-                        <ItemsPanelTemplate><WrapPanel Orientation="Horizontal"/></ItemsPanelTemplate>
+                        <ItemsPanelTemplate><components:FoldingRowPanel Loaded="GameChipsPanel_Loaded"/></ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
@@ -136,23 +145,14 @@
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
-                <Button x:Name="BtnMoreGames" Style="{StaticResource ChipButton}" Margin="0,0,8,8" Click="MoreGames_Click"
-                        Visibility="{Binding HasOverflowGames, Converter={StaticResource BoolToVis}}" AutomationProperties.Name="More games">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="More"/>
-                        <ContentControl Style="{StaticResource Flick.Icon}" Width="12" Height="12" Margin="6,0,0,0" Content="{StaticResource Flick.Icon.Geometry.ChevronDown}"/>
-                    </StackPanel>
-                    <Button.ContextMenu>
-                        <ContextMenu x:Name="MoreGamesMenu"/>
-                    </Button.ContextMenu>
-                </Button>
-                <Button x:Name="BtnLibraryFilters" Style="{StaticResource ChipButton}" Margin="0,0,8,8" Click="Filters_Click"
-                        Content="{Binding Main.LibraryFilterLabel}" Tag="Filters" ToolTip="Source, date and library actions"
+                <Button x:Name="BtnLibraryFilters" Grid.Column="3" SizeChanged="ChipBar_SizeChanged" Style="{StaticResource ChipButton}" Margin="0,0,8,8" Click="Filters_Click"
+                        Content="{Binding Main.LibraryFilterLabel}" Tag="Filters" ToolTip="Games that don't fit, source, date and library actions"
                         AutomationProperties.Name="Clip filters">
                     <Button.ContextMenu>
                         <ContextMenu x:Name="FiltersMenu" Opened="FiltersMenu_Opened">
                             <MenuItem x:Name="MenuLibrarySummary" IsEnabled="False"/>
-                            <Separator/>
+                            <Separator x:Name="MenuGamesStart"/>
+                            <!-- Game chips that don't fit the row (and games past the sixth) go here. -->
                             <MenuItem x:Name="MenuSourceAll" Header="All clips" Tag="All Clips" IsCheckable="True" Click="SourceChoice_Click"/>
                             <MenuItem x:Name="MenuSourceFlick" Header="Saved by Flick" Tag="Flick" IsCheckable="True" Click="SourceChoice_Click"/>
                             <MenuItem x:Name="MenuSourceImported" Header="Imported" Tag="Imported" IsCheckable="True" Click="SourceChoice_Click"/>
@@ -166,7 +166,7 @@
                         </ContextMenu>
                     </Button.ContextMenu>
                 </Button>
-            </WrapPanel>
+            </Grid>
         </DockPanel>
 
         <!-- Virtualized rows of cards. -->

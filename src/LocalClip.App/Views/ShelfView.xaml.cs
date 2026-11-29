@@ -244,17 +244,52 @@ public partial class ShelfView : UserControl
         if (sender is FrameworkElement { Tag: string key }) _shelf?.SelectChip(key);
     }
 
-    private void MoreGames_Click(object sender, RoutedEventArgs e)
+    private FoldingRowPanel? _gameChipsPanel;
+    private readonly List<object> _foldedGameMenuItems = new();
+
+    private void GameChipsPanel_Loaded(object sender, RoutedEventArgs e)
     {
+        _gameChipsPanel = sender as FoldingRowPanel;
+        FitGameChips();
+    }
+
+    private void ChipBar_SizeChanged(object sender, SizeChangedEventArgs e) => FitGameChips();
+
+    /// <summary>The chip row never wraps: game chips get only the room beside All, Favorites and Filters.</summary>
+    private void FitGameChips()
+    {
+        if (ChipBar.ActualWidth <= 0) return; // Not laid out yet; SizeChanged follows.
+        static double Outer(FrameworkElement element) => element.ActualWidth + element.Margin.Left + element.Margin.Right;
+        double room = ChipBar.ActualWidth - Outer(RadioAllClips) - Outer(RadioFavorites) - Outer(BtnLibraryFilters);
+        double maxWidth = Math.Max(0, Math.Floor(room));
+        if (Math.Abs(GameChipsHost.MaxWidth - maxWidth) >= 1) GameChipsHost.MaxWidth = maxWidth;
+    }
+
+    /// <summary>Game chips folded off the row, then games past the sixth chip, for the Filters menu.</summary>
+    private IEnumerable<ShelfChipItem> FoldedGames()
+    {
+        if (_shelf == null) return Array.Empty<ShelfChipItem>();
+        int visible = _gameChipsPanel?.VisibleCount ?? _shelf.GameChips.Count;
+        return _shelf.GameChips.Skip(visible).Concat(_shelf.OverflowGames);
+    }
+
+    private void AddFoldedGamesToFiltersMenu()
+    {
+        foreach (var stale in _foldedGameMenuItems) FiltersMenu.Items.Remove(stale);
+        _foldedGameMenuItems.Clear();
         if (_shelf == null) return;
-        MoreGamesMenu.Items.Clear();
-        foreach (var chip in _shelf.OverflowGames)
+        int index = FiltersMenu.Items.IndexOf(MenuGamesStart) + 1;
+        foreach (var chip in FoldedGames())
         {
             var item = new MenuItem { Header = $"{chip.Label} · {chip.CountText}", Tag = chip.Key, IsCheckable = true, IsChecked = chip.IsChecked };
             item.Click += (_, _) => _shelf.SelectChip(chip.Key);
-            MoreGamesMenu.Items.Add(item);
+            FiltersMenu.Items.Insert(index++, item);
+            _foldedGameMenuItems.Add(item);
         }
-        OpenMenu(BtnMoreGames, MoreGamesMenu);
+        if (_foldedGameMenuItems.Count == 0) return;
+        var separator = new Separator();
+        FiltersMenu.Items.Insert(index, separator);
+        _foldedGameMenuItems.Add(separator);
     }
 
     private void Sort_Click(object sender, RoutedEventArgs e)
@@ -276,6 +311,7 @@ public partial class ShelfView : UserControl
         if (_shelf == null) return;
         var vm = _shelf.Main;
         MenuLibrarySummary.Header = vm.LibrarySummaryText;
+        AddFoldedGamesToFiltersMenu();
         foreach (var item in new[] { MenuSourceAll, MenuSourceFlick, MenuSourceImported }) item.IsChecked = Equals(item.Tag, vm.ClipSourceFilter);
         foreach (var item in new[] { MenuPeriodAny, MenuPeriod7, MenuPeriod30 }) item.IsChecked = Equals(item.Tag, vm.LibraryPeriod);
         MenuResetFilters.IsEnabled = vm.LibraryHasFilters;
