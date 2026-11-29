@@ -191,7 +191,10 @@ internal static class SharePresentationAssertions
                 Visibility panelBefore = panel.Visibility, customBeforeVisibility = customPanel.Visibility;
                 try
                 {
-                    panel.Visibility = customPanel.Visibility = Visibility.Visible;
+                    // SetCurrentValue keeps SharePanel's IsClipMode binding (a local value would replace
+                    // it and leave Share showing in Rewind mode later).
+                    panel.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Visible);
+                    customPanel.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Visible);
                     custom.Text = "251";
                     using var input = new HwndSource(new HwndSourceParameters("Flick compact Share keyboard fixture") {
                         Width = 1, Height = 1, WindowStyle = 0
@@ -211,7 +214,11 @@ internal static class SharePresentationAssertions
                     Assert.Equal(ShellParts.Content("Editor"), typeof(MainWindow).GetProperty("CurrentContent", Private)!.GetValue(window));
                     Assert.Equal(recentCap.ToString(), custom.Text);
                 }
-                finally { panel.Visibility = panelBefore; customPanel.Visibility = customBeforeVisibility; }
+                finally
+                {
+                    panel.SetCurrentValue(UIElement.VisibilityProperty, panelBefore);
+                    customPanel.SetCurrentValue(UIElement.VisibilityProperty, customBeforeVisibility);
+                }
             }
             finally
             {
