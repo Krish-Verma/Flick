@@ -207,10 +207,13 @@ public partial class SoundQuickPanel : Window
             text.Children.Add(new TextBlock { Text = device.Name, Style = (Style)FindResource("Flick.Text.Body"), TextTrimming = TextTrimming.CharacterEllipsis });
             text.Children.Add(new TextBlock { Text = detail, Style = (Style)FindResource("Flick.Text.Caption"), TextTrimming = TextTrimming.CharacterEllipsis });
             Grid.SetColumn(text, 1);
+            bool busy = _module.IsConnecting(device.ContainerId);
+            if (busy) detail = device.IsConnected ? "Disconnecting…" : "Connecting…";
+            ((TextBlock)text.Children[1]).Text = detail;
             var button = new Button
             {
                 Content = device.IsConnected ? "Disconnect" : "Connect", Tag = device, VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(8, 0, 0, 0),
+                Margin = new Thickness(8, 0, 0, 0), IsEnabled = !busy,
             };
             if (device.IsConnected) button.Style = (Style)FindResource("Flick.Button.Subtle");
             System.Windows.Automation.AutomationProperties.SetName(button, (device.IsConnected ? "Disconnect " : "Connect ") + device.Name);
@@ -230,12 +233,26 @@ public partial class SoundQuickPanel : Window
 
     private void PresentApps(SoundSnapshot snapshot)
     {
-        AppsList.Children.Clear();
         var apps = snapshot.Apps.Where(app => !app.IsSystemSounds).Take(MaximumApps).ToList();
+        // Same apps as on screen: update in place, so a slider being dragged isn't replaced.
+        var rows = AppsList.Children.OfType<Grid>().ToList();
+        if (rows.Count == apps.Count && rows.Count > 0 &&
+            rows.Select(row => (row.Tag as AudioAppSession)?.ProcessId).SequenceEqual(apps.Select(app => (int?)app.ProcessId)))
+        {
+            for (int i = 0; i < rows.Count; i++)
+            {
+                rows[i].Tag = apps[i];
+                if (rows[i].Children[1] is Slider slider && !slider.IsMouseCaptureWithin && !slider.IsKeyboardFocusWithin)
+                    slider.Value = SoundDeviceModel.Percent(apps[i].Volume);
+                rows[i].Children[0].Opacity = apps[i].Muted ? 0.6 : 1;
+            }
+            return;
+        }
+        AppsList.Children.Clear();
         TxtAppsHeading.Visibility = AppsList.Visibility = apps.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         foreach (var app in apps)
         {
-            var grid = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+            var grid = new Grid { Margin = new Thickness(0, 0, 0, 4), Tag = app };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(110) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var name = new TextBlock
@@ -291,12 +308,10 @@ public partial class SoundQuickPanel : Window
 
     private async void Connection_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: BluetoothAudioDevice device } button) return;
-        button.IsEnabled = false;
+        if (sender is not Button { Tag: BluetoothAudioDevice device }) return;
         var result = await _module.SetConnectionAsync(device, !device.IsConnected);
         if (_closing) return;
         TxtStatus.Text = result.Succeeded ? result.Message + " " + device.Name : result.Message;
-        button.IsEnabled = true;
     }
 
     private void Settings_Click(object sender, RoutedEventArgs e)

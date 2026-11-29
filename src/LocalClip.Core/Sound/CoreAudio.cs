@@ -181,7 +181,8 @@ public static class CoreAudio
         {
             enumerator = CreateEnumerator();
             if (string.IsNullOrWhiteSpace(endpointId))
-                enumerator.GetDefaultAudioEndpoint(flow == SoundFlow.Output ? 0 : 1, flow == SoundFlow.Output ? 0 : 2, out device);
+                // eConsole for both flows: the same default the Microphone row names.
+                enumerator.GetDefaultAudioEndpoint(flow == SoundFlow.Output ? 0 : 1, 0, out device);
             else
                 enumerator.GetDevice(endpointId, out device);
             var iid = IidAudioEndpointVolume;

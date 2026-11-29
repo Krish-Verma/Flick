@@ -12,7 +12,7 @@ namespace LocalClip.App;
 /// Settings → Features in the shell. Each optional module exists only while its toggle is on:
 /// the Sound &amp; Bluetooth module (device watcher, quick panel, sound shortcuts) and Gaming mode
 /// (foreground poll, efficiency mode). Turning one off disposes it, so a clipping-only user
-/// runs exactly what Flick ran before these modules existed.
+/// runs exactly what Flick ran before these modules existed (both start off).
 /// </summary>
 public partial class MainWindow
 {
@@ -20,6 +20,9 @@ public partial class MainWindow
     private SoundQuickPanel? _soundPanel;
     private GamingModeService? _gaming;
     private System.Windows.Forms.ToolStripMenuItem? _traySoundItem;
+    // Mouse-down on the tray deactivates (closes) the panel before the click arrives on mouse-up.
+    private DateTime _soundPanelClosedUtc;
+    private static readonly TimeSpan TrayReopenGuard = TimeSpan.FromMilliseconds(400);
 
     internal SoundModule? Sound => _sound;
     internal GamingModeService? GamingMode => _gaming;
@@ -95,6 +98,7 @@ public partial class MainWindow
         if (_quitInProgress || _isRealClosing || _updateInstallInProgress) return;
         if (_sound == null || !_vm.Settings.SoundQuickPanelFromTray) return;
         if (_soundPanel != null) { CloseSoundPanel(); return; }
+        if (DateTime.UtcNow - _soundPanelClosedUtc < TrayReopenGuard) return; // This click closed it.
         OpenSoundPanel();
     }
 
@@ -111,7 +115,11 @@ public partial class MainWindow
             }
         };
         panel.SettingsRequested += () => Dispatcher.BeginInvoke(new Action(() => OnSettingsPageRequested("Sound")));
-        panel.Closed += (_, _) => { if (ReferenceEquals(_soundPanel, panel)) _soundPanel = null; };
+        panel.Closed += (_, _) =>
+        {
+            _soundPanelClosedUtc = DateTime.UtcNow;
+            if (ReferenceEquals(_soundPanel, panel)) _soundPanel = null;
+        };
         _soundPanel = panel;
         _gaming?.NotifyFlickActivated(); // The user is in Flick now: full speed for the panel.
         panel.Show();

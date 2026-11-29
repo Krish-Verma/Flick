@@ -50,6 +50,7 @@ internal static partial class Program
         settings.ApprovedGameProfiles = new() { profile };
         // Settings → Features: Sound & Bluetooth on (synthetic devices), Gaming mode on and waiting.
         settings.SoundModuleEnabled = true;
+        settings.GamingModeEnabled = true;
         settings.MicMuteHotkey = "Ctrl+Alt+M";
         settings.PreferredSoundDevices = new()
         {

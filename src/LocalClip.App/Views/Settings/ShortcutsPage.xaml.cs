@@ -60,7 +60,8 @@ public partial class ShortcutsPage : SettingsPage
 
     protected override void Populate()
     {
-        SoundShortcuts.Visibility = S.SoundModuleEnabled ? Visibility.Visible : Visibility.Collapsed;
+        SoundShortcutsHeading.Visibility = SoundShortcuts.Visibility =
+            S.SoundModuleEnabled ? Visibility.Visible : Visibility.Collapsed;
         foreach (var slot in _slots)
         {
             slot.Chip.Chord = slot.Get(S) ?? "";

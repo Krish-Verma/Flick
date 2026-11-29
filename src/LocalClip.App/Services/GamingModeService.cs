@@ -14,7 +14,7 @@ namespace LocalClip.App.Services;
 /// <item>optional modules pause (<see cref="ActiveChanged"/>; the Sound module stops its Bluetooth listener);</item>
 /// <item>Flick.exe runs in Windows efficiency mode (EcoQoS), while the capture worker is explicitly
 /// kept at full speed so clips never suffer;</item>
-/// <item>when the window is hidden, one compacting collection and a working-set trim return memory to the game.</item>
+/// <item>when the window is hidden, one working-set trim returns memory to the game (no collection, nothing pauses).</item>
 /// </list>
 /// Global shortcuts keep working. A game is: Flick's automatic game session, a recognised game in
 /// front, or any other app covering its whole monitor. The poll runs every 3 s only while Gaming
@@ -80,11 +80,17 @@ public sealed class GamingModeService : IDisposable
         _polling = true;
         try
         {
-            bool automatic = _automaticGameActive();
-            var profiles = _profiles();
-            bool game = automatic || await Task.Run(() => IsGameInFront(profiles));
+            // The user is in Flick (editor, quick panel): full speed, even mid-game.
+            bool flick = IdleMonitor.IsFlickForeground();
+            bool game = false;
+            if (!flick)
+            {
+                bool automatic = _automaticGameActive();
+                var profiles = _profiles();
+                game = automatic || await Task.Run(() => IsGameInFront(profiles));
+            }
             if (_disposed || !_enabled) return;
-            if (_tracker.Observe(game, flickInFront: false))
+            if (_tracker.Observe(game, flickInFront: flick))
             {
                 if (_tracker.IsActive) Enter();
                 else Leave();
@@ -115,11 +121,8 @@ public sealed class GamingModeService : IDisposable
             {
                 await Task.Delay(TimeSpan.FromSeconds(2));
                 if (_disposed || !_tracker.IsActive) return;
-                try
-                {
-                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-                    _ = SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1);
-                }
+                // Only the working set: no collection, so hotkeys and saves are never paused.
+                try { _ = SetProcessWorkingSetSize(GetCurrentProcess(), -1, -1); }
                 catch (Exception error) { FlickLog.Write("Gaming mode", "Couldn't trim memory: " + error.Message); }
             });
         }

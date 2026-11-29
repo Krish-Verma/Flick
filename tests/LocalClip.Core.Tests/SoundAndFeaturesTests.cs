@@ -276,7 +276,7 @@ public class FeatureSettingsTests
             File.WriteAllText(path, JsonSerializer.Serialize(trimmed));
             var loaded = AppSettings.Load(path);
             Assert.False(loaded.SoundModuleEnabled); // Clipping-only until the user opts in.
-            Assert.True(loaded.GamingModeEnabled);
+            Assert.False(loaded.GamingModeEnabled); // Opt-in, like every module.
             Assert.True(loaded.SoundQuickPanelFromTray);
             Assert.True(loaded.ShowAirPodsBattery);
             Assert.True(loaded.AutoSwitchToPreferredDevices);
@@ -298,7 +298,7 @@ public class FeatureSettingsTests
         Assert.True(effects.HasFlag(SettingsEffects.Features));
         Assert.True(effects.HasFlag(SettingsEffects.Hotkeys)); // Sound shortcuts register or release.
         var gaming = SettingsChangeRulesTests.Clone(before);
-        gaming.GamingModeEnabled = false;
+        gaming.GamingModeEnabled = true;
         Assert.Equal(SettingsEffects.Features, SettingsChangeRules.Diff(before, gaming));
         var hotkey = SettingsChangeRulesTests.Clone(before);
         hotkey.MicMuteHotkey = "Ctrl+Alt+M";

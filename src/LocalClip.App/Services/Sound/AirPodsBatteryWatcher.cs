@@ -20,6 +20,10 @@ public sealed class AirPodsBatteryWatcher : IDisposable
     private BluetoothLEAdvertisementWatcher? _watcher;
     private AirPodsBattery? _latest;
     private DateTime _latestUtc;
+    private short _latestRssi = short.MinValue;
+    /// <summary>A weaker broadcast replaces the reading only after this long (several AirPods nearby).</summary>
+    private static readonly TimeSpan StrongestHold = TimeSpan.FromSeconds(15);
+    private const short RssiTolerance = 6;
     private bool _disposed;
 
     /// <summary>A new or changed reading (raised on a Windows thread).</summary>
@@ -94,12 +98,18 @@ public sealed class AirPodsBatteryWatcher : IDisposable
                 using (var reader = DataReader.FromBuffer(data.Data)) reader.ReadBytes(bytes);
                 if (AirPodsAdvertisement.TryParse(bytes) is not { } battery) continue;
                 bool changed;
+                short rssi = args.RawSignalStrengthInDBm;
                 lock (_gate)
                 {
                     if (_watcher == null) return;
-                    changed = _latest != battery || DateTime.UtcNow - _latestUtc > ReadingLifetime;
+                    var now = DateTime.UtcNow;
+                    // Follow the closest pair: a clearly weaker broadcast (someone else's AirPods)
+                    // can't take over until the closest one has been quiet for a while.
+                    if (_latest != null && rssi < _latestRssi - RssiTolerance && now - _latestUtc < StrongestHold) return;
+                    changed = _latest != battery || now - _latestUtc > ReadingLifetime;
                     _latest = battery;
-                    _latestUtc = DateTime.UtcNow;
+                    _latestUtc = now;
+                    _latestRssi = rssi;
                 }
                 if (changed) Changed?.Invoke();
                 return;

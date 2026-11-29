@@ -5,8 +5,8 @@ using LocalClip.Core.Rules;
 namespace LocalClip.App.Views.Settings;
 
 /// <summary>
-/// Settings → Features: the module hub. Clipping is always on; Sound &amp; Bluetooth (off by
-/// default) and Gaming mode (on by default, it only makes Flick lighter) are toggles. A module
+/// Settings → Features: the module hub. Clipping is always on; Sound &amp; Bluetooth and Gaming
+/// mode are toggles, both off by default. A module
 /// that is off loads nothing: the shell creates and disposes it from these settings.
 /// </summary>
 public partial class FeaturesPage : SettingsPage
@@ -16,7 +16,7 @@ public partial class FeaturesPage : SettingsPage
     public override string PageKey => SettingsPageDefaults.Features;
 
     protected override string RestoreDefaultsMessage =>
-        "Restore the default features? Sound & Bluetooth turns off and Gaming mode turns on. Your clips aren't affected.";
+        "Restore the default features? Sound & Bluetooth and Gaming mode turn off. Your clips aren't affected.";
 
     /// <summary>Open the Sound page (the section list's Sound entry appears while the module is on).</summary>
     public event Action? SoundPageRequested;

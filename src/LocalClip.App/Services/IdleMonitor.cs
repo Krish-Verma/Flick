@@ -63,6 +63,13 @@ public static class IdleMonitor
         return pid == SelfProcessId;
     }
 
+    /// <summary>Flick (any of its windows: the shell, the quick panel, a toast) owns the foreground.</summary>
+    public static bool IsFlickForeground()
+    {
+        try { return IsFlickWindow(GetForegroundWindow()); }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { return false; }
+    }
+
     /// <summary>The foreground window covers its whole monitor and is not Flick, the desktop or the shell.</summary>
     public static bool IsForegroundFullscreen()
     {

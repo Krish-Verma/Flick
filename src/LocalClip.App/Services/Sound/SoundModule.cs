@@ -51,6 +51,10 @@ public sealed class SoundModule : IDisposable
     private CoreAudio.Watcher? _watcher;
     private AirPodsBatteryWatcher? _battery;
     private bool _batteryEnabled;
+    // Devices with a connect or disconnect in flight: their buttons stay busy until Windows
+    // reports the new state (or the wait runs out), so a second request can't pile on.
+    private readonly Dictionary<string, bool> _connecting = new(StringComparer.OrdinalIgnoreCase);
+    public static readonly TimeSpan ConnectWait = TimeSpan.FromSeconds(12);
     private bool _gaming;
     private bool _disposed;
     private readonly bool _fixture;
@@ -87,8 +91,9 @@ public sealed class SoundModule : IDisposable
         {
             var watcher = new CoreAudio.Watcher();
             watcher.Changed += OnDevicesChanged;
-            if (_disposed) { watcher.Dispose(); return; }
-            _watcher = watcher;
+            Volatile.Write(ref _watcher, watcher);
+            // Dispose may have run meanwhile: whoever takes the watcher out releases it.
+            if (Volatile.Read(ref _disposed) && Interlocked.Exchange(ref _watcher, null) is { } late) late.Dispose();
         });
     }
 
@@ -102,6 +107,9 @@ public sealed class SoundModule : IDisposable
     public event Action<string>? Notice;
 
     public bool HasViewers => _viewers.Count > 0;
+
+    /// <summary>True while a connect or disconnect for this device is in flight.</summary>
+    public bool IsConnecting(string containerId) => _connecting.ContainsKey(containerId);
 
     // ---------------------------------------------------------------- viewers and gaming
 
@@ -201,6 +209,9 @@ public sealed class SoundModule : IDisposable
         if (_disposed || generation != _refreshGeneration) return;
         var before = Snapshot;
         Snapshot = next with { Battery = _battery?.Latest };
+        foreach (var device in next.Bluetooth)
+            if (_connecting.TryGetValue(device.ContainerId, out bool target) && device.IsConnected == target)
+                _connecting.Remove(device.ContainerId);
         // A Bluetooth headset just connected: listen for its battery for a minute.
         bool connected = next.Bluetooth.Any(device => device.IsConnected &&
             !before.Bluetooth.Any(old => old.ContainerId == device.ContainerId && old.IsConnected));
@@ -266,7 +277,13 @@ public sealed class SoundModule : IDisposable
 
     public async Task<SoundResult> SetConnectionAsync(BluetoothAudioDevice device, bool connect)
     {
+        if (_connecting.ContainsKey(device.ContainerId)) return SoundResult.Ok(connect ? "Connecting…" : "Disconnecting…");
+        _connecting[device.ContainerId] = connect;
+        Changed?.Invoke();
         var result = await RunAsync(() => CoreAudio.SetBluetoothConnection(device.EndpointIds, connect), refresh: false);
+        if (!result.Succeeded) _connecting.Remove(device.ContainerId);
+        else _ = ExpireConnectingAsync(device.ContainerId);
+        Changed?.Invoke();
         if (result.Succeeded && connect && _batteryEnabled && AirPodsAdvertisement.IsApplePairedName(device.Name))
         {
             _batteryWindow.Stop();
@@ -275,6 +292,15 @@ public sealed class SoundModule : IDisposable
         }
         // The device-change subscription refreshes when Windows finishes connecting.
         return result;
+    }
+
+    private async Task ExpireConnectingAsync(string containerId)
+    {
+        await Task.Delay(ConnectWait);
+        await UiThread.On(_dispatcher);
+        if (_disposed || !_connecting.Remove(containerId)) return;
+        Changed?.Invoke(); // Windows never reported the change: the button is usable again.
+        _ = RefreshAsync();
     }
 
     /// <summary>The "Mute microphone" shortcut: every active mic, so no app keeps hearing you.</summary>
@@ -341,15 +367,13 @@ public sealed class SoundModule : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
+        Volatile.Write(ref _disposed, true);
         _refreshDebounce.Stop();
         _batteryWindow.Stop();
         _viewers.Clear();
         _battery?.Dispose();
         _battery = null;
-        var watcher = _watcher;
-        _watcher = null;
-        if (watcher != null) _ = Task.Run(watcher.Dispose); // Unsubscribing touches COM; never on the UI thread.
+        if (Interlocked.Exchange(ref _watcher, null) is { } watcher) _ = Task.Run(watcher.Dispose); // Unsubscribing touches COM; never on the UI thread.
         Changed = null;
         Notice = null;
     }

@@ -23,7 +23,7 @@ the PC, while clipping keeps working.
    - AirPods/Beats battery (left, right, case).
    - Two optional shortcuts: mute microphone, and switch output device.
    - A quick panel that opens from a left-click on the tray icon.
-3. **Gaming mode (on by default; it only makes Flick lighter).**
+3. **Gaming mode (off by default, opt-in like every module).**
    - While a game is in front, optional modules pause (Bluetooth battery scanning) and the hidden window's memory
      is trimmed once.
    - The Flick UI process runs in Windows efficiency mode (EcoQoS).
@@ -73,7 +73,7 @@ the PC, while clipping keeps working.
 | `ShowAirPodsBattery` | true; only acts while the module is on |
 | `MicMuteHotkey` | "" |
 | `SwitchOutputHotkey` | "" |
-| `GamingModeEnabled` | true |
+| `GamingModeEnabled` | false: opt-in, so a clipping-only user runs no foreground poll |
 
 No schema bump is needed: missing properties take their defaults.
 
@@ -131,7 +131,10 @@ No schema bump is needed: missing properties take their defaults.
   - On entry it does three things:
     1. raises `ActiveChanged(true)`;
     2. applies EcoQoS to Flick.exe, and explicitly opts the capture worker PID out of throttling;
-    3. if the window is hidden, runs one compacting GC and trims the working set.
+    3. if the window is hidden, trims the working set once. There is deliberately no GC call, because a blocking
+       collection would pause the hotkey and save path.
+  - Flick in front wins over everything, including the automatic game session. While the user is in Flick (the
+    editor or the quick panel), Gaming mode stays off.
   - On exit it removes EcoQoS.
 
 ### Added after the competitor research (same day)

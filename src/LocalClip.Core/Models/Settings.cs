@@ -132,8 +132,8 @@ public class AppSettings
     public bool KeepBluetoothStereo { get; set; } = true;
     public string MicMuteHotkey { get; set; } = "";
     public string SwitchOutputHotkey { get; set; } = "";
-    // Gaming mode only makes Flick lighter while a game is in front, so it starts on.
-    public bool GamingModeEnabled { get; set; } = true;
+    // Gaming mode is opt-in like every module: off, Flick runs no foreground poll at all.
+    public bool GamingModeEnabled { get; set; } = false;
 
     // Nonpersistent diagnostic: unreadable/invalid settings are not deleted or
     // silently overwritten. Display the warning after app initialization.

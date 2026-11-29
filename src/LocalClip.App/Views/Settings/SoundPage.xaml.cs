@@ -179,12 +179,14 @@ public partial class SoundPage : SettingsPage
             string help = device.IsConnected ? "Connected" : "Paired, not connected";
             if (owner != null && owner.ContainerId == device.ContainerId && snapshot.Battery is { } battery)
                 help += " · " + AirPodsAdvertisement.Describe(battery);
-            var row = DynamicRow(device.Name, help);
+            bool busy = _module?.IsConnecting(device.ContainerId) == true;
+            var row = DynamicRow(device.Name, busy ? (device.IsConnected ? "Disconnecting…" : "Connecting…") : help);
             var button = new Button
             {
                 Content = device.IsConnected ? "Disconnect" : "Connect",
                 Style = device.IsConnected ? (Style)FindResource("Flick.Button.Subtle") : null,
                 Tag = device,
+                IsEnabled = !busy,
             };
             AutomationPropertiesHelper.SetName(button, (device.IsConnected ? "Disconnect " : "Connect ") + device.Name);
             button.Click += Connection_Click;
@@ -231,6 +233,14 @@ public partial class SoundPage : SettingsPage
 
     private void PresentApps(SoundSnapshot snapshot)
     {
+        // Same apps as on screen: update levels in place, so a slider being dragged isn't replaced.
+        var rows = AppsList.Children.OfType<SettingRow>().Where(row => row.Content is StackPanel).ToList();
+        if (rows.Count == snapshot.Apps.Count && rows.Count > 0 &&
+            rows.Select(row => (row.Tag as AudioAppSession)?.ProcessId).SequenceEqual(snapshot.Apps.Select(app => (int?)app.ProcessId)))
+        {
+            for (int i = 0; i < rows.Count; i++) UpdateAppRow(rows[i], snapshot.Apps[i]);
+            return;
+        }
         AppsList.Children.Clear();
         if (snapshot.Apps.Count == 0)
         {
@@ -240,6 +250,7 @@ public partial class SoundPage : SettingsPage
         foreach (var app in snapshot.Apps)
         {
             var row = DynamicRow(app.Name, app.Muted ? "Muted" : SoundDeviceModel.Percent(app.Volume) + "%");
+            row.Tag = app;
             var panel = new StackPanel { Orientation = Orientation.Horizontal };
             var mute = new Button { Style = (Style)FindResource("Flick.Button.Icon"), Margin = new Thickness(0, 0, 8, 0), Tag = app };
             mute.Content = new ContentControl
@@ -261,6 +272,20 @@ public partial class SoundPage : SettingsPage
             row.Content = panel;
             AppsList.Children.Add(row);
         }
+    }
+
+    private void UpdateAppRow(SettingRow row, AudioAppSession app)
+    {
+        row.Tag = app;
+        row.Title = app.Name;
+        if (row.Content is not StackPanel { Children: [Button mute, Slider slider] }) return;
+        mute.Tag = app;
+        slider.Tag = app;
+        ((ContentControl)mute.Content).Content = FindResource(app.Muted ? "Flick.Icon.Geometry.Mute" : "Flick.Icon.Geometry.Speaker");
+        AutomationPropertiesHelper.SetName(mute, (app.Muted ? "Unmute " : "Mute ") + app.Name);
+        bool interacting = slider.IsMouseCaptureWithin || slider.IsKeyboardFocusWithin;
+        if (!interacting) slider.Value = SoundDeviceModel.Percent(app.Volume);
+        if (!interacting) row.Help = app.Muted ? "Muted" : SoundDeviceModel.Percent(app.Volume) + "%";
     }
 
     private sealed record PriorityCandidate(SoundEndpoint Endpoint, string Name);
@@ -339,16 +364,11 @@ public partial class SoundPage : SettingsPage
 
     private async void Connection_Click(object sender, RoutedEventArgs e)
     {
-        if (_module == null || sender is not Button { Tag: BluetoothAudioDevice device } button) return;
-        button.IsEnabled = false;
-        var row = button.Parent as SettingRow;
+        if (_module == null || sender is not Button { Tag: BluetoothAudioDevice device }) return;
+        // The module marks the device busy and the list re-presents; only a failure needs words here.
         var result = await _module.SetConnectionAsync(device, !device.IsConnected);
-        if (row != null)
-        {
-            if (result.Succeeded) row.Help = result.Message;
-            else row.Error = result.Message;
-        }
-        button.IsEnabled = true;
+        if (!result.Succeeded) RowAirPodsBattery.Error = device.Name + ": " + result.Message;
+        else if (RowAirPodsBattery.Error.StartsWith(device.Name + ":", StringComparison.Ordinal)) RowAirPodsBattery.Error = "";
     }
 
     private void AppVolume_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)

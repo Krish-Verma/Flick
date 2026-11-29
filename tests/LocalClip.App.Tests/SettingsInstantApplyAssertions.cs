@@ -76,11 +76,11 @@ internal static class SettingsInstantApplyAssertions
         var nav = Find<RadioButton>(view, "NavSound");
         Assert.Equal(Visibility.Collapsed, nav.Visibility);
         view.ShowCategory("Shortcuts");
-        Assert.Equal(Visibility.Collapsed, Find<StackPanel>(view.Page<ShortcutsPage>("Shortcuts"), "SoundShortcuts").Visibility);
+        Assert.Equal(Visibility.Collapsed, Find<Border>(view.Page<ShortcutsPage>("Shortcuts"), "SoundShortcuts").Visibility);
         view.ShowCategory("Features");
         var features = view.Page<FeaturesPage>("Features");
         Assert.False(Find<CheckBox>(features, "ChkSoundModule").IsChecked);
-        Assert.True(Find<CheckBox>(features, "ChkGamingMode").IsChecked);
+        Assert.False(Find<CheckBox>(features, "ChkGamingMode").IsChecked); // Opt-in.
         Find<CheckBox>(features, "ChkSoundModule").IsChecked = true;
         Assert.True(fixture.Settings.SoundModuleEnabled);
         Assert.Equal(Visibility.Visible, nav.Visibility);
