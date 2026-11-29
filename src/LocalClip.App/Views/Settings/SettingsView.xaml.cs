@@ -31,6 +31,9 @@ public partial class SettingsView : UserControl
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         InitializeComponent();
+        // At the minimum window height the section list scrolls; whenever its size changes (first
+        // layout, or the window shrinking) keep the open section visible.
+        SettingsNavigationScroll.SizeChanged += (_, _) => KeepSectionInView();
         _context.Service.Changed += OnSettingsChanged;
         PresentReview();
         PresentModules();
@@ -123,12 +126,17 @@ public partial class SettingsView : UserControl
         PresentModules();
         var nav = NavButton(category);
         nav.IsChecked = true;
-        nav.BringIntoView(); // The section list scrolls at the minimum window height.
+        nav.BringIntoView(); // The section list scrolls at the minimum window height (see KeepSectionInView).
         SettingsScroll.ScrollToTop();
         if (_visible) page.Show();
     }
 
     private RadioButton NavButton(string category) => (RadioButton)FindName("Nav" + category);
+
+    private void KeepSectionInView()
+    {
+        if (CurrentCategory is { } category && NavButton(category) is { IsChecked: true } nav) nav.BringIntoView();
+    }
 
     private void Nav_Checked(object sender, RoutedEventArgs e)
     {
