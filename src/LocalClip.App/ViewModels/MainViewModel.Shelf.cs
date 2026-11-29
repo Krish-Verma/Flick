@@ -45,32 +45,35 @@ public partial class MainViewModel
         else PauseResourceSampling();
     }
 
-    /// <summary>Favorite or unfavorite several clips (multi-select). Returns how many changed.</summary>
-    public int SetFavorite(IEnumerable<ClipMetadata> clips, bool favorite)
+    /// <summary>
+    /// Favorite or unfavorite several clips (multi-select). The cards change at once; the index is
+    /// written once for the whole batch (<see cref="ClipStorage.UpdateClips"/>) off the UI thread,
+    /// and a failed write puts the stars back. Returns how many changed.
+    /// </summary>
+    public async Task<int> SetFavoriteAsync(IEnumerable<ClipMetadata> clips, bool favorite)
     {
-        int changed = 0;
-        foreach (var clip in clips.ToList())
+        var changed = clips.Where(clip => clip.IsFavorite != favorite).ToList();
+        if (changed.Count == 0) return 0;
+        void Present(bool value)
         {
-            if (clip.IsFavorite == favorite) continue;
-            clip.IsFavorite = favorite;
-            try
+            foreach (var clip in changed)
             {
-                _storage.AddOrUpdateClip(clip);
+                clip.IsFavorite = value;
                 clip.NotifyOrganizationChanged();
-                changed++;
             }
-            catch (Exception error)
-            {
-                clip.IsFavorite = !favorite;
-                StatusDetails = "Couldn't save favorite: " + error.Message;
-            }
-        }
-        if (changed > 0)
-        {
             RefreshOrganizationFacets();
             ApplyFilter();
         }
-        return changed;
+        Present(favorite);
+        var storage = _storage;
+        string? failure = null;
+        try { await Task.Run(() => storage.UpdateClips(changed)); }
+        catch (Exception error) { failure = error.Message; }
+        await UiThread.On(_pollTimer.Dispatcher); // The clips and filters are bound.
+        if (failure == null) return changed.Count;
+        Present(!favorite);
+        StatusDetails = "Couldn't save favorite: " + failure;
+        return 0;
     }
 
     /// <summary>
@@ -106,26 +109,29 @@ public partial class MainViewModel
         return removed;
     }
 
-    /// <summary>Renames one clip without changing the selection (F2 on a shelf card).</summary>
-    public bool RenameClip(ClipMetadata clip, string title)
+    /// <summary>Renames one clip without changing the selection (F2 on a shelf card). The index write runs off the UI thread.</summary>
+    public async Task<bool> RenameClipAsync(ClipMetadata clip, string title)
     {
         if (string.IsNullOrWhiteSpace(title)) return false;
-        try
-        {
-            if (!_storage.RenameClip(clip.Id, title.Trim()))
-            {
-                StatusDetails = "Clip could not be found for renaming.";
-                return false;
-            }
-            ReloadClips();
-            StatusDetails = "Clip renamed.";
-            return true;
-        }
+        var storage = _storage;
+        string id = clip.Id, trimmed = title.Trim();
+        bool renamed;
+        try { renamed = await Task.Run(() => storage.RenameClip(id, trimmed)); }
         catch (Exception error)
         {
+            await UiThread.On(_pollTimer.Dispatcher);
             StatusDetails = "Couldn't rename clip: " + error.Message;
             return false;
         }
+        await UiThread.On(_pollTimer.Dispatcher); // ReloadClips changes bound collections.
+        if (!renamed)
+        {
+            StatusDetails = "Clip could not be found for renaming.";
+            return false;
+        }
+        ReloadClips();
+        StatusDetails = "Clip renamed.";
+        return true;
     }
 
     /// <summary>

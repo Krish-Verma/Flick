@@ -183,7 +183,8 @@ public partial class MainViewModel
         clip.ApplyAvailabilityObservation(output, true);
         ApplyKeptClipTrim(clip, output, duration);
         ApplyKeptClipMix(clip, output, audioMix);
-        ApplySavedClipMetadata(clip, output, _pendingRewindRequestedUtc, 0, info, takeMarkers: false);
+        await ApplySavedClipMetadataAsync(clip, output, _pendingRewindRequestedUtc, 0, info, takeMarkers: false);
+        await UiThread.On(_pollTimer.Dispatcher);
         ReloadClips();
         SelectedClip = FilteredClips.FirstOrDefault(c => c.Id == clip.Id) ?? clip;
         StatusDetails = "Clip saved";

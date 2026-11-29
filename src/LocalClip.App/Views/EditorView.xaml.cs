@@ -648,7 +648,7 @@ public partial class EditorView : UserControl
         if (_editor.IsRewind || _vm.SelectedClip == null) return;
         string current = _vm.SelectedClip.DisplayTitle;
         string? title = FlickDialog.Prompt("Rename clip", "Enter a clip title:", current);
-        if (title != null) _vm.RenameSelectedClip(title);
+        if (title != null) _ = _vm.RenameSelectedClipAsync(title);
     }
 
     private void BtnDelete_Click(object sender, RoutedEventArgs e)

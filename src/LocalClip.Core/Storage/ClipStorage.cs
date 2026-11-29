@@ -196,6 +196,39 @@ public sealed class ClipStorage
         }
     }
 
+    /// <summary>
+    /// Replaces several indexed clips (matched by id) with one durable index write: the shelf's
+    /// batch favorite. Clips that are no longer indexed are skipped. If the write fails, every
+    /// entry is restored and the error is thrown. Returns how many entries were replaced.
+    /// </summary>
+    public int UpdateClips(IEnumerable<ClipMetadata> clips)
+    {
+        ArgumentNullException.ThrowIfNull(clips);
+        var batch = clips.Where(clip => clip != null).GroupBy(clip => clip.Id, StringComparer.Ordinal)
+            .Select(group => group.Last()).ToList();
+        foreach (var clip in batch) ValidateOrganization(clip);
+        lock (_lock)
+        {
+            var replaced = new List<(int Index, ClipMetadata Previous, ClipMetadata Clip)>();
+            foreach (var clip in batch)
+            {
+                int index = _clips.FindIndex(c => c.Id == clip.Id);
+                if (index < 0 || _pendingRemoval.Contains(clip.Id)) continue;
+                replaced.Add((index, _clips[index], clip));
+                _clips[index] = clip;
+            }
+            if (replaced.Count == 0) return 0;
+            try { SaveIndexLocked(); }
+            catch
+            {
+                foreach (var entry in replaced) _clips[entry.Index] = entry.Previous;
+                throw;
+            }
+            foreach (var entry in replaced) IndexSetLocked(entry.Clip);
+            return replaced.Count;
+        }
+    }
+
     /// <summary>Commit a late worker result only to its still-indexed source.
     /// This cannot register a new capture or revive a removed/unlinked item.</summary>
     public bool TryUpdateExistingClip(ClipMetadata expected, string originalPath,

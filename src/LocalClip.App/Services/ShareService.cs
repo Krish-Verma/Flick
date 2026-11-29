@@ -110,17 +110,20 @@ public sealed class ShareService : IDisposable
             if (PreferredCaptureEncoderId != null) exporter.PreferredCaptureEncoderId = PreferredCaptureEncoderId;
             ExportResult result = await exporter.ExportForDiscordAsync(clip, snapshot, progress, cancellationToken);
             if (!result.Success) return new ShareExportOutcome(result, false, targetMb);
-            // On the caller's (UI) thread, as before: the clip raises change
-            // notifications that bound views and observers expect on the dispatcher.
-            bool indexed = _storage().TryUpdateExistingClip(clip, originalPath, connectedFolderId, current =>
+            // The durable index write runs on a worker (spec 6.4); the clip's change
+            // notifications are marshalled by its observers, and this method resumes
+            // on the caller's context afterwards.
+            var storage = _storage();
+            int exportTargetMb = snapshot.DiscordTargetSizeMb;
+            bool indexed = await Task.Run(() => storage.TryUpdateExistingClip(clip, originalPath, connectedFolderId, current =>
             {
                 current.ExportedFilePath = result.ExportFilePath;
                 current.ExportedFileSizeBytes = result.FileSizeBytes;
                 current.LastExportFingerprint = result.Fingerprint;
                 current.IsExportReady = true;
                 current.LastExportedAtUtc = DateTimeOffset.UtcNow;
-                current.LastExportTargetMb = snapshot.DiscordTargetSizeMb;
-            });
+                current.LastExportTargetMb = exportTargetMb;
+            }));
             return new ShareExportOutcome(result, indexed, targetMb);
         }
         finally

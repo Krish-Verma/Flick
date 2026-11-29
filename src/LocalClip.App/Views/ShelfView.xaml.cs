@@ -213,7 +213,7 @@ public partial class ShelfView : UserControl
     {
         if (_shelf == null) return;
         string? title = FlickDialog.Prompt("Rename clip", "Enter a clip title:", item.Clip.DisplayTitle);
-        if (title != null) _shelf.Main.RenameClip(item.Clip, title);
+        if (title != null) _ = _shelf.Main.RenameClipAsync(item.Clip, title);
         FocusItem(item);
     }
 

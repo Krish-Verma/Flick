@@ -503,7 +503,7 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     {
         if (items.Count == 0) return;
         bool favorite = !items.All(item => item.IsFavorite);
-        _vm.SetFavorite(items.Select(item => item.Clip), favorite);
+        _ = _vm.SetFavoriteAsync(items.Select(item => item.Clip).ToList(), favorite);
     }
 
     // ---- Delete with Undo (spec 5.2) ----

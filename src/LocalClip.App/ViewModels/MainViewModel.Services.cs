@@ -147,11 +147,12 @@ public partial class MainViewModel
     }
 
     /// <summary>
-    /// Runs on the UI thread once a saved clip is indexed: applies a save-length trim,
-    /// converts pending mark-moment timestamps and records the game. Non-destructive
-    /// metadata only; a failure here never turns a saved clip into a failed save.
+    /// Once a saved clip is indexed: applies a save-length trim, converts pending mark-moment
+    /// timestamps and records the game. Called on the UI thread; the index write runs on a worker
+    /// (spec 6.4, this runs after every save while gaming) and the method finishes on the UI thread.
+    /// Non-destructive metadata only; a failure here never turns a saved clip into a failed save.
     /// </summary>
-    private void ApplySavedClipMetadata(ClipMetadata clip, string filePath, DateTime requestedUtc,
+    private async Task ApplySavedClipMetadataAsync(ClipMetadata clip, string filePath, DateTime requestedUtc,
         int trimToLastSeconds, ReplaySavedInfo info, bool takeMarkers = true)
     {
         // A kept Rewind selection starts at an arbitrary offset in the snapshot, so pending
@@ -164,10 +165,11 @@ public partial class MainViewModel
         if (markers.Count == 0 && !trim && !gameKnown) return;
         var range = SaveLengthTrim.ForLastSeconds(clip.DurationSeconds, trimToLastSeconds);
         var storage = _storage;
+        var dispatcher = _pollTimer.Dispatcher;
         try
         {
-            // UI thread, like main's other index edits: the clip raises change notifications.
-            bool updated = storage.TryUpdateExistingClip(clip, filePath, "", current =>
+            // The clip's change notifications from the worker are marshalled by its observers.
+            bool updated = await Task.Run(() => storage.TryUpdateExistingClip(clip, filePath, "", current =>
             {
                 // A freshly registered clip has no markers yet; never merge into a
                 // pre-existing entry that registration returned as a duplicate.
@@ -179,13 +181,15 @@ public partial class MainViewModel
                     current.GameName = game.Length <= ClipOrganization.MaxGameNameLength
                         ? game : game[..ClipOrganization.MaxGameNameLength].Trim();
                 }
-            });
+            }));
+            await UiThread.On(dispatcher);
             if (updated) clip.NotifyOrganizationChanged();
         }
         catch (Exception error)
         {
             Debug.WriteLine("[Flick] Saved clip details were not applied: " + error.Message);
         }
+        await UiThread.On(dispatcher);
     }
 
     /// <summary>After each save: low-disk check, then the opt-in storage cap. Off the UI thread.</summary>

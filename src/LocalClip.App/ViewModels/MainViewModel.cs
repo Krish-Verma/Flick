@@ -1468,8 +1468,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                         // unrelated imported paths are still being checked.
                         clip.ApplyAvailabilityObservation(filePath, true);
                         // Save-length trim, mark-moment markers and the game name.
-                        ApplySavedClipMetadata(clip, filePath, context.RequestedUtc,
+                        await ApplySavedClipMetadataAsync(clip, filePath, context.RequestedUtc,
                             context.TrimToLastSeconds, info);
+                        await LocalClip.App.Services.UiThread.On(_pollTimer.Dispatcher);
                         // Reloading an ObservableCollection can temporarily clear the
                         // ListBox selection through its TwoWay binding. Snapshot the
                         // edit context BEFORE rebuilding the gallery.
@@ -2192,26 +2193,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public void RenameSelectedClip(string newTitle)
-    {
-        if (SelectedClip == null || string.IsNullOrWhiteSpace(newTitle)) return;
-        try
-        {
-            if (!_storage.RenameClip(SelectedClip.Id, newTitle.Trim()))
-            {
-                StatusDetails = "Clip could not be found for renaming.";
-                return;
-            }
-            ReloadClips();
-            StatusDetails = "Clip renamed.";
-        }
-        catch (Exception ex)
-        {
-            // A locked, damaged or inaccessible metadata index should report
-            // an error, never terminate Flick through the WPF click handler.
-            StatusDetails = "Couldn't rename clip: " + ex.Message;
-        }
-    }
+    /// <summary>Renames the open clip. The index write runs off the UI thread.</summary>
+    public Task<bool> RenameSelectedClipAsync(string newTitle) =>
+        SelectedClip == null ? Task.FromResult(false) : RenameClipAsync(SelectedClip, newTitle);
 
     public async Task SendToDiscordWebhookAsync(string message = "")
     {
