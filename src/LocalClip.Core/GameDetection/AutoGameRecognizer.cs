@@ -53,6 +53,42 @@ public static class AutoGameRecognizer
         "Battle.net", "Origin",
     };
 
+    // Xbox / Game Pass and other Microsoft Store packages: ...\WindowsApps\<Name>_<Version>_<Arch>__<Publisher>\.
+    // Most Store packages are apps, not games, so only two shapes count: a game's Content folder,
+    // or an exe directly in the package folder. Known apps and system packages never count.
+    private const string WindowsAppsRoot = @"\WindowsApps\";
+    private const string ContentFolder = @"Content\";
+
+    private static readonly string[] ExcludedPackagePrefixes =
+    [
+        "Microsoft.Windows", "MicrosoftWindows.", "Microsoft.Xbox", "Microsoft.Gaming", "Microsoft.Zune",
+        "Microsoft.MicrosoftEdge", "Microsoft.Edge", "Microsoft.Office", "Microsoft.MicrosoftOffice", "Microsoft.OneDrive",
+        "Microsoft.OneNote", "Microsoft.OutlookForWindows", "Microsoft.Teams", "MicrosoftTeams", "MSTeams",
+        "Microsoft.SkypeApp", "Microsoft.Bing", "Microsoft.Todos", "Microsoft.Paint", "Microsoft.MSPaint",
+        "Microsoft.ScreenSketch", "Microsoft.Photos", "Microsoft.YourPhone", "Microsoft.People", "Microsoft.GetHelp",
+        "Microsoft.Getstarted", "Microsoft.Copilot", "Microsoft.549981C3F5F10", "Microsoft.MicrosoftStickyNotes",
+        "Microsoft.MicrosoftJournal", "Microsoft.Whiteboard", "Microsoft.PowerAutomateDesktop", "Microsoft.PowerToys",
+        "Microsoft.DesktopAppInstaller", "Microsoft.StorePurchaseApp", "Microsoft.Services.Store", "Microsoft.SecHealthUI",
+        "Microsoft.VCLibs", "Microsoft.NET", "Microsoft.UI.Xaml", "Microsoft.WindowsAppRuntime", "Microsoft.Wallet",
+        "Microsoft.MixedReality", "Microsoft.Microsoft3DViewer", "Microsoft.Print3D", "Microsoft.Messaging",
+        "Microsoft.WebMediaExtensions", "Microsoft.HEIFImageExtension", "Microsoft.HEVCVideoExtension",
+        "Microsoft.VP9VideoExtensions", "Microsoft.WebpImageExtension", "Microsoft.RawImageExtension",
+        "Microsoft.AV1VideoExtension", "Microsoft.MPEG2VideoExtension", "Clipchamp.", "SpotifyAB.", "5319275A.",
+        "4DF9E0F8.Netflix", "Disney.", "AppleInc.", "Facebook.", "NVIDIACorp.", "AdvancedMicroDevicesInc",
+        "RealtekSemiconductorCorp.", "AppUp.IntelGraphicsExperience", "DolbyLaboratories.",
+    ];
+
+    // Store apps that live directly in their package folder.
+    private static readonly HashSet<string> ExcludedPackageExecutables = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ApplicationFrameHost.exe", "WinStore.App.exe", "WindowsTerminal.exe", "Notepad.exe", "CalculatorApp.exe",
+        "mspaint.exe", "PaintApp.exe", "SnippingTool.exe", "ScreenSketch.exe", "Photos.exe", "Microsoft.Photos.exe",
+        "Video.UI.exe", "Music.UI.exe", "GameBar.exe", "XboxPcApp.exe", "XboxPcAppFT.exe", "msedge.exe", "olk.exe",
+        "ms-teams.exe", "Teams.exe", "Copilot.exe", "PhoneExperienceHost.exe", "Clipchamp.exe", "Spotify.exe",
+        "WhatsApp.exe", "Netflix.exe", "Disney.exe", "iTunes.exe", "AppleMusic.exe", "AppleTV.exe", "Messenger.exe",
+        "Instagram.exe", "Telegram.exe", "Discord.exe", "Slack.exe", "Zoom.exe", "Code.exe", "PowerToys.exe",
+    };
+
     // Launchers, overlays, anti-cheat, crash reporters and installers.
     private static readonly HashSet<string> ExcludedExecutables = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -116,7 +152,8 @@ public static class AutoGameRecognizer
         if (IsExcludedExecutable(exeName)) return null;
         if (GameNameResolver.TryGetKnownName(exeName, windowTitle ?? "", out string known))
             return new(known, path, GameRecognitionSource.KnownTitle);
-        return LibraryFolder(path) is { } folder ? new(folder, path, GameRecognitionSource.LauncherLibrary) : null;
+        if (LibraryFolder(path) is { } folder) return new(folder, path, GameRecognitionSource.LauncherLibrary);
+        return StorePackageGame(path, exeName, windowTitle) is { } name ? new(name, path, GameRecognitionSource.LauncherLibrary) : null;
     }
 
     public static ApprovedGameProfile? MatchProfile(string path, IReadOnlyList<ApprovedGameProfile>? profiles) =>
@@ -212,6 +249,34 @@ public static class AutoGameRecognizer
 
     private static bool IsExcludedPath(string path) =>
         ExcludedPathSegments.Any(segment => path.Contains(segment, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// An Xbox / Game Pass game installed as a Store package: its exe sits in a Content folder of the
+    /// package, or directly in the package folder, and neither the package nor the exe is a known
+    /// app or system component. The package folder has no friendly name, so the window title names
+    /// the game (the exe name when there is no title).
+    /// </summary>
+    private static string? StorePackageGame(string path, string exeName, string? windowTitle)
+    {
+        int start = path.IndexOf(WindowsAppsRoot, StringComparison.OrdinalIgnoreCase);
+        if (start < 0) return null;
+        start += WindowsAppsRoot.Length;
+        int end = path.IndexOf('\\', start);
+        if (end <= start) return null; // An exe directly in WindowsApps.
+        string package = path[start..end];
+        string packageName = package.Split('_')[0];
+        if (packageName.Length == 0 || ExcludedPackagePrefixes.Any(prefix =>
+                packageName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) return null;
+        if (ExcludedPackageExecutables.Contains(exeName)) return null;
+        string inside = path[(end + 1)..];
+        bool content = inside.StartsWith(ContentFolder, StringComparison.OrdinalIgnoreCase) ||
+                       inside.Contains("\\" + ContentFolder, StringComparison.OrdinalIgnoreCase);
+        bool packageRoot = inside.IndexOf('\\') < 0;
+        if (!content && !packageRoot) return null;
+        string title = (windowTitle ?? "").Trim();
+        if (title.Length is > 0 and <= ClipOrganization.MaxGameNameLength) return title;
+        return Path.GetFileNameWithoutExtension(exeName);
+    }
 
     private static string? LibraryFolder(string path)
     {

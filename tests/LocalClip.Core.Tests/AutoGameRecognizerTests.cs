@@ -53,6 +53,36 @@ public sealed class AutoGameRecognizerTests
         Assert.Equal("Apex Legends", AutoGameRecognizer.Recognize(Apex, "x", 1280, 720, false, false)!.Name);
     }
 
+    // Final review minor 4: Xbox / Game Pass games installed as Store packages.
+    [Theory]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.624F8B84B80_3.1.2.0_x64__8wekyb3d8bbwe\ForzaHorizon5.exe", "Forza Horizon 5")]
+    [InlineData(@"C:\Program Files\WindowsApps\Mojang.MinecraftDungeons_1.0.0.0_x64__8wekyb3d8bbwe\Content\Dungeons.exe", "Minecraft Dungeons")]
+    [InlineData(@"D:\WindowsApps\BethesdaSoftworks.Starfield_1.7.0.0_x64__3275kfvn8vcwc\Content\Binaries\SomeGame.exe", "Some Store Game")]
+    public void Recognize_StorePackageGames(string path, string title)
+    {
+        var game = AutoGameRecognizer.Recognize(path, title, 1920, 1080, false, false);
+        Assert.NotNull(game);
+        Assert.Equal(title, game.Name); // The package folder has no friendly name; the window names the game.
+        Assert.Equal(GameRecognitionSource.LauncherLibrary, game.Source);
+        Assert.Equal("ForzaHorizon5", AutoGameRecognizer.Recognize(
+            @"C:\Program Files\WindowsApps\Microsoft.624F8B84B80_3.1.2.0_x64__8wekyb3d8bbwe\ForzaHorizon5.exe", "  ", 1920, 1080, false, false)!.Name);
+    }
+
+    [Theory]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.21.0.0_x64__8wekyb3d8bbwe\WindowsTerminal.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.WindowsStore_22410.1401.0.0_x64__8wekyb3d8bbwe\WinStore.App.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.WindowsCalculator_11.2405.0.0_x64__8wekyb3d8bbwe\CalculatorApp.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.ZuneVideo_10.24.0.0_x64__8wekyb3d8bbwe\Video.UI.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.GamingApp_2410.1001.0.0_x64__8wekyb3d8bbwe\XboxPcApp.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.XboxGamingOverlay_7.124.0.0_x64__8wekyb3d8bbwe\GameBar.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\Microsoft.XboxApp_48.104.0.0_x64__8wekyb3d8bbwe\XboxApp.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.248.0.0_x64__zpdnekdrzrea0\Spotify.exe")]
+    [InlineData(@"C:\Program Files\WindowsApps\SomePublisher.SomeApp_1.0.0.0_x64__abc\Spotify.exe")]          // known app exe
+    [InlineData(@"C:\Program Files\WindowsApps\SomePublisher.SomeApp_1.0.0.0_x64__abc\bin\x64\tool.exe")]  // neither shape
+    [InlineData(@"C:\Program Files\WindowsApps\stray.exe")]                                                  // no package folder
+    public void Recognize_ExcludesStoreAppsAndSystemPackages(string path) =>
+        Assert.Null(AutoGameRecognizer.Recognize(path, "Some window", 1920, 1080, false, false));
+
     [Theory]
     [InlineData(@"C:\Program Files (x86)\Steam\steam.exe")]
     [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\Some Game\steamwebhelper.exe")]
