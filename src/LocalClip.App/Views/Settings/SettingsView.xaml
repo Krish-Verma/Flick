@@ -84,8 +84,16 @@
 
         <ScrollViewer x:Name="SettingsScroll" Grid.Column="1" Focusable="False"
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <ContentControl x:Name="PageHost" Margin="40,28,40,40" MaxWidth="680" HorizontalAlignment="Left"
-                            HorizontalContentAlignment="Stretch" Focusable="False" IsTabStop="False"/>
+            <!-- Every page fills the content column up to 680 and stays left-aligned. A left-aligned
+                 ContentControl with only MaxWidth would size each card to its content instead. -->
+            <Grid Margin="40,28,40,40">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" MaxWidth="680"/>
+                    <ColumnDefinition Width="0"/>
+                </Grid.ColumnDefinitions>
+                <ContentControl x:Name="PageHost" Grid.Column="0" HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch" Focusable="False" IsTabStop="False"/>
+            </Grid>
         </ScrollViewer>
     </Grid>
 </UserControl>
