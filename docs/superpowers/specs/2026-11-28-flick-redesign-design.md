@@ -100,7 +100,7 @@ Rules:
 
 **Spacing and shape**
 - 4 px base grid: 4 / 8 / 12 / 16 / 24 / 32 / 48.
-- Radius: 8 for controls, 12 for cards and panels, 16 for the toast. Pill radius for chips and the status pill.
+- Radius: 8 for controls, 12 for cards and panels, 16 for the toast. Pill radius only for toggle switches; chips and the status pill use the 8 px control radius.
 - Hit targets ≥ 32 px (36 for primary).
 
 **Signature move: the horizon band.** The logo's banded sunset becomes one recurring element, a 4 px horizon band in the sunset gradient. Thin 1 px dark bands crossing it echo the logo's stripes.

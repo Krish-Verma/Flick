@@ -54,7 +54,7 @@
         <Setter Property="Control.Template">
             <Setter.Value>
                 <ControlTemplate>
-                    <Border Margin="-4" BorderThickness="2" CornerRadius="999" SnapsToDevicePixels="True"
+                    <Border Margin="-4" BorderThickness="2" CornerRadius="12" SnapsToDevicePixels="True"
                             BorderBrush="{DynamicResource Flick.Brush.Accent}"/>
                 </ControlTemplate>
             </Setter.Value>

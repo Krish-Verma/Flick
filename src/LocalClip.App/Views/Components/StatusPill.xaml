@@ -48,7 +48,7 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <Button x:Name="BtnPillToggle" Style="{StaticResource PillPart}" Tag="16,0,0,16" Padding="10,0,10,0" Click="Toggle_Click"
+            <Button x:Name="BtnPillToggle" Style="{StaticResource PillPart}" Tag="8,0,0,8" Padding="10,0,10,0" Click="Toggle_Click"
                     AutomationProperties.Name="Replay">
                 <StackPanel Orientation="Horizontal">
                     <Ellipse x:Name="CaptureStateDot" Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,8,0"
@@ -62,7 +62,7 @@
                 </StackPanel>
             </Button>
             <Border x:Name="PillDivider" Grid.Column="1" Width="1" Margin="0,8" Background="{DynamicResource Flick.Brush.Divider}"/>
-            <Button x:Name="BtnPillMenu" Grid.Column="2" Style="{StaticResource PillPart}" Tag="0,16,16,0" Padding="7,0,9,0" Click="Menu_Click"
+            <Button x:Name="BtnPillMenu" Grid.Column="2" Style="{StaticResource PillPart}" Tag="0,8,8,0" Padding="7,0,9,0" Click="Menu_Click"
                     ToolTip="Capture source, quality and recording health" AutomationProperties.Name="Replay options">
                 <ContentControl Style="{StaticResource Flick.Icon}" Width="12" Height="12" Foreground="{DynamicResource Flick.Brush.Text2}"
                                 Content="{StaticResource Flick.Icon.Geometry.ChevronDown}"/>

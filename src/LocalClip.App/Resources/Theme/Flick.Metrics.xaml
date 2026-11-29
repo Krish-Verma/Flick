@@ -12,12 +12,14 @@
     <sys:Double x:Key="Flick.Space.48">48</sys:Double>
 
     <!-- Radii: 8 controls, 12 cards and panels, 16 toast, 6 for items nested
-         inside an 8 px control (segment, menu row), pill for chips. -->
+         inside an 8 px control (segment, menu row) and small badges. No capsules:
+         chips and the status pill use the 8 px control radius ("Pill" keys name the
+         role, not the shape); only toggle switches are fully rounded. -->
     <CornerRadius x:Key="Flick.Radius.Control">8</CornerRadius>
     <CornerRadius x:Key="Flick.Radius.Card">12</CornerRadius>
     <CornerRadius x:Key="Flick.Radius.Toast">16</CornerRadius>
     <CornerRadius x:Key="Flick.Radius.Inner">6</CornerRadius>
-    <CornerRadius x:Key="Flick.Radius.Pill">999</CornerRadius>
+    <CornerRadius x:Key="Flick.Radius.Pill">8</CornerRadius>
 
     <!-- Hit targets: 32 controls, 36 primary. -->
     <sys:Double x:Key="Flick.Size.Control">32</sys:Double>
@@ -47,7 +49,7 @@
     <CornerRadius x:Key="Flick.Corner.Panel">12</CornerRadius>
     <CornerRadius x:Key="Flick.Corner.Popover">12</CornerRadius>
     <CornerRadius x:Key="Flick.Corner.Logo">10</CornerRadius>
-    <CornerRadius x:Key="Flick.Corner.Pill">999</CornerRadius>
+    <CornerRadius x:Key="Flick.Corner.Pill">8</CornerRadius>
 
     <sys:Double x:Key="Flick.Size.NavRail">60</sys:Double>
     <sys:Double x:Key="Flick.Size.CaptureBar">64</sys:Double>
