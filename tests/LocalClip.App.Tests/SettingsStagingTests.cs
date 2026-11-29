@@ -649,6 +649,9 @@ public partial class SettingsStagingTests
                     // it before the normal page/editor keyboard guard returns.
                     var workspacePage = Assert.IsType<Border>(window.FindName("WorkspacePageLayer"));
                     workspacePage.Visibility = Visibility.Visible;
+                    // Opening Settings closes the health panel (Task 10), so open it again over the page.
+                    healthItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    Assert.Equal(Visibility.Visible, healthPanel.Visibility);
                     using var keyboardSource = new HwndSource(new HwndSourceParameters("Flick health keyboard fixture") {
                         Width = 1, Height = 1, WindowStyle = 0
                     }); // Hidden input source, never attached to or showing MainWindow.
