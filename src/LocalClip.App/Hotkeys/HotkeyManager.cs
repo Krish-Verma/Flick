@@ -66,11 +66,16 @@ public class HotkeyManager : IDisposable
     public event Action<int>? OnSaveLengthHotkeyPressed;
     public event Action? OnMarkMomentHotkeyPressed;
     public event Action? OnRewindHotkeyPressed;
+    /// <summary>Sound module shortcuts; registered only while the module is on.</summary>
+    public event Action? OnMicMuteHotkeyPressed;
+    public event Action? OnSwitchOutputHotkeyPressed;
 
     public const string ToggleAction = "Start/stop replay";
     public const string SaveAction = "Save clip";
     public const string MarkMomentAction = "Mark moment";
     public const string RewindAction = "Rewind";
+    public const string MicMuteAction = "Mute microphone";
+    public const string SwitchOutputAction = "Switch output device";
     public static string SaveLengthAction(int seconds) => $"Save last {seconds} s";
 
     private sealed class ExtraHotkey
@@ -197,7 +202,8 @@ public class HotkeyManager : IDisposable
     /// blocks the others. Empty chords are skipped. Returns the per-chord failures.
     /// </summary>
     public IReadOnlyList<HotkeyRegistrationFailure> ConfigureExtras(
-        IReadOnlyList<SaveLengthHotkey>? saveLengths, string? markMoment, string? rewind)
+        IReadOnlyList<SaveLengthHotkey>? saveLengths, string? markMoment, string? rewind,
+        string? micMute = null, string? switchOutput = null)
     {
         if (_disposed) return Array.Empty<HotkeyRegistrationFailure>();
         ClearExtraRegistrations();
@@ -215,6 +221,12 @@ public class HotkeyManager : IDisposable
         if (!string.IsNullOrWhiteSpace(rewind))
             _extras.Add(new ExtraHotkey { Action = RewindAction, Chord = rewind.Trim(),
                 Handler = () => OnRewindHotkeyPressed?.Invoke() });
+        if (!string.IsNullOrWhiteSpace(micMute))
+            _extras.Add(new ExtraHotkey { Action = MicMuteAction, Chord = micMute.Trim(),
+                Handler = () => OnMicMuteHotkeyPressed?.Invoke() });
+        if (!string.IsNullOrWhiteSpace(switchOutput))
+            _extras.Add(new ExtraHotkey { Action = SwitchOutputAction, Chord = switchOutput.Trim(),
+                Handler = () => OnSwitchOutputHotkeyPressed?.Invoke() });
         if (!_isShortcutEditing) RegisterExtras();
         return ExtraFailures;
     }

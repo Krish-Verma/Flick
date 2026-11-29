@@ -1,0 +1,48 @@
+<local:SettingsPage x:Class="LocalClip.App.Views.Settings.FeaturesPage"
+                    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:LocalClip.App.Views.Settings"
+                    xmlns:components="clr-namespace:LocalClip.App.Views.Components">
+    <StackPanel x:Name="PageRoot">
+        <TextBlock Text="Features" Style="{StaticResource Flick.Settings.PageTitle}"/>
+        <TextBlock Text="Turn on only what you use. Clipping is always on, and a feature that's off uses nothing."
+                   Style="{StaticResource Flick.Settings.Lede}"/>
+
+        <TextBlock Text="Modules" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowClipping" Title="Clipping" Help="Replay, clips, the editor and sharing.">
+                    <TextBlock Text="Always on" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowSoundModule" Title="Sound &amp; Bluetooth"
+                                       Help="Devices, per-app volume, AirPods battery and a tray quick panel. A few MB while idle.">
+                    <CheckBox x:Name="ChkSoundModule" Style="{StaticResource Flick.Toggle}"
+                              AutomationProperties.Name="Sound and Bluetooth"
+                              Checked="SoundModule_Changed" Unchecked="SoundModule_Changed"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowGamingMode" Title="Gaming mode"
+                                       Help="While a game is in front, Flick uses efficiency mode and pauses extras.">
+                    <CheckBox x:Name="ChkGamingMode" Style="{StaticResource Flick.Toggle}"
+                              AutomationProperties.Name="Gaming mode"
+                              Checked="GamingMode_Changed" Unchecked="GamingMode_Changed"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <TextBlock Text="Right now" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowGamingStatus" Title="Gaming mode" Help="">
+                    <TextBlock x:Name="TxtGamingState" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center"/>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowSoundStatus" Title="Sound &amp; Bluetooth" Help="">
+                    <Button x:Name="BtnOpenSound" Content="Open Sound" Style="{StaticResource Flick.Button.Subtle}"
+                            Click="OpenSound_Click"/>
+                </components:SettingRow>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <Button x:Name="BtnRestoreDefaults" Content="Restore defaults" Style="{StaticResource Flick.Settings.Footer}"
+                Click="RestoreDefaults_Click"/>
+    </StackPanel>
+</local:SettingsPage>

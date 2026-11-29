@@ -198,6 +198,8 @@ public class SettingsPageDefaultsTests
         s.DetectedGames = [new DetectedGame { Name = "Valorant", ExecutableName = "VALORANT-Win64-Shipping.exe" }];
         s.SeparateGameAudioAutomatically = false; s.EnableMicrophone = true; s.MicrophoneDeviceId = "mic";
         s.CaptureToggleHotkey = "Alt+F9"; s.SaveReplayHotkey = "Alt+F8"; s.RewindHotkey = "Alt+F11";
+        s.SoundModuleEnabled = true; s.GamingModeEnabled = false; s.SoundQuickPanelFromTray = false; s.ShowAirPodsBattery = false;
+        s.MicMuteHotkey = "Alt+F12";
         s.ExtraSaveHotkeys = [new() { Chord = "Alt+F7", Seconds = 15 }];
         s.StorageCapEnabled = true; s.StorageCapGb = 300; s.OriginalsFolder = @"D:\Clips"; s.ExportsFolder = @"D:\Exports";
         s.DiscordTargetSizeMb = 50; s.AutoPrepareShareFile = "Never"; s.CopyAfterExport = false; s.MaskedWebhookUrl = "x";

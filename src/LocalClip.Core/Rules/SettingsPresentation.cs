@@ -24,6 +24,8 @@ public static class SettingsPresentation
     public const string SaveLengthSlot2 = "length2";
     public const string MarkMomentSlot = "mark";
     public const string RewindSlot = "rewind";
+    public const string MicMuteSlot = "micmute";
+    public const string SwitchOutputSlot = "switchoutput";
 
     public static string AlreadyUsedBy(string name) => $"Already used by {name}";
     public static string UsedByAnotherApp(string chord) => $"{chord} is used by another app. Pick a different shortcut.";
@@ -151,6 +153,8 @@ public enum SettingsEffects
     WindowsStartup = 128,
     Recording = 256,
     Notifications = 512,
+    // Settings → Features: a module turned on or off, or one of its options changed.
+    Features = 1024,
 }
 
 public static class SettingsChangeRules
@@ -163,8 +167,15 @@ public static class SettingsChangeRules
         var effects = SettingsEffects.None;
         if (before.CaptureToggleHotkey != after.CaptureToggleHotkey || before.SaveReplayHotkey != after.SaveReplayHotkey ||
             before.MarkMomentHotkey != after.MarkMomentHotkey || before.RewindHotkey != after.RewindHotkey ||
-            !Same(before.ExtraSaveHotkeys, after.ExtraSaveHotkeys))
+            !Same(before.ExtraSaveHotkeys, after.ExtraSaveHotkeys) ||
+            before.MicMuteHotkey != after.MicMuteHotkey || before.SwitchOutputHotkey != after.SwitchOutputHotkey ||
+            before.SoundModuleEnabled != after.SoundModuleEnabled)
             effects |= SettingsEffects.Hotkeys;
+        if (before.SoundModuleEnabled != after.SoundModuleEnabled || before.SoundQuickPanelFromTray != after.SoundQuickPanelFromTray ||
+            before.ShowAirPodsBattery != after.ShowAirPodsBattery || before.GamingModeEnabled != after.GamingModeEnabled ||
+            before.AutoSwitchToPreferredDevices != after.AutoSwitchToPreferredDevices || before.KeepBluetoothStereo != after.KeepBluetoothStereo ||
+            !Same(before.PreferredSoundDevices, after.PreferredSoundDevices))
+            effects |= SettingsEffects.Features;
         if (before.DiscordTargetSizeMb != after.DiscordTargetSizeMb || before.ExportsFolder != after.ExportsFolder ||
             before.AutoPrepareShareFile != after.AutoPrepareShareFile || before.CopyAfterExport != after.CopyAfterExport ||
             before.EnableDiscordWebhook != after.EnableDiscordWebhook ||
@@ -221,8 +232,10 @@ public static class SettingsPageDefaults
     public const string Storage = "Storage";
     public const string Sharing = "Sharing";
     public const string General = "General";
+    public const string Features = "Features";
+    public const string Sound = "Sound";
 
-    public static IReadOnlyList<string> Pages { get; } = [Recording, Games, Audio, Shortcuts, Storage, Sharing, General];
+    public static IReadOnlyList<string> Pages { get; } = [Recording, Games, Audio, Shortcuts, Storage, Sharing, General, Features, Sound];
 
     /// <summary>Copies <paramref name="page"/>'s defaults from <paramref name="defaults"/> into <paramref name="target"/>.</summary>
     public static void Apply(string page, AppSettings target, AppSettings defaults)
@@ -262,6 +275,8 @@ public static class SettingsPageDefaults
                 target.ExtraSaveHotkeys = defaults.ExtraSaveHotkeys.Select(hotkey => hotkey with { }).ToList();
                 target.MarkMomentHotkey = defaults.MarkMomentHotkey;
                 target.RewindHotkey = defaults.RewindHotkey;
+                target.MicMuteHotkey = defaults.MicMuteHotkey;
+                target.SwitchOutputHotkey = defaults.SwitchOutputHotkey;
                 break;
             case Storage:
                 target.OriginalsFolder = defaults.OriginalsFolder;
@@ -288,6 +303,16 @@ public static class SettingsPageDefaults
                 target.ClipSavedSoundPath = defaults.ClipSavedSoundPath;
                 target.FailureSoundEnabled = defaults.FailureSoundEnabled;
                 target.IncludePreviewUpdates = defaults.IncludePreviewUpdates;
+                break;
+            case Features:
+                target.SoundModuleEnabled = defaults.SoundModuleEnabled;
+                target.GamingModeEnabled = defaults.GamingModeEnabled;
+                break;
+            case Sound:
+                target.SoundQuickPanelFromTray = defaults.SoundQuickPanelFromTray;
+                target.ShowAirPodsBattery = defaults.ShowAirPodsBattery;
+                target.AutoSwitchToPreferredDevices = defaults.AutoSwitchToPreferredDevices;
+                target.KeepBluetoothStereo = defaults.KeepBluetoothStereo;
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(page), page, "Unknown settings page.");

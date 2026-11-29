@@ -48,8 +48,18 @@ internal static partial class Program
             Enabled = true, QualityPreset = RecordingProfiles.Smooth, ReplayDurationSeconds = 60, AllowMicrophone = false
         };
         settings.ApprovedGameProfiles = new() { profile };
+        // Settings → Features: Sound & Bluetooth on (synthetic devices), Gaming mode on and waiting.
+        settings.SoundModuleEnabled = true;
+        settings.MicMuteHotkey = "Ctrl+Alt+M";
+        settings.PreferredSoundDevices = new()
+        {
+            new LocalClip.Core.Sound.PreferredSoundDevice { Id = "{out-airpods}", Name = "Headphones (AirPods Pro)", Flow = LocalClip.Core.Sound.SoundFlow.Output },
+            new LocalClip.Core.Sound.PreferredSoundDevice { Id = "{out-speakers}", Name = "Speakers (Realtek Audio)", Flow = LocalClip.Core.Sound.SoundFlow.Output },
+        };
 
         var service = new AppSettingsService(settings, Path.Combine(h.Fixtures, "settings-render.json"), null, reviewedSave: _ => { });
+        var soundModule = LocalClip.App.Services.Sound.SoundModule.CreateFixture(h.Main.Dispatcher, () => service.Current, FixtureSoundSnapshot());
+        var sound = new AppSettingsServiceHandle(service, soundModule);
         var hotkeyFailures = new List<HotkeyRegistrationFailure>();
         AutomaticGameSessionInfo? session = null;
         var capPlan = h.Lib.Clips.Where(clip => !clip.IsFavorite).OrderBy(clip => clip.CreatedAt).Take(3).ToList();
@@ -75,6 +85,9 @@ internal static partial class Program
             ActiveGameSession = () => session,
             PickGameExecutable = () => null,
             PickFolder = (_, _) => null,
+            SoundModule = () => sound.Enabled ? soundModule : null,
+            IsGamingModeActive = () => false,
+            OpenWindowsSettings = _ => { },
         };
         var view = new SettingsView(context);
         try
@@ -82,7 +95,8 @@ internal static partial class Program
             h.Call("ShowWorkspacePage", view);
             Require(h.Content() == "Settings", "The Settings view did not open in the shell.");
             int number = 230;
-            foreach (string category in SettingsView.Categories)
+            // Sound and Features render after the original pages so earlier file numbers stay stable.
+            foreach (string category in SettingsView.Categories.Where(category => category is not ("Sound" or "Features")))
             {
                 int first = number;
                 number += 3;
@@ -144,11 +158,14 @@ internal static partial class Program
                 RenderSettingsFull(h, view, "257-settings-audio-advanced.png",
                     "Settings → Audio with Advanced open (capture mode, game and voice app, playback device) and live levels (synthetic).");
             });
+
+            RenderSoundFixtures(h, view, sound);
         }
         finally
         {
             view.LeavePage();
             h.Call("ReturnToClipWorkspace");
+            soundModule.Dispose();
             service.Dispose();
         }
     }

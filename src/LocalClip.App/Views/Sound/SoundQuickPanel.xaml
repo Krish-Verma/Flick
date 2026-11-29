@@ -1,0 +1,90 @@
+<Window x:Class="LocalClip.App.Views.Sound.SoundQuickPanel"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Style="{StaticResource Flick.Window}"
+        Title="Flick sound"
+        Width="340" SizeToContent="Height" MaxHeight="640"
+        WindowStyle="None" ResizeMode="NoResize"
+        Background="Transparent"
+        Topmost="True" ShowInTaskbar="False"
+        UseLayoutRounding="True" SnapsToDevicePixels="True">
+    <!-- Created when the tray icon is clicked, closed (and released) when it loses focus.
+         Acrylic where Windows offers it, the solid surface otherwise. -->
+    <Border x:Name="PanelRoot" Padding="16,14,16,12">
+        <DockPanel LastChildFill="True">
+            <!-- Header -->
+            <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="Sound" Style="{StaticResource Flick.Text.Subtitle}" VerticalAlignment="Center"/>
+                <Button x:Name="BtnSettings" Grid.Column="1" Style="{StaticResource Flick.Button.Icon}" ToolTip="Sound settings"
+                        AutomationProperties.Name="Sound settings" Click="Settings_Click">
+                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Settings}"/>
+                </Button>
+            </Grid>
+
+            <!-- Footer -->
+            <Grid DockPanel.Dock="Bottom" Margin="0,10,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="TxtStatus" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
+                <Button x:Name="BtnPair" Grid.Column="1" Content="Pair a device…" Style="{StaticResource Flick.Button.Subtle}"
+                        Click="Pair_Click"/>
+            </Grid>
+
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <StackPanel>
+                    <TextBlock Text="Output" Style="{StaticResource Flick.Text.Caption}" Margin="0,4,0,4"/>
+                    <StackPanel x:Name="OutputList"/>
+                    <Grid Margin="0,6,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="40"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="BtnOutputMute" Style="{StaticResource Flick.Button.Icon}" Click="OutputMute_Click"
+                                AutomationProperties.Name="Mute output">
+                            <ContentControl x:Name="IcoOutputMute" Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Speaker}"/>
+                        </Button>
+                        <Slider x:Name="SldOutput" Grid.Column="1" Style="{StaticResource Flick.Slider}" Minimum="0" Maximum="100"
+                                Margin="8,0" VerticalAlignment="Center" AutomationProperties.Name="Output volume"
+                                ValueChanged="Output_ValueChanged"/>
+                        <TextBlock x:Name="TxtOutput" Grid.Column="2" Style="{StaticResource Flick.Text.NumericCaption}"
+                                   VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                    </Grid>
+
+                    <TextBlock Text="Microphone" Style="{StaticResource Flick.Text.Caption}" Margin="0,12,0,4"/>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="40"/>
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="BtnInputMute" Style="{StaticResource Flick.Button.Icon}" Click="InputMute_Click"
+                                AutomationProperties.Name="Mute microphone">
+                            <ContentControl x:Name="IcoInputMute" Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Mic}"/>
+                        </Button>
+                        <Slider x:Name="SldInput" Grid.Column="1" Style="{StaticResource Flick.Slider}" Minimum="0" Maximum="100"
+                                Margin="8,0" VerticalAlignment="Center" AutomationProperties.Name="Microphone level"
+                                ValueChanged="Input_ValueChanged"/>
+                        <TextBlock x:Name="TxtInput" Grid.Column="2" Style="{StaticResource Flick.Text.NumericCaption}"
+                                   VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                    </Grid>
+                    <TextBlock x:Name="TxtInputName" Style="{StaticResource Flick.Text.Caption}" Margin="36,2,0,0"
+                               TextTrimming="CharacterEllipsis"/>
+
+                    <TextBlock Text="Bluetooth" Style="{StaticResource Flick.Text.Caption}" Margin="0,12,0,4"/>
+                    <StackPanel x:Name="BluetoothList"/>
+
+                    <TextBlock x:Name="TxtAppsHeading" Text="Apps" Style="{StaticResource Flick.Text.Caption}" Margin="0,12,0,4"/>
+                    <StackPanel x:Name="AppsList"/>
+                </StackPanel>
+            </ScrollViewer>
+        </DockPanel>
+    </Border>
+</Window>

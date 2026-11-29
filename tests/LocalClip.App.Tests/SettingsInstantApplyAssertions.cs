@@ -61,6 +61,75 @@ internal static class SettingsInstantApplyAssertions
         AudioPicksSurviveAPendingRefreshAndNeverEnableTheMicrophone();
         UnreadableWebhookIsKeptUntilReplaced();
         GameEditsDuringALiveSessionWaitForTheGame();
+        FeaturesAreOptInAndSoundFollowsItsModule();
+    }
+
+    /// <summary>
+    /// Settings → Features: clipping-only by default (no Sound section, no Sound shortcuts), the
+    /// toggle shows them, and the Sound page explains itself until the shell's module is running.
+    /// With a module it lists devices, Bluetooth, apps and ranking without writing anything.
+    /// </summary>
+    private static void FeaturesAreOptInAndSoundFollowsItsModule()
+    {
+        using var fixture = new Fixture();
+        var view = fixture.View();
+        var nav = Find<RadioButton>(view, "NavSound");
+        Assert.Equal(Visibility.Collapsed, nav.Visibility);
+        view.ShowCategory("Shortcuts");
+        Assert.Equal(Visibility.Collapsed, Find<StackPanel>(view.Page<ShortcutsPage>("Shortcuts"), "SoundShortcuts").Visibility);
+        view.ShowCategory("Features");
+        var features = view.Page<FeaturesPage>("Features");
+        Assert.False(Find<CheckBox>(features, "ChkSoundModule").IsChecked);
+        Assert.True(Find<CheckBox>(features, "ChkGamingMode").IsChecked);
+        Find<CheckBox>(features, "ChkSoundModule").IsChecked = true;
+        Assert.True(fixture.Settings.SoundModuleEnabled);
+        Assert.Equal(Visibility.Visible, nav.Visibility);
+        view.ShowCategory("Sound");
+        var off = view.Page<SoundPage>("Sound");
+        Assert.False(off.ShowsModule); // No module yet: explains, never throws.
+        Assert.Equal(Visibility.Visible, Find<Border>(off, "OffCard").Visibility);
+        view.LeavePage();
+
+        var endpoints = new List<LocalClip.Core.Sound.SoundEndpoint>
+        {
+            new("{speakers}", "Speakers", "", LocalClip.Core.Sound.SoundFlow.Output, LocalClip.Core.Sound.SoundDeviceState.Active, false, "a", true, true),
+            new("{airpods}", "Headphones (AirPods Pro)", "AirPods Pro", LocalClip.Core.Sound.SoundFlow.Output,
+                LocalClip.Core.Sound.SoundDeviceState.Unplugged, true, "b", false, false),
+            new("{mic}", "Microphone (USB)", "", LocalClip.Core.Sound.SoundFlow.Input, LocalClip.Core.Sound.SoundDeviceState.Active, false, "c", true, true),
+        };
+        var snapshot = new LocalClip.App.Services.Sound.SoundSnapshot(endpoints, LocalClip.Core.Sound.SoundDeviceModel.GroupBluetooth(endpoints),
+            new LocalClip.Core.Sound.EndpointLevel(0.5f, false), new LocalClip.Core.Sound.EndpointLevel(0.9f, true),
+            [new LocalClip.Core.Sound.AudioAppSession(42, "Discord", 0.7f, false, false)], null);
+        using var module = LocalClip.App.Services.Sound.SoundModule.CreateFixture(Dispatcher.CurrentDispatcher, () => fixture.Settings, snapshot);
+        fixture.Context = new SettingsContext(fixture.Service)
+        {
+            LoadAudioEndpoints = _ => [],
+            SoundModule = () => module,
+            OpenWindowsSettings = _ => throw new InvalidOperationException("Opening the page must not open Windows Settings."),
+        };
+        int writesBefore = fixture.Writes;
+        string before = JsonSerializer.Serialize(fixture.Settings);
+        var live = fixture.View();
+        live.ShowCategory("Sound");
+        var sound = live.Page<SoundPage>("Sound");
+        Assert.True(sound.ShowsModule);
+        Assert.Equal("{speakers}", Assert.IsType<LocalClip.Core.Sound.SoundEndpoint>(Find<ComboBox>(sound, "CmbOutput").SelectedItem).Id);
+        Assert.Equal("50%", Find<SettingRow>(sound, "RowOutputVolume").Help);
+        Assert.Equal("Muted", Find<SettingRow>(sound, "RowInputVolume").Help);
+        var bluetooth = Find<SettingsCardPanel>(sound, "BluetoothCard").Children.OfType<SettingRow>().First();
+        Assert.Equal("AirPods Pro", bluetooth.Title);
+        Assert.Equal("Paired, not connected", bluetooth.Help);
+        Assert.Equal("Connect", Assert.IsType<Button>(bluetooth.Content).Content);
+        Assert.Equal("Discord", Find<SettingsCardPanel>(sound, "AppsList").Children.OfType<SettingRow>().Single().Title);
+        Assert.True(module.HasViewers);                       // Shown: the page is a viewer of the module.
+        Assert.Equal(before, JsonSerializer.Serialize(fixture.Settings)); // Presenting writes nothing.
+        // Ranking a device applies at once through the service.
+        Find<Button>(sound, "BtnAddPriority").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        Assert.Single(fixture.Settings.PreferredSoundDevices);
+        live.ShowCategory("Recording");
+        Assert.False(module.HasViewers);                      // Hidden: it holds nothing.
+        live.LeavePage();
+        Assert.Equal(writesBefore, fixture.Writes);           // Debounced; nothing written synchronously.
     }
 
     internal sealed class Fixture : IDisposable

@@ -40,6 +40,8 @@ public partial class ShortcutsPage : SettingsPage
             new(SettingsPresentation.MarkMomentSlot, RowMarkMoment, ChipMarkMoment, s => s.MarkMomentHotkey, (s, c) => s.MarkMomentHotkey = c, true),
             new(SettingsPresentation.ToggleSlot, RowToggleReplay, ChipToggleReplay, s => s.CaptureToggleHotkey, (s, c) => s.CaptureToggleHotkey = c, false),
             new(SettingsPresentation.RewindSlot, RowRewind, ChipRewind, s => s.RewindHotkey, (s, c) => s.RewindHotkey = c, true),
+            new(SettingsPresentation.MicMuteSlot, RowMicMute, ChipMicMute, s => s.MicMuteHotkey, (s, c) => s.MicMuteHotkey = c, true),
+            new(SettingsPresentation.SwitchOutputSlot, RowSwitchOutput, ChipSwitchOutput, s => s.SwitchOutputHotkey, (s, c) => s.SwitchOutputHotkey = c, true),
         ];
         foreach (var slot in _slots)
         {
@@ -58,6 +60,7 @@ public partial class ShortcutsPage : SettingsPage
 
     protected override void Populate()
     {
+        SoundShortcuts.Visibility = S.SoundModuleEnabled ? Visibility.Visible : Visibility.Collapsed;
         foreach (var slot in _slots)
         {
             slot.Chip.Chord = slot.Get(S) ?? "";

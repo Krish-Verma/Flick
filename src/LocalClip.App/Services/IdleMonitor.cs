@@ -63,6 +63,17 @@ public static class IdleMonitor
         return pid == SelfProcessId;
     }
 
+    /// <summary>The foreground window covers its whole monitor and is not Flick, the desktop or the shell.</summary>
+    public static bool IsForegroundFullscreen()
+    {
+        try
+        {
+            IntPtr foreground = GetForegroundWindow();
+            return !IsFlickWindow(foreground) && IsFullscreen(foreground);
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException) { return false; }
+    }
+
     private static bool IsFullscreen(IntPtr hwnd)
     {
         if (hwnd == IntPtr.Zero || hwnd == GetShellWindow() || hwnd == GetDesktopWindow()) return false;
