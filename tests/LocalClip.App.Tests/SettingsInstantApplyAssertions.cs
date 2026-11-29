@@ -119,7 +119,10 @@ internal static class SettingsInstantApplyAssertions
         var bluetooth = Find<SettingsCardPanel>(sound, "BluetoothCard").Children.OfType<SettingRow>().First();
         Assert.Equal("AirPods Pro", bluetooth.Title);
         Assert.Equal("Paired, not connected", bluetooth.Help);
-        Assert.Equal("Connect", Assert.IsType<Button>(bluetooth.Content).Content);
+        var connect = Assert.IsType<Button>(bluetooth.Content);
+        Assert.Equal("Connect", connect.Content);
+        // A local Style of null hides the theme's implicit Button style (the unstyled system button).
+        Assert.NotNull(connect.ReadLocalValue(FrameworkElement.StyleProperty));
         Assert.Equal("Discord", Find<SettingsCardPanel>(sound, "AppsList").Children.OfType<SettingRow>().Single().Title);
         Assert.True(module.HasViewers);                       // Shown: the page is a viewer of the module.
         Assert.Equal(before, JsonSerializer.Serialize(fixture.Settings)); // Presenting writes nothing.
