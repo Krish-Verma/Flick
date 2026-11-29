@@ -1,4 +1,4 @@
-Flick 1.0.13-preview.1 — UNRELEASED UNSIGNED replay and UX preview
+Flick 1.1.0-preview.1 — UNRELEASED UNSIGNED redesign preview
 
 THIS BUILD IS AN UNQUALIFIED DEVELOPMENT CANDIDATE:
 - Targets Windows 11 with a 64-bit x86-64 CPU and working Direct3D 11 graphics.
@@ -18,20 +18,23 @@ REQUIRED BEFORE RECORDING:
 
 NVIDIA, AMD, Intel, hybrid-GPU and CPU recording paths require physical
 Windows acceptance on this exact candidate. Historical RTX 5060 results
-and hosted CI for earlier versions are not qualification of this 1.0.13 build.
+and hosted CI for earlier versions are not qualification of this 1.1.0 build.
 
 NOT QUALIFIED:
 - Windows on ARM/Snapdragon, 32-bit Windows, macOS and Linux.
 - Windows 10 and clean Windows installations without verified prerequisites.
 - All games, anti-cheat systems, DRM-protected content and HDR configurations.
 Software encoding does not bypass capture restrictions or missing graphics
-support. Foreground launches wait for manual replay or an approved game. When Keep
-replay ready in the tray is enabled, tray and Windows-startup launches start
-your saved source automatically if it is available. Games automation remains
-opt-in and records only approved game executables. Stop Replay pauses
-automatic replay; Start Replay resumes it. Save is available only when the
-buffer is actually ready. Microphone and app-audio opt-ins are unchanged.
+support. Replay is off when you open Flick normally. When Keep replay ready
+in the background is enabled, tray and Windows-startup launches start your
+saved source automatically if it is available. Zero-setup game detection and
+automatic replay for games are opt-in: offered in first-run setup and off for
+upgraded installs. Stopping replay pauses automatic replay; starting it
+resumes. Save is available only when the buffer is actually ready.
 
+With a detected game, Record game audio separately (on by default, in
+Settings > Audio) records the game and a running voice-chat app on their own
+tracks; music players, browsers and other apps are not captured in that mode.
 Separate App Audio requires supported Windows process-loopback capability
 and a current exact process selection. It includes selected process trees,
 never silently substitutes whole-device loopback, and stops on source loss.
@@ -44,7 +47,7 @@ you delete it manually. Running the setup installs the application in
 your chosen location (default %LOCALAPPDATA%\Programs\Flick),
 adds a Start Menu shortcut and registers a normal Windows uninstaller.
 
-To remove Flick, choose Uninstall Flick in Settings > General, the
+To remove Flick, choose Uninstall Flick in Settings > About, the
 Start Menu shortcut, or Windows Settings > Apps > Installed Apps.
 The uninstaller asks separately whether to erase Flick settings/library metadata,
 with NO selected by default. Clips and exports are not removed.
