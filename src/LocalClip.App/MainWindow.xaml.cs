@@ -146,6 +146,7 @@ public partial class MainWindow : Window
 
         // Shelf and editor (content host).
         _sprites = new SpriteService(() => _vm.Library, () => _vm.Prober);
+        _vm.IsSpriteWorkRunning = () => _sprites.IsGenerating; // Share auto-prepare waits for it.
         _shelf = new ShelfViewModel(_vm, _sprites, Dispatcher);
         _shelf.DeletesCommitting += () => { EditorPanel.CancelPendingPreview(); EditorPanel.SuspendPlayback(clearSource: true); };
         ShelfPanel.Initialize(_shelf);
@@ -164,7 +165,7 @@ public partial class MainWindow : Window
         EditorPanel.Initialize(_vm, () => _quitInProgress || _updateInstallInProgress, _sprites);
         EditorPanel.BackRequested += ShowShelf;
         EditorPanel.RewindDiscardRequested += OnRewindDiscardRequested;
-        EditorPanel.ClipDeleted += () => { if (_vm.SelectedClip == null) ShowShelf(); };
+        EditorPanel.DeleteRequested += DeleteFromEditor;
 
         // Spec 6.1: background work (share files, sprites) runs only while the window is on screen.
         _vm.ShareService.Pause();
@@ -970,6 +971,14 @@ public partial class MainWindow : Window
         UpdateWorkspaceNavigation();
     }
 
+    /// <summary>The editor's Delete: back to the shelf, where the card waits behind Undo like a shelf delete.</summary>
+    private void DeleteFromEditor(ClipMetadata clip)
+    {
+        if (_quitInProgress || _isRealClosing) return;
+        _shelf.BeginDelete(new[] { clip });
+        ShowShelf();
+    }
+
     private void ShowShelf()
     {
         if (_content == ShellContent.Settings) ReturnToClipWorkspace();
@@ -1146,7 +1155,6 @@ public partial class MainWindow : Window
         ShowContent(_vm.SelectedClip == null ? ShellContent.Shelf : _clipView);
     }
 
-    private void BtnImportFolder_Click(object sender, RoutedEventArgs e) => OpenLinkedFolders();
 
     /// <summary>"Import folder" opens Settings → Storage, where linked folders now live (spec 5.4).</summary>
     private void OpenLinkedFolders()

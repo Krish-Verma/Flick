@@ -512,26 +512,35 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
     public void BeginDelete(IReadOnlyList<ShelfCardItem> items)
     {
         if (items.Count == 0) return;
+        BeginDelete(items.Select(item => item.Clip).ToList());
+    }
+
+    /// <summary>
+    /// The same Undo batch for clips that may not have a card on screen (the editor's Delete:
+    /// the shell returns to the shelf, which shows the Undo snackbar).
+    /// </summary>
+    public void BeginDelete(IReadOnlyList<ClipMetadata> clips)
+    {
+        if (clips.Count == 0) return;
         CommitPendingDeletes(); // One Undo at a time.
-        foreach (var item in items) _pendingDelete.Add(item.Id);
+        foreach (var clip in clips) _pendingDelete.Add(clip.Id);
         _deleteBatch.Clear();
-        _deleteBatch.AddRange(items.Select(item => item.Id));
-        int count = items.Count;
-        bool imported = items.All(item => item.Clip.IsImported);
+        _deleteBatch.AddRange(clips.Select(clip => clip.Id));
+        int count = clips.Count;
+        bool imported = clips.All(clip => clip.IsImported);
         string text = imported
             ? (count == 1 ? "Clip removed from Flick. The file stays in its folder." : $"{count} clips removed from Flick. The files stay in their folders.")
             : (count == 1 ? "Clip moved to the Recycle Bin." : $"{count} clips moved to the Recycle Bin.");
         // Pick the next card before the rows change, so the keyboard keeps a place.
-        var next = NextAfter(items);
+        var next = NextAfter(clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal));
         Rebuild();
         if (next != null) SelectOnly(next);
         ShowSnackbar(text, "Undo", UndoDelete);
         Raise(nameof(HasPendingDeletes));
     }
 
-    private ShelfCardItem? NextAfter(IReadOnlyList<ShelfCardItem> removed)
+    private ShelfCardItem? NextAfter(HashSet<string> ids)
     {
-        var ids = removed.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         int last = _ordered.FindLastIndex(item => ids.Contains(item.Id));
         for (int i = last + 1; i < _ordered.Count; i++) if (!ids.Contains(_ordered[i].Id)) return _ordered[i];
         for (int i = last - 1; i >= 0; i--) if (!ids.Contains(_ordered[i].Id)) return _ordered[i];

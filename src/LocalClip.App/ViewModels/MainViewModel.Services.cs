@@ -267,9 +267,12 @@ public partial class MainViewModel
         catch (Exception error) { StatusDetails = "Replay couldn't restart: " + error.Message; }
     }
 
+    /// <summary>True while the shell's sprite worker runs ffmpeg. Set by the shell (spec 6.2: one ffmpeg job at a time).</summary>
+    public Func<bool> IsSpriteWorkRunning { get; set; } = () => false;
+
     private void OnIdleShareTick(object? sender, EventArgs args) =>
         _shareService.OnIdleCheck(CaptureActive, appBusy: IsExporting || IsImporting || _isPreparingToQuit ||
-            _isRecordingDiagnosticRunning || _gameAutomationBusy);
+            _isRecordingDiagnosticRunning || _gameAutomationBusy || IsSpriteWorkRunning());
 
     private void DisposeServices()
     {

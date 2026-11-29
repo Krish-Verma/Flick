@@ -38,7 +38,6 @@ public partial class MainViewModel
     public string GameDraft { get => _gameDraft; set { _gameDraft = value; OnPropertyChanged(); PublishOrganizationDirty(); } }
     public bool HasUnsavedOrganization => SelectedClip != null &&
         (_tagsDraft != SelectedClip.TagsText || _gameDraft != SelectedClip.GameName);
-    public bool CanOrganizeClip => SelectedClip != null;
     public string EditorSaveState { get => _editorSaveState; private set { _editorSaveState = value; OnPropertyChanged(); } }
     public bool CanUndoTrim => _trimUndo.Count > 0 && CanEditClip;
     public bool CanLoadFilmstrip => CanEditClip && !IsCaptureActive && !IsBackgroundWorkActive && !IsLoadingFilmstrip && !_filmstripCleanupUnconfirmed;
@@ -74,7 +73,7 @@ public partial class MainViewModel
         ClearFilmstrip(); _trimUndo.Clear();
         _tagsDraft = SelectedClip?.TagsText ?? ""; _gameDraft = SelectedClip?.GameName ?? "";
         foreach (string property in new[] { nameof(TagsDraft), nameof(GameDraft), nameof(HasUnsavedOrganization), nameof(ClipMarkers),
-            nameof(CanUndoTrim), nameof(CanLoadFilmstrip), nameof(CanOrganizeClip), nameof(ExportAspectPreset), nameof(ExportAspectDescription) }) OnPropertyChanged(property);
+            nameof(CanUndoTrim), nameof(CanLoadFilmstrip), nameof(ExportAspectPreset), nameof(ExportAspectDescription) }) OnPropertyChanged(property);
         EditorSaveState = "Edits saved";
     }
     private void RefreshOrganizationFacets()
@@ -165,15 +164,9 @@ public partial class MainViewModel
     private bool _filmstripCleanupUnconfirmed;
     public ObservableCollection<TimelineFrame> FilmstripFrames { get; } = [];
     public bool IsLoadingFilmstrip { get => _isLoadingFilmstrip; private set { _isLoadingFilmstrip = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanLoadFilmstrip)); OnPropertyChanged(nameof(IsBackgroundWorkActive)); } }
-    public long FilmstripDecodedBytes { get; private set; }
-    public long FilmstripManagedDeltaBytes { get; private set; }
-    public string FilmstripStatusText { get; private set; } = "Optional · Load six small preview frames when replay is off.";
     public void ClearFilmstrip()
     {
-        _filmstripGeneration++; _filmstripCancellation?.Cancel(); FilmstripFrames.Clear(); FilmstripDecodedBytes = 0;
-        FilmstripStatusText = _filmstripCleanupUnconfirmed ? "Preview worker exit was not confirmed. Quit and reopen Flick." : "Optional · Load six small preview frames when replay is off.";
-        OnPropertyChanged(nameof(FilmstripStatusText));
-        OnPropertyChanged(nameof(FilmstripDecodedBytes));
+        _filmstripGeneration++; _filmstripCancellation?.Cancel(); FilmstripFrames.Clear();
     }
     public async Task<bool> StopFilmstripAsync(bool allowUnconfirmedShutdown = false)
     {
@@ -191,7 +184,6 @@ public partial class MainViewModel
         IsLoadingFilmstrip = true;
         string cache = Path.Combine(string.IsNullOrWhiteSpace(_settings.TempFolder) ? Path.GetTempPath() : _settings.TempFolder,
             "FlickFilmstrip-" + Guid.NewGuid().ToString("N"));
-        long before = GC.GetTotalMemory(false);
         try
         {
             Directory.CreateDirectory(cache);
@@ -205,13 +197,10 @@ public partial class MainViewModel
                 if (new FileInfo(file).Length > 512 * 1024) throw new InvalidDataException("Timeline frame exceeded its file budget.");
                 using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
                 var image = FilmstripFrameDecoder.Decode(input);
-                FilmstripDecodedBytes += (long)image.PixelWidth * image.PixelHeight * 4;
                 FilmstripFrames.Add(new(clip.Id, image, seconds, TrimTimelineMath.Format(seconds)));
             }
-            FilmstripManagedDeltaBytes = Math.Max(0, GC.GetTotalMemory(false) - before);
-            FilmstripStatusText = $"Six frames · decoded display pixels {FilmstripDecodedBytes / 1024} KiB (cap 338 KiB). Managed delta {FilmstripManagedDeltaBytes / 1024} KiB; includes concurrent app work.";
         }
-        catch (OperationCanceledException) { if (generation == _filmstripGeneration) FilmstripStatusText = "Preview frames cancelled."; }
+        catch (OperationCanceledException) { /* Cancelled or timed out: the strip stays partial or empty. */ }
         catch (Exception error)
         {
             if (error is MediaWorkerExitUnconfirmedException)
@@ -220,7 +209,7 @@ public partial class MainViewModel
                 StatusDetails = "Preview worker exit was not confirmed. Quit and reopen Flick before recording or exporting.";
                 OnPropertyChanged(nameof(CanControlReplay)); OnPropertyChanged(nameof(CanStartExport));
             }
-            if (generation == _filmstripGeneration) FilmstripStatusText = "Frames unavailable · navigation still works. " + error.Message;
+            System.Diagnostics.Debug.WriteLine("[Flick] Timeline frames unavailable: " + error.Message);
         }
         finally
         {
@@ -229,7 +218,6 @@ public partial class MainViewModel
             IsLoadingFilmstrip = false;
             if (ReferenceEquals(_filmstripCompletion, completion)) _filmstripCompletion = null;
             completion.TrySetResult();
-            OnPropertyChanged(nameof(FilmstripDecodedBytes)); OnPropertyChanged(nameof(FilmstripManagedDeltaBytes)); OnPropertyChanged(nameof(FilmstripStatusText));
         }
     }
 }

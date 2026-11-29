@@ -2162,37 +2162,6 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         catch (Exception ex) { StatusDetails = "Couldn't Open Export Folder: " + ex.Message; }
     }
 
-    public void DeleteSelectedClip()
-    {
-        if (SelectedClip == null) return;
-        bool imported = SelectedClip.IsImported;
-        string question = imported
-            ? $"Remove '{SelectedClip.DisplayTitle}' from Flick? Files stay in their folder. To include it again, unlink and reconnect the folder."
-            : $"Delete '{SelectedClip.DisplayTitle}'? The original goes to the Recycle Bin. Its exported MP4 may be permanently deleted.";
-        var answer = LocalClip.App.Services.FlickDialog.Show(question,
-            imported ? "Remove from library" : "Delete original video",
-            MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (answer != MessageBoxResult.Yes) return;
-        string id = SelectedClip.Id;
-        try
-        {
-            if (!_storage.DeleteClip(id))
-            {
-                StatusDetails = "Couldn't remove this clip. The original was preserved.";
-                return;
-            }
-            SelectedClip = null;
-            ReloadClips();
-            SelectedClip = FilteredClips.FirstOrDefault();
-            StatusDetails = imported ? "Imported clip removed from library. Source file kept." :
-                "Original moved to the Recycle Bin.";
-        }
-        catch (Exception ex)
-        {
-            StatusDetails = "Couldn't change the library: " + ex.Message;
-        }
-    }
-
     /// <summary>Renames the open clip. The index write runs off the UI thread.</summary>
     public Task<bool> RenameSelectedClipAsync(string newTitle) =>
         SelectedClip == null ? Task.FromResult(false) : RenameClipAsync(SelectedClip, newTitle);

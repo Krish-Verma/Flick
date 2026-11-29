@@ -47,7 +47,8 @@ public partial class EditorView : UserControl
     /// <summary>The back button or Esc: the shell returns to the shelf.</summary>
     public event Action? BackRequested;
     /// <summary>The selected clip was deleted from the editor's menu.</summary>
-    public event Action? ClipDeleted;
+    /// <summary>The user asked to delete (or remove) the open clip; the shell runs the shelf's Undo flow.</summary>
+    public event Action<ClipMetadata>? DeleteRequested;
 
     public EditorView()
     {
@@ -651,15 +652,18 @@ public partial class EditorView : UserControl
         if (title != null) _ = _vm.RenameSelectedClipAsync(title);
     }
 
+    /// <summary>
+    /// "Remove or delete clip…": no dialog and no delete here. The shell goes back to the shelf,
+    /// which hides the card behind its Undo snackbar and deletes when that closes (final review
+    /// minor 5). Spec 7 App #3: the player is released first.
+    /// </summary>
     private void BtnDelete_Click(object sender, RoutedEventArgs e)
     {
-        string? before = _vm.SelectedClip?.Id;
-        if (before == null || _editor.IsRewind) return;
-        // Spec 7 App #3: release the player before the file is removed.
+        var clip = _vm.SelectedClip;
+        if (clip == null || _editor.IsRewind) return;
         CancelPendingPreview();
         SuspendPlayback(clearSource: true);
-        _vm.DeleteSelectedClip();
-        if (_vm.SelectedClip?.Id != before) ClipDeleted?.Invoke();
+        DeleteRequested?.Invoke(clip);
     }
 
     private async void SaveFrame_Click(object sender, RoutedEventArgs e) => await SaveFrameAsync();
