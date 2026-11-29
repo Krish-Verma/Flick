@@ -1,6 +1,13 @@
 # Flick 1.1 Preview 3 — UNSIGNED SOUND & GAMING PREVIEW
 
-Flick 1.1.0 Preview 3 fixes the Connect button on Settings → Sound, which appeared as a plain, clipped system button for headphones that weren't connected. It now matches the rest of Flick. Everything below from Preview 2 is unchanged.
+Flick 1.1.0 Preview 3 is a polish release. Everything below from Preview 2 is unchanged.
+
+- **Connect button.** On Settings → Sound, Connect appeared as a plain, clipped system button for headphones that weren't connected. It now matches the rest of Flick.
+- **Dialogs are solid.** Confirmation and rename dialogs no longer let the page behind show through their text.
+- **Settings at the smallest window size.** The section list scrolls, so About is always reachable, and the selected section stays in view. Storage legend labels end in "…" instead of being cut mid-word, and notes wrap inside their card.
+- **Disabled sliders look disabled.** The storage limit slider dims while the limit is off.
+- **Shelf selection.** A selected clip's highlight now has room around the title and details instead of touching them.
+- **Tidier spacing.** No extra gap under Linked folders on Storage or under the version row in General, and the editor's keyboard hint hides when there isn't room for it instead of showing a lone "…".
 
 ## Preview 2: Features, Sound & Bluetooth and Gaming mode
 

@@ -15,10 +15,13 @@
         </Style>
         <DataTemplate x:Key="Storage.Legend" DataType="{x:Type local:StorageLegendItem}">
             <StackPanel Margin="0,0,12,0">
-                <StackPanel Orientation="Horizontal">
+                <!-- A DockPanel bounds the label to its column, so a long label ends in "…" at the
+                     window minimum instead of being cut mid-word by the next column. -->
+                <DockPanel>
                     <Border Width="8" Height="8" CornerRadius="2" Margin="0,0,6,0" VerticalAlignment="Center" Background="{Binding Swatch}"/>
-                    <TextBlock Text="{Binding Label}" Style="{StaticResource Flick.Text.Caption}"/>
-                </StackPanel>
+                    <TextBlock Text="{Binding Label}" Style="{StaticResource Flick.Text.Caption}" TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Label}"/>
+                </DockPanel>
                 <Grid>
                     <TextBlock Text="{Binding Value}" Style="{StaticResource Flick.Text.NumericStrong}" FontSize="14"
                                Visibility="{Binding ValueVisibility}"/>
@@ -43,13 +46,14 @@
                         </ItemsPanelTemplate>
                     </ItemsControl.ItemsPanel>
                 </ItemsControl>
-                <StackPanel Style="{StaticResource Flick.Settings.Note}" Margin="0,10,0,0">
+                <!-- DockPanel, not the horizontal Note panel: the note must wrap inside the card. -->
+                <DockPanel Margin="0,10,0,0">
                     <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Info}"
                                     Width="14" Height="14" Margin="0,1,8,0" VerticalAlignment="Top"
                                     Foreground="{DynamicResource Flick.Brush.Text3}"/>
                     <TextBlock x:Name="TxtFreeNote" Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap"
                                Text="Measuring…"/>
-                </StackPanel>
+                </DockPanel>
             </StackPanel>
         </Border>
 
@@ -74,13 +78,13 @@
                 </components:SettingRow>
             </components:SettingsCardPanel>
         </Border>
-        <StackPanel Style="{StaticResource Flick.Settings.Note}" Margin="0,10,0,0">
+        <DockPanel Margin="0,10,0,0">
             <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Info}"
                             Width="14" Height="14" Margin="0,1,8,0" VerticalAlignment="Top"
                             Foreground="{DynamicResource Flick.Brush.Text3}"/>
             <TextBlock Text="New locations apply to future clips. Existing clips stay where they are."
                        Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap"/>
-        </StackPanel>
+        </DockPanel>
 
         <StackPanel x:Name="LinkedFoldersGroup">
             <TextBlock Text="Linked folders" Style="{StaticResource Flick.Settings.Group}"/>
@@ -110,7 +114,8 @@
                     </components:SettingRow>
                 </components:SettingsCardPanel>
             </Border>
-            <Grid Margin="0,10,0,0">
+            <!-- Collapsed while there's no scan status, so it adds no gap above the next section. -->
+            <Grid x:Name="ImportStatusRow" Margin="0,10,0,0" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
@@ -145,13 +150,13 @@
                 </components:SettingRow>
             </components:SettingsCardPanel>
         </Border>
-        <StackPanel x:Name="CapWarning" Style="{StaticResource Flick.Settings.Note}" Margin="0,10,0,0" Visibility="Collapsed">
+        <DockPanel x:Name="CapWarning" Margin="0,10,0,0" Visibility="Collapsed">
             <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Warn}"
                             Width="14" Height="14" Margin="0,1,8,0" VerticalAlignment="Top"
                             Foreground="{DynamicResource Flick.Brush.Warning}"/>
             <TextBlock x:Name="TxtCapWarning" Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap"
                        Foreground="{DynamicResource Flick.Brush.Warning}" AutomationProperties.LiveSetting="Polite"/>
-        </StackPanel>
+        </DockPanel>
 
         <Button x:Name="BtnRestoreDefaults" Content="Restore defaults" Style="{StaticResource Flick.Settings.Footer}"
                 Click="RestoreDefaults_Click"/>

@@ -121,7 +121,9 @@ public partial class SettingsView : UserControl
         var page = GetOrCreate(category);
         PageHost.Content = page;
         PresentModules();
-        NavButton(category).IsChecked = true;
+        var nav = NavButton(category);
+        nav.IsChecked = true;
+        nav.BringIntoView(); // The section list scrolls at the minimum window height.
         SettingsScroll.ScrollToTop();
         if (_visible) page.Show();
     }
