@@ -238,26 +238,23 @@ public partial class MainViewModel
         }
     }
 
-    /// <summary>Startup: snapshots older than 24 h, every *.rewind-part and unfinished Keep copies. Off the UI thread.</summary>
+    /// <summary>Startup: every snapshot and *.rewind-part in rewind\, and unfinished Keep copies. Off the UI thread.</summary>
     private async Task SweepRewindLeftoversAsync()
     {
         string? rewind = _rewindFolder;
         if (rewind == null) return;
         string originals = _settings.OriginalsFolder;
-        try { await Task.Run(() => SweepRewindLeftovers(rewind, originals, DateTime.UtcNow)); }
+        try { await Task.Run(() => SweepRewindLeftovers(rewind, originals)); }
         catch (Exception error) { Debug.WriteLine("[Flick] Rewind sweep failed: " + error.Message); }
     }
 
     /// <summary>Deletes what <see cref="RewindRules"/> selects. Returns how many files went.</summary>
-    internal static int SweepRewindLeftovers(string rewindFolder, string? originalsFolder, DateTime nowUtc, string? keepPath = null)
+    internal static int SweepRewindLeftovers(string rewindFolder, string? originalsFolder, string? keepPath = null)
     {
         var doomed = new List<string>();
         if (Directory.Exists(rewindFolder))
-        {
-            var files = Directory.EnumerateFiles(rewindFolder, "*", SearchOption.TopDirectoryOnly)
-                .Select(path => new RewindFileInfo(path, File.GetLastWriteTimeUtc(path)));
-            doomed.AddRange(RewindRules.SelectForSweep(files, nowUtc, keepPath));
-        }
+            doomed.AddRange(RewindRules.SelectForSweep(
+                Directory.EnumerateFiles(rewindFolder, "*", SearchOption.TopDirectoryOnly), keepPath));
         if (!string.IsNullOrWhiteSpace(originalsFolder) && Directory.Exists(originalsFolder))
             doomed.AddRange(RewindRules.SelectOriginalsLeftovers(
                 Directory.EnumerateFiles(originalsFolder, "*" + RewindRules.PartExtension, SearchOption.TopDirectoryOnly)

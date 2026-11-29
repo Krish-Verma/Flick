@@ -6,9 +6,6 @@ using System.Linq;
 
 namespace LocalClip.Core.Rules;
 
-/// <summary>A file seen by the Rewind startup sweep.</summary>
-public sealed record RewindFileInfo(string Path, DateTime LastWriteUtc);
-
 /// <summary>
 /// Rewind (spec 5.3, feature 8). The capture host snapshots the live buffer into
 /// %LOCALAPPDATA%\LocalClip\rewind\Flick_{saveId}.mkv; while it moves the file it is named
@@ -23,7 +20,6 @@ public static class RewindRules
     /// <summary>Within this much, a kept file counts as exactly the requested length.</summary>
     public const double KeepToleranceSeconds = 0.05;
     public const string SnapshotExtension = ".mkv";
-    public static readonly TimeSpan MaxAge = TimeSpan.FromHours(24);
 
     /// <summary>The folder the capture host writes snapshots to (main.cpp rewind_directory()).</summary>
     public static string Folder(string localAppData)
@@ -36,28 +32,19 @@ public static class RewindRules
     public static string Header(double snapshotSeconds) => "Rewind · last " + ClipDisplay.Duration(snapshotSeconds);
 
     /// <summary>
-    /// Files the startup sweep deletes: every *.rewind-part (an interrupted move), and snapshots
-    /// (.mkv) whose last write is more than 24 h ago. Other files are left alone, and so is
-    /// <paramref name="keepPath"/> (a snapshot open in the editor).
+    /// Files the startup sweep deletes from the rewind folder: every snapshot (.mkv) and every
+    /// *.rewind-part (an interrupted move). Nothing can reopen a snapshot after a restart, so none is
+    /// kept, whatever its age. Other files are left alone, and so is <paramref name="keepPath"/>
+    /// (a snapshot open in the editor).
     /// </summary>
-    public static IReadOnlyList<string> SelectForSweep(IEnumerable<RewindFileInfo> files, DateTime nowUtc, string? keepPath = null)
+    public static IReadOnlyList<string> SelectForSweep(IEnumerable<string> paths, string? keepPath = null)
     {
-        ArgumentNullException.ThrowIfNull(files);
-        var selected = new List<string>();
-        foreach (var file in files)
-        {
-            if (file is null || string.IsNullOrWhiteSpace(file.Path)) continue;
-            if (keepPath != null && string.Equals(file.Path, keepPath, StringComparison.OrdinalIgnoreCase)) continue;
-            if (file.Path.EndsWith(PartExtension, StringComparison.OrdinalIgnoreCase))
-            {
-                selected.Add(file.Path);
-                continue;
-            }
-            if (!file.Path.EndsWith(SnapshotExtension, StringComparison.OrdinalIgnoreCase)) continue;
-            DateTime written = file.LastWriteUtc.Kind == DateTimeKind.Local ? file.LastWriteUtc.ToUniversalTime() : file.LastWriteUtc;
-            if (nowUtc - written > MaxAge) selected.Add(file.Path);
-        }
-        return selected;
+        ArgumentNullException.ThrowIfNull(paths);
+        return paths.Where(path => !string.IsNullOrWhiteSpace(path) &&
+                (keepPath == null || !string.Equals(path, keepPath, StringComparison.OrdinalIgnoreCase)) &&
+                (path.EndsWith(PartExtension, StringComparison.OrdinalIgnoreCase) ||
+                 path.EndsWith(SnapshotExtension, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
     }
 
     /// <summary>

@@ -224,34 +224,27 @@ public class RewindRulesTests
     private static readonly DateTime Now = new(2026, 11, 28, 21, 0, 0, DateTimeKind.Utc);
 
     [Fact]
-    public void SweepDeletesEveryPartAndSnapshotsOlderThanADay()
+    public void SweepDeletesEverySnapshotAndPartWhateverItsAge()
     {
         var files = new[]
         {
-            new RewindFileInfo(@"C:\r\Flick_old.mkv", Now.AddHours(-25)),
-            new RewindFileInfo(@"C:\r\Flick_day.mkv", Now.AddHours(-24)),        // exactly 24 h: kept
-            new RewindFileInfo(@"C:\r\Flick_new.mkv", Now.AddMinutes(-5)),
-            new RewindFileInfo(@"C:\r\Flick_x.mkv.rewind-part", Now),              // every part, even a fresh one
-            new RewindFileInfo(@"C:\r\Flick_y.MKV.REWIND-PART", Now.AddDays(-3)),
-            new RewindFileInfo(@"C:\r\notes.txt", Now.AddDays(-30)),              // not Flick's: left alone
+            @"C:\r\Flick_old.mkv",
+            @"C:\r\Flick_new.mkv",                 // a fresh snapshot can't be reopened after a restart either
+            @"C:\r\Flick_x.mkv.rewind-part",
+            @"C:\r\Flick_y.MKV.REWIND-PART",
+            @"C:\r\notes.txt",                     // not Flick's: left alone
         };
-        var selected = RewindRules.SelectForSweep(files, Now);
-        Assert.Equal(new[] { @"C:\r\Flick_old.mkv", @"C:\r\Flick_x.mkv.rewind-part", @"C:\r\Flick_y.MKV.REWIND-PART" }, selected);
+        var selected = RewindRules.SelectForSweep(files);
+        Assert.Equal(new[] { @"C:\r\Flick_old.mkv", @"C:\r\Flick_new.mkv", @"C:\r\Flick_x.mkv.rewind-part",
+            @"C:\r\Flick_y.MKV.REWIND-PART" }, selected);
     }
 
     [Fact]
     public void SweepNeverDeletesTheSnapshotOpenInTheEditor()
     {
-        var files = new[] { new RewindFileInfo(@"C:\r\Flick_open.mkv", Now.AddDays(-2)) };
-        Assert.Empty(RewindRules.SelectForSweep(files, Now, keepPath: @"c:\R\flick_open.mkv"));
-        Assert.Single(RewindRules.SelectForSweep(files, Now));
-    }
-
-    [Fact]
-    public void SweepTreatsLocalTimesAsLocal()
-    {
-        var local = Now.ToLocalTime().AddHours(-23);
-        Assert.Empty(RewindRules.SelectForSweep(new[] { new RewindFileInfo(@"C:\r\a.mkv", local) }, Now));
+        var files = new[] { @"C:\r\Flick_open.mkv" };
+        Assert.Empty(RewindRules.SelectForSweep(files, keepPath: @"c:\R\flick_open.mkv"));
+        Assert.Single(RewindRules.SelectForSweep(files));
     }
 
     [Fact]

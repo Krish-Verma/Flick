@@ -5,11 +5,11 @@ using Xunit;
 
 namespace LocalClip.App.Tests;
 
-/// <summary>Startup sweep (spec 5.3): real files in temp folders, no profile access.</summary>
+/// <summary>Startup sweep (spec 5.3, final review minor 3): real files in temp folders, no profile access.</summary>
 public sealed class RewindSweepTests
 {
     [Fact]
-    public void SweepDeletesOldSnapshotsAndEveryPartButNothingElse()
+    public void SweepDeletesEverySnapshotAndPartButNothingElse()
     {
         string root = Path.Combine(Path.GetTempPath(), "Flick-Rewind-Sweep-" + Guid.NewGuid().ToString("N"));
         string rewind = Path.Combine(root, "rewind"), originals = Path.Combine(root, "Originals");
@@ -34,17 +34,17 @@ public sealed class RewindSweepTests
             string keepPartial = File(originals, "Flick_clip_2.mkv.partial", TimeSpan.Zero); // an unfinished Keep copy
 
             var sweep = typeof(MainViewModel).GetMethod("SweepRewindLeftovers", BindingFlags.Static | BindingFlags.NonPublic)!;
-            int deleted = (int)sweep.Invoke(null, [rewind, originals, now, null])!;
+            int deleted = (int)sweep.Invoke(null, [rewind, originals, null])!;
 
-            Assert.Equal(4, deleted);
+            Assert.Equal(5, deleted);
             Assert.False(System.IO.File.Exists(keepPartial));
             Assert.False(System.IO.File.Exists(old));
             Assert.False(System.IO.File.Exists(part));
             Assert.False(System.IO.File.Exists(originalsPart));
-            Assert.True(System.IO.File.Exists(fresh));
+            Assert.False(System.IO.File.Exists(fresh)); // Nothing can reopen it after a restart.
             Assert.True(System.IO.File.Exists(other));
             Assert.True(System.IO.File.Exists(clip)); // The library is never touched.
-            Assert.Equal(0, (int)sweep.Invoke(null, [Path.Combine(root, "missing"), null, now, null])!);
+            Assert.Equal(0, (int)sweep.Invoke(null, [Path.Combine(root, "missing"), null, null])!);
         }
         finally { Directory.Delete(root, true); }
     }
