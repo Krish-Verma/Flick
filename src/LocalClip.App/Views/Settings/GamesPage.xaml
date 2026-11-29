@@ -29,7 +29,8 @@
                 </Expander>
             </components:SettingsCardPanel>
         </Border>
-        <StackPanel Style="{StaticResource Flick.Settings.Note}" Margin="0,10,0,0">
+        <!-- Shown only when replay won't start on its own, with the reason. -->
+        <StackPanel x:Name="GameStatusNote" Style="{StaticResource Flick.Settings.Note}" Margin="0,10,0,0">
             <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Info}"
                             Width="14" Height="14" Margin="0,1,8,0" VerticalAlignment="Top"
                             Foreground="{DynamicResource Flick.Brush.Text3}"/>
@@ -44,9 +45,10 @@
                     <ItemsControl.ItemTemplate>
                         <DataTemplate DataType="{x:Type local:DetectedGameItem}">
                             <components:SettingRow Title="{Binding Name}" Help="{Binding Help}" ShowDivider="{Binding ShowDivider}">
-                                <CheckBox Style="{StaticResource Flick.Toggle}" Content="Ignore" IsChecked="{Binding Ignored, Mode=OneWay}"
-                                          AutomationProperties.Name="{Binding IgnoreLabel}"
-                                          Checked="Ignore_Changed" Unchecked="Ignore_Changed"/>
+                                <!-- On means Flick records this game; off ignores it (the help line says so). -->
+                                <CheckBox Style="{StaticResource Flick.Toggle}" IsChecked="{Binding Recorded, Mode=OneWay}"
+                                          AutomationProperties.Name="{Binding RecordLabel}"
+                                          Checked="Record_Changed" Unchecked="Record_Changed"/>
                             </components:SettingRow>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>

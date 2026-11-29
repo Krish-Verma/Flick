@@ -15,7 +15,7 @@ using LocalClip.Core.Rules;
 
 namespace LocalClip.App.Views.Settings;
 
-/// <summary>One row of "Detected games": the game and its Ignore toggle.</summary>
+/// <summary>One row of "Detected games": the game and its Record toggle (off ignores the game).</summary>
 public sealed class DetectedGameItem
 {
     public DetectedGameItem(DetectedGameRow row, bool showDivider, string? note = null)
@@ -30,10 +30,14 @@ public sealed class DetectedGameItem
 
     public DetectedGameRow Row { get; }
     public string Name => Row.Name;
-    public string Help => Note ?? (Row.HasOverride ? Row.ExecutableName + " · has its own settings" : Row.ExecutableName);
+    /// <summary>"r5apex.exe", plus " · has its own settings" and " · ignored" when they apply.</summary>
+    public string Help => Note ?? Row.ExecutableName + (Row.HasOverride ? " · has its own settings" : "") +
+        (Row.Ignored ? " · ignored" : "");
     public bool Ignored => Row.Ignored;
+    /// <summary>The toggle's state: on means Flick records this game.</summary>
+    public bool Recorded => !Row.Ignored;
     public bool ShowDivider { get; }
-    public string IgnoreLabel => "Ignore " + Row.Name;
+    public string RecordLabel => "Record " + Row.Name;
 }
 
 /// <summary>One approved game (main's ApprovedGameProfile) with its inline editor.</summary>
@@ -84,8 +88,8 @@ public sealed class GameProfileItem : INotifyPropertyChanged
 }
 
 /// <summary>
-/// Settings → Games (spec 12, zero-setup): the master switch, the detected games with an
-/// Ignore toggle each, per-game overrides (main's approved profiles) and "Add a game Flick
+/// Settings → Games (spec 12, zero-setup): the master switch, the detected games with a
+/// Record toggle each (off ignores the game), per-game overrides (main's approved profiles) and "Add a game Flick
 /// missed". Main's approved-only mode sits under Advanced.
 /// </summary>
 public partial class GamesPage : SettingsPage
@@ -140,12 +144,17 @@ public partial class GamesPage : SettingsPage
         BtnAddGame.IsEnabled = profiles.Count < GameDetectionPolicy.MaximumProfiles;
     }
 
+    /// <summary>Shows the note only when replay won't start on its own, and says why.</summary>
     public void RefreshStatus()
     {
         var vm = Context.ViewModel;
-        TxtGameStatus.Text = vm?.GameDetectionStatus ?? new GameDetectionDecision(
-            GameAutomationChoice.MasterOn(S.GameDetectionEnabled, S.AutoStartReplayForGames)
-                ? GameDetectionReason.NoMatch : GameDetectionReason.Disabled).StatusText;
+        string? reason = GameAutomationChoice.WontStartReason(
+            GameAutomationChoice.MasterOn(S.GameDetectionEnabled, S.AutoStartReplayForGames),
+            S.RequiresExplicitSettingsSave,
+            vm is not null && (vm.HasAutomaticReplayStartFailure || vm.IsAutomaticReplayPaused),
+            vm?.GameDetectionStatus);
+        TxtGameStatus.Text = reason ?? "";
+        GameStatusNote.Visibility = reason is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private bool HasEnabledProfiles => (S.ApprovedGameProfiles ?? new()).Any(profile => profile.Enabled);
@@ -189,10 +198,10 @@ public partial class GamesPage : SettingsPage
         return applied;
     }
 
-    private void Ignore_Changed(object sender, RoutedEventArgs e)
+    private void Record_Changed(object sender, RoutedEventArgs e)
     {
         if (Loading || sender is not CheckBox { DataContext: DetectedGameItem item } box) return;
-        SetIgnored(item.Row.ExecutableName, box.IsChecked == true);
+        SetIgnored(item.Row.ExecutableName, ignore: box.IsChecked != true);
     }
 
     /// <summary>Ignore (or stop ignoring) a game by its executable name.</summary>

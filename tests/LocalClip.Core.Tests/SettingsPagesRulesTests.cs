@@ -492,6 +492,23 @@ public class GameAutomationChoiceTests
         Assert.Equal((false, false), GameAutomationChoice.AfterProfilesChanged(false, false, true, adding: true)); // Master off.
         Assert.Equal((true, true), GameAutomationChoice.AfterProfilesChanged(true, true, true));
     }
+
+    [Fact]
+    public void TheNoteShowsOnlyWhenReplayWontStartOnItsOwn()
+    {
+        // On and healthy: no note, even though the view model's first status still reads "off".
+        Assert.Null(GameAutomationChoice.WontStartReason(true, false, false, "Automatic game replay is off."));
+        Assert.Null(GameAutomationChoice.WontStartReason(true, false, false, "Waiting for a game."));
+        Assert.Equal("Replay won't start on its own while this is off.",
+            GameAutomationChoice.WontStartReason(false, false, false, "Waiting for a game."));
+        Assert.Equal("Replay won't start on its own until you review Settings.",
+            GameAutomationChoice.WontStartReason(true, true, false, null));
+        // Paused or failed: the live explanation is the reason.
+        Assert.Equal("Automatic replay paused. Review Games settings to resume.",
+            GameAutomationChoice.WontStartReason(true, false, true, "Automatic replay paused. Review Games settings to resume."));
+        Assert.Equal("Replay won't start on its own right now. Start replay to retry.",
+            GameAutomationChoice.WontStartReason(true, false, true, " "));
+    }
 }
 
 public class GameSessionRulesTests

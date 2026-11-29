@@ -463,12 +463,16 @@ internal static class SettingsInstantApplyAssertions
         Assert.True(fixture.Settings.GameDetectionEnabled);
         Assert.True(master.IsChecked);
 
-        // Detected games: history plus library games, each with Ignore.
+        // Detected games: history plus library games, each with a Record toggle (off ignores it).
         var detected = Find<ItemsControl>(games, "DetectedGamesList").ItemsSource!.Cast<DetectedGameItem>().ToList();
         Assert.Equal(["Counter-Strike 2", "Valorant"], detected.Select(item => item.Name));
+        Assert.All(detected, item => Assert.True(item.Recorded));
         Assert.True(games.SetIgnored("cs2.exe", true));
         Assert.Equal(["cs2.exe"], fixture.Settings.IgnoredGameExes);
-        Assert.True(Find<ItemsControl>(games, "DetectedGamesList").ItemsSource!.Cast<DetectedGameItem>().First().Ignored);
+        var ignored = Find<ItemsControl>(games, "DetectedGamesList").ItemsSource!.Cast<DetectedGameItem>().First();
+        Assert.True(ignored.Ignored);
+        Assert.False(ignored.Recorded);
+        Assert.EndsWith(" · ignored", ignored.Help);
         Assert.True(games.SetIgnored("cs2.exe", false));
         Assert.Empty(fixture.Settings.IgnoredGameExes);
 

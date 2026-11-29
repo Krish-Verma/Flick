@@ -131,6 +131,22 @@ public static class GameAutomationChoice
     public static bool ApprovedOnly(bool gameDetectionEnabled, bool autoStart) => gameDetectionEnabled && !autoStart;
 
     /// <summary>
+    /// The note under the master switch: why replay won't start on its own, or null when it will
+    /// (the note is hidden then). <paramref name="automaticStartBlocked"/> is the live paused or
+    /// start-failure state, and <paramref name="liveStatus"/> its explanation.
+    /// </summary>
+    public static string? WontStartReason(bool masterOn, bool settingsNeedReview, bool automaticStartBlocked,
+        string? liveStatus)
+    {
+        if (settingsNeedReview) return "Replay won't start on its own until you review Settings.";
+        if (!masterOn) return "Replay won't start on its own while this is off.";
+        if (!automaticStartBlocked) return null;
+        return string.IsNullOrWhiteSpace(liveStatus)
+            ? "Replay won't start on its own right now. Start replay to retry."
+            : liveStatus.Trim();
+    }
+
+    /// <summary>
     /// The settings for a choice, or null when approved-only is asked for with no enabled game
     /// (the page shows "Add a game below first." and changes nothing).
     /// </summary>
