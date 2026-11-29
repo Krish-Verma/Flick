@@ -92,6 +92,7 @@ public partial class MainViewModel
         {
             StatusDetails = "Couldn't change the library: " + error.Message + " Your clips were kept.";
         }
+        await UiThread.On(_pollTimer.Dispatcher); // ReloadClips changes bound collections.
         ReloadClips();
         if (result == null) return 0;
         int removed = result.Removed.Count, failed = result.Failed.Count;

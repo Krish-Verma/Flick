@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using LocalClip.App.Services;
 using LocalClip.Core.Ipc;
 using LocalClip.Core.Media;
 using LocalClip.Core.Models;
@@ -178,6 +179,7 @@ public partial class MainViewModel
             await Task.Run(() => DeleteRewindSnapshot(output));
             throw;
         }
+        await UiThread.On(_pollTimer.Dispatcher); // ReloadClips and SelectedClip are bound.
         clip.ApplyAvailabilityObservation(output, true);
         ApplyKeptClipTrim(clip, output, duration);
         ApplyKeptClipMix(clip, output, audioMix);
