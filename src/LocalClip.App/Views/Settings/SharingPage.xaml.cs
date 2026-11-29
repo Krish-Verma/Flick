@@ -44,6 +44,9 @@ public partial class SharingPage : SettingsPage
         _webhookUnreadable = false;
         try { url = string.IsNullOrEmpty(S.MaskedWebhookUrl) ? "" : UnprotectSecret(S.MaskedWebhookUrl); }
         catch (Exception) { url = ""; _webhookUnreadable = true; }
+        // DiscordWebhookClient.UnprotectSecret returns "" instead of throwing when DPAPI can't
+        // read the value (another PC or user): a saved webhook that reads as empty is unreadable.
+        if (!string.IsNullOrEmpty(S.MaskedWebhookUrl) && url.Length == 0) _webhookUnreadable = true;
         if (TxtWebhookUrl.Password != url) TxtWebhookUrl.Password = url;
         _webhookEdited = false;
         foreach (var row in new[] { RowShareSize, RowAutoPrepare, RowEnableWebhook, RowWebhookUrl, RowWebhookChannel })
