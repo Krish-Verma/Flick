@@ -1,64 +1,130 @@
 <?xml version="1.0" encoding="utf-8"?>
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=mscorlib">
+    <!-- Segoe UI Variable: the Display optical size for titles and Text for
+         everything else. Segoe UI is the fallback on Windows 10. -->
+    <FontFamily x:Key="Flick.Font.Display">Segoe UI Variable Display, Segoe UI</FontFamily>
+    <FontFamily x:Key="Flick.Font.Text">Segoe UI Variable Text, Segoe UI</FontFamily>
+
+    <sys:Double x:Key="Flick.FontSize.Display">28</sys:Double>
+    <sys:Double x:Key="Flick.FontSize.Title">20</sys:Double>
+    <sys:Double x:Key="Flick.FontSize.Subtitle">16</sys:Double>
+    <sys:Double x:Key="Flick.FontSize.Body">14</sys:Double>
+    <!-- Compact control labels (chips, segments, menu rows), from the prototype. -->
+    <sys:Double x:Key="Flick.FontSize.Control">13</sys:Double>
+    <sys:Double x:Key="Flick.FontSize.Caption">12</sys:Double>
+
+    <!-- ===== Text styles ===== -->
     <Style x:Key="Flick.Text.Base" TargetType="{x:Type TextBlock}">
-        <Setter Property="FontFamily" Value="{StaticResource Flick.Font.UI}"/>
-        <Setter Property="FontSize" Value="{StaticResource Flick.Font.Body}"/>
-        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextPrimary}"/>
+        <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Text}"/>
+        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Body}"/>
+        <Setter Property="FontWeight" Value="Normal"/>
+        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
         <Setter Property="LineHeight" Value="20"/>
     </Style>
-    <Style x:Key="Flick.Text.PageTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
-        <Setter Property="FontSize" Value="{StaticResource Flick.Font.PageTitle}"/>
+
+    <Style x:Key="Flick.Text.Display" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
+        <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Display}"/>
+        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Display}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="LineHeight" Value="36"/>
+        <Setter Property="TextWrapping" Value="NoWrap"/>
+        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+    <Style x:Key="Flick.Text.Title" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
+        <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Display}"/>
+        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Title}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="LineHeight" Value="28"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
         <Setter Property="TextWrapping" Value="NoWrap"/>
-    </Style>
-    <Style x:Key="Flick.Text.ClipTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
-        <Setter Property="FontSize" Value="{StaticResource Flick.Font.ClipTitle}"/>
-        <Setter Property="LineHeight" Value="24"/>
-        <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-        <Setter Property="TextWrapping" Value="NoWrap"/>
     </Style>
-    <Style x:Key="Flick.Text.Section" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
-        <Setter Property="FontSize" Value="{StaticResource Flick.Font.Section}"/>
-        <Setter Property="LineHeight" Value="24"/>
+    <Style x:Key="Flick.Text.Subtitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
+        <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Display}"/>
+        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Subtitle}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="LineHeight" Value="22"/>
+    </Style>
+    <Style x:Key="Flick.Text.BodyStrong" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
         <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
     <Style x:Key="Flick.Text.Body" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}"/>
+    <!-- Body in Text2, for ledes and values that sit beside a stronger label. -->
+    <Style x:Key="Flick.Text.Secondary" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
+        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text2}"/>
+    </Style>
+    <!-- Help lines, metadata, timestamps. Never body copy. -->
+    <Style x:Key="Flick.Text.Caption" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
+        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Caption}"/>
+        <Setter Property="LineHeight" Value="16"/>
+        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text3}"/>
+    </Style>
+    <!-- Times, sizes and durations: tabular lining figures so digits do not jitter.
+         Numeric is status-sized (13, Text2) as main's views expect; NumericStrong
+         is the body-sized Text1 figure. Defined after Status (below). -->
+    <Style x:Key="Flick.Text.NumericCaption" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}">
+        <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+        <Setter Property="Typography.NumeralStyle" Value="Lining"/>
+        <Setter Property="TextWrapping" Value="NoWrap"/>
+    </Style>
+
+    <!-- Implicit TextBlock style: the Text family only, on purpose. An app-level
+         implicit style also reaches TextBlocks that a view places inside a
+         Button or chip, and a Foreground/FontSize/FontWeight setter there would
+         beat the control's inherited values (white Primary label, Subtle hover,
+         Danger). The rest of Body (Text1, 14) arrives by inheritance from the
+         window: apply Flick.Window (Flick.Chrome.xaml) to every window root. -->
+    <Style TargetType="{x:Type TextBlock}">
+        <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Text}"/>
+    </Style>
+
+    <!-- ===== Legacy aliases (pre-1.1 views) ===== -->
+    <FontFamily x:Key="Flick.Font.UI">Segoe UI Variable Text, Segoe UI</FontFamily>
+    <sys:Double x:Key="Flick.Font.Caption">12</sys:Double>
+    <!-- Control labels in main's views are 14 DIP; the new compact chip and
+         segment labels keep Flick.FontSize.Control (13). -->
+    <sys:Double x:Key="Flick.Font.Control">14</sys:Double>
+    <sys:Double x:Key="Flick.Font.Body">14</sys:Double>
+    <sys:Double x:Key="Flick.Font.Section">16</sys:Double>
+    <sys:Double x:Key="Flick.Font.ClipTitle">20</sys:Double>
+    <sys:Double x:Key="Flick.Font.PageTitle">20</sys:Double>
+
+    <Style x:Key="Flick.Text.PageTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Title}"/>
+    <Style x:Key="Flick.Text.ClipTitle" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Title}"/>
+    <Style x:Key="Flick.Text.Section" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Subtitle}"/>
     <Style x:Key="Flick.Text.Control" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
         <Setter Property="FontSize" Value="{StaticResource Flick.Font.Control}"/>
         <Setter Property="LineHeight" Value="20"/>
-        <Setter Property="FontWeight" Value="Normal"/>
     </Style>
+    <Style x:Key="Flick.Text.Muted" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}"/>
     <!-- Compact metadata stays opt-in; actionable status must not inherit 12-DIP captions. -->
+    <sys:Double x:Key="Flick.Font.Dense">13</sys:Double>
+    <sys:Double x:Key="Flick.Font.Status">13</sys:Double>
     <Style x:Key="Flick.Text.Dense" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
         <Setter Property="FontSize" Value="{StaticResource Flick.Font.Dense}"/>
         <Setter Property="LineHeight" Value="20"/>
     </Style>
     <Style x:Key="Flick.Text.Status" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Dense}">
         <Setter Property="FontSize" Value="{StaticResource Flick.Font.Status}"/>
-        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextSecondary}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text2}"/>
     </Style>
     <Style x:Key="Flick.Text.Numeric" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Status}">
         <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
         <Setter Property="Typography.NumeralStyle" Value="Lining"/>
+        <Setter Property="TextWrapping" Value="NoWrap"/>
     </Style>
-    <Style x:Key="Flick.Text.Caption" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Base}">
-        <Setter Property="FontSize" Value="{StaticResource Flick.Font.Caption}"/>
-        <Setter Property="LineHeight" Value="16"/>
-        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextSecondary}"/>
+    <Style x:Key="Flick.Text.NumericStrong" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Numeric}">
+        <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Body}"/>
+        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
     </Style>
-    <Style x:Key="Flick.Text.Muted" TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}">
-        <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextMuted}"/>
-    </Style>
+
     <!-- The approved 2026-10-30 artwork includes its own black canvas and glow.
-         Map the complete supplied image to the centered 38-DIP viewport without
-         the legacy bitmap's 1-DIP offset. Native icons use this same mapping. -->
-    <!-- Decode once near the largest supported display size; keep the approved PNG and mapping untouched. -->
+         Map the complete image to the centered 38-DIP viewport (no legacy
+         1-DIP offset), decoded once near the largest supported display size. -->
     <BitmapImage x:Key="Flick.Image.BrandMark.Bitmap" DecodePixelWidth="256" CacheOption="OnLoad"
                  UriSource="pack://application:,,,/Flick;component/Assets/Brand/FlickLogo.png"/>
     <DrawingImage x:Key="Flick.Image.BrandMark.Source">
@@ -67,7 +133,6 @@
                 <DrawingGroup.ClipGeometry>
                     <EllipseGeometry Center="19,19" RadiusX="19" RadiusY="19"/>
                 </DrawingGroup.ClipGeometry>
-                <!-- Keep a fixed viewport and match the supplied black canvas. -->
                 <GeometryDrawing Brush="#FF000000">
                     <GeometryDrawing.Geometry>
                         <RectangleGeometry Rect="0,0,38,38"/>
@@ -95,7 +160,7 @@
         </Setter>
     </Style>
     <Style x:Key="Flick.Icon.Line" TargetType="{x:Type Path}">
-        <Setter Property="Stroke" Value="{DynamicResource Flick.Brush.TextSecondary}"/>
+        <Setter Property="Stroke" Value="{DynamicResource Flick.Brush.Text2}"/>
         <Setter Property="StrokeThickness" Value="1.5"/>
         <Setter Property="StrokeLineJoin" Value="Round"/>
         <Setter Property="StrokeStartLineCap" Value="Round"/>

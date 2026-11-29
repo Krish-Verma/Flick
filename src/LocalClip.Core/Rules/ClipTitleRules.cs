@@ -16,6 +16,17 @@ public static partial class ClipTitleRules
     {
         culture ??= CultureInfo.CurrentCulture;
         string stamp = createdAt.ToString("MMM d", culture) + ", " + createdAt.ToString("t", culture);
+        string label = CleanSource(source);
+        return label.Length == 0 ? stamp : label + " · " + stamp;
+    }
+
+    /// <summary>
+    /// The readable part of a capture source name, as <see cref="Create"/> uses it: the
+    /// "(automatic)" and "(game.exe)" suffixes removed, generic display names dropped
+    /// (empty result), control characters removed and long names shortened.
+    /// </summary>
+    public static string CleanSource(string? source)
+    {
         string label = (source ?? "").Trim();
         const string automatic = " (automatic)";
         if (label.EndsWith(automatic, StringComparison.OrdinalIgnoreCase)) label = label[..^automatic.Length].TrimEnd();
@@ -24,10 +35,10 @@ public static partial class ClipTitleRules
             label.Equals("Monitor", StringComparison.OrdinalIgnoreCase) || label.Equals("Display", StringComparison.OrdinalIgnoreCase) ||
             label.StartsWith("Screen ", StringComparison.OrdinalIgnoreCase) ||
             label.StartsWith("Monitor ", StringComparison.OrdinalIgnoreCase) || label.StartsWith("Display ", StringComparison.OrdinalIgnoreCase);
-        if (generic) return stamp;
+        if (generic) return "";
         label = string.Concat(label.Where(c => !char.IsControl(c)));
         if (label.Length > 64) label = label[..61].TrimEnd() + "…";
-        return label.Length == 0 ? stamp : label + " · " + stamp;
+        return label;
     }
 
     public static string ForDisplay(string title, string path, string? source, DateTime createdAt, bool imported)

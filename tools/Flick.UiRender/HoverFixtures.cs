@@ -13,10 +13,9 @@ namespace Flick.UiRender;
 
 internal static partial class Program
 {
-    private static void RenderHoverFixtures(Application app, string output)
+    private static void RenderHoverFixtures(Application app)
     {
-        var apply = typeof(FlickHoverFeedback).GetMethod("ApplyFeedback", BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("Missing production hover rendering operation.");
+        var apply = HoverFeedback();
         var observations = new List<object>();
         foreach (var state in new[] { "rest", "hover", "disabled", "reduced-motion", "high-contrast-feedback" })
         {
@@ -63,10 +62,13 @@ internal static partial class Program
                 // Use the production operation deterministically without moving
                 // the OS cursor or showing a Window/recording consent surface.
                 apply.Invoke(null, [control, state != "rest", false, state == "high-contrast-feedback"]);
-                var surface = control.Template.FindName(FlickHoverFeedback.SurfacePartName, control) as Border
-                    ?? throw new InvalidOperationException("Missing feedback surface: " + label);
+                if (control.Template?.FindName(FlickHoverFeedback.SurfacePartName, control) is not Border surface)
+                {
+                    Fail("Missing hover feedback surface: " + label);
+                    continue;
+                }
                 if (surface.IsHitTestVisible || (state is "rest" or "disabled" ? surface.Opacity != 0 : surface.Opacity <= 0))
-                    throw new InvalidOperationException("Incorrect feedback state: " + label + "/" + state);
+                    Fail("Incorrect hover feedback state: " + label + "/" + state);
                 observations.Add(new { State = state, Control = label, SurfaceOpacity = surface.Opacity,
                     ControlOpacity = control.Opacity, SurfaceCannotInterceptInput = !surface.IsHitTestVisible,
                     NativeAdornerLayerRequired = false, NoCapturePerformed = true });
@@ -74,13 +76,12 @@ internal static partial class Program
             canvas.UpdateLayout();
             var bitmap = new RenderTargetBitmap(960, 760, 96, 96, PixelFormats.Pbgra32);
             bitmap.Render(canvas);
-            var encoder = new PngBitmapEncoder();
-            encoder.Frames.Add(BitmapFrame.Create(bitmap));
-            int number = state switch { "rest" => 137, "hover" => 138, "disabled" => 139, "reduced-motion" => 140, _ => 141 };
-            using var stream = File.Create(Path.Combine(output, $"{number}-controls-{state}.png"));
-            encoder.Save(stream);
+            int number = state switch { "rest" => 274, "hover" => 275, "disabled" => 276, "reduced-motion" => 277, _ => 278 };
+            Save(bitmap, $"{number}-controls-{state}.png", 960, 760,
+                "Interaction-state sheet (main's fixture): 14 control families with the production hover feedback, state '" +
+                state.Replace('-', ' ') + "'." + (state == "high-contrast-feedback" ? " Feedback path only; Windows high contrast is not switched on." : ""));
         }
-        File.WriteAllText(Path.Combine(output, "hover-feedback-evidence.json"), JsonSerializer.Serialize(new {
+        File.WriteAllText(Path.Combine(_output, "hover-feedback-evidence.json"), JsonSerializer.Serialize(new {
             SyntheticControlStates = true, UsesProductionStylesAndFeedback = true,
             HighContrastFrameExercisesFeedbackOnly = true, NoOperatingSystemPreferencesChanged = true,
             Observations = observations

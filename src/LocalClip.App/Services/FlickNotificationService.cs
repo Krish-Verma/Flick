@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using LocalClip.Core.Ipc;
 using LocalClip.Core.Rules;
 using System.Media;
 using System.Windows;
@@ -34,32 +35,118 @@ public sealed class FlickNotificationService : IDisposable
         _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
     }
 
-    public void NotifySaved(double durationSeconds, bool showOverlay, bool playSound, string tone = "Chime", string customPath = "")
+    public void NotifySaved(double durationSeconds, bool showOverlay, bool playSound, string tone = "Chime", string customPath = "") =>
+        NotifyClipSaved("", durationSeconds, showOverlay, playSound, tone, customPath, copy: null, open: null);
+
+    /// <summary>
+    /// "Clip saved" with "{Game} · m:ss" and, when given, Copy for Discord (primary) and Open
+    /// (spec 5.5). The sound plays first: it only runs after the host acknowledged the save.
+    /// <paramref name="copy"/> prepares the share file and puts it on the clipboard; the toast
+    /// shows its progress and result, with the timer held meanwhile.
+    /// </summary>
+    public void NotifyClipSaved(string gameName, double durationSeconds, bool showOverlay, bool playSound, string tone,
+        string customPath, Func<Task<bool>>? copy, Action? open)
     {
         if (_disposed) return;
         if (!_dispatcher.CheckAccess())
         {
             _ = _dispatcher.BeginInvoke(new Action(() =>
-                NotifySaved(durationSeconds, showOverlay, playSound, tone, customPath)));
+                NotifyClipSaved(gameName, durationSeconds, showOverlay, playSound, tone, customPath, copy, open)));
             return;
         }
-
         if (playSound) PlayChime(tone, customPath);
         if (!showOverlay) return;
-        Show("Clip Saved", NotificationWaveRules.DurationText(durationSeconds), error: false);
+        string detail = ToastText.SavedDetail(gameName, durationSeconds);
+        Show(new ToastRequest(ToastText.Saved, detail, false,
+            copy == null ? "" : ToastText.CopyForDiscord, open == null ? "" : ToastText.Open, copy != null,
+            copy == null ? null : () => CopyFromToastAsync(detail, copy), open, ToastText.SavedDuration, PrimaryKeepsToast: true));
     }
 
-    public void NotifySaveFailed(string message, bool showOverlay)
+    /// <summary>Copy for Discord from the toast: "Preparing for Discord…", then "Copied, paste in Discord" or why not.</summary>
+    private async Task CopyFromToastAsync(string detail, Func<Task<bool>> copy)
     {
-        if (_disposed || !showOverlay) return;
+        var window = _window;
+        if (window == null) return;
+        int generation = _generation; // A newer toast replaces this one; its result is then dropped.
+        _dismissTimer?.Stop();
+        _copyInProgress = true;
+        window.Body.Heading = ToastText.Preparing;
+        window.Body.SetActionsEnabled(false);
+        bool copied;
+        string failure = "";
+        try { copied = await copy(); }
+        catch (Exception error) { copied = false; failure = ToastText.FailureDetail(error.Message); }
+        finally { if (generation == _generation) _copyInProgress = false; }
+        if (_disposed || generation != _generation || !ReferenceEquals(_window, window)) return;
+        // The result has no actions, so it shows as a click-through toast (a new layered window if needed).
+        Show(new ToastRequest(copied ? ToastText.Copied : ToastText.CopyFailed,
+            copied ? detail : (failure.Length > 0 ? failure : "Open the clip in Flick to see why."), !copied, "", "", false,
+            null, null, copied ? ToastText.SavedDuration : ToastText.LongDuration));
+    }
+
+    /// <summary>
+    /// Never fail silently: a failed save always shows the Danger toast with its reason,
+    /// whatever the "clip saved" overlay preference, and plays the distinct failure
+    /// sound when <paramref name="playFailureSound"/> (FailureSoundEnabled) is on.
+    /// </summary>
+    public void NotifySaveFailed(string message, bool playFailureSound)
+    {
+        if (_disposed) return;
         if (!_dispatcher.CheckAccess())
         {
-            _ = _dispatcher.BeginInvoke(new Action(() => NotifySaveFailed(message, true)));
+            _ = _dispatcher.BeginInvoke(new Action(() => NotifySaveFailed(message, playFailureSound)));
             return;
         }
-        Show("Couldn't Save Clip", "Check Flick for details", error: true);
+        if (playFailureSound) PlayGenerated(ToneKind.Failure);
+        Show(new ToastRequest(ToastText.NotSaved, FailureDetail(message), true, "", "", false, null, null, ToastText.LongDuration));
     }
 
+    /// <summary>The soft tick for the mark-moment hotkey (callers check the save-sound preference).</summary>
+    public void PlayMarkTick()
+    {
+        if (_disposed) return;
+        PlayGenerated(ToneKind.Tick);
+    }
+
+    internal static string FailureDetail(string message) => ToastText.FailureDetail(message);
+
+    private CaptureHostClient? _silenceSource;
+    private BannerService? _silenceBanners;
+    private Action? _checkAudio;
+    public const string SilentMicBannerKey = "silent-mic";
+
+    /// <summary>
+    /// Subscribes to the capture host's silence transitions. A silent microphone raises
+    /// the "Check audio" banner; sound coming back removes it. No polling: the host
+    /// reports transitions with its normal replies and events.
+    /// </summary>
+    public void ObserveAudioSilence(CaptureHostClient host, BannerService banners, Action checkAudio)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        if (_silenceSource != null) _silenceSource.AudioSilenceChanged -= OnAudioSilenceChanged;
+        _silenceSource = host;
+        _silenceBanners = banners ?? throw new ArgumentNullException(nameof(banners));
+        _checkAudio = checkAudio;
+        host.AudioSilenceChanged += OnAudioSilenceChanged;
+    }
+
+    private void OnAudioSilenceChanged(string source, bool silent)
+    {
+        if (_disposed || !string.Equals(source, "mic", StringComparison.OrdinalIgnoreCase)) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            if (!_dispatcher.HasShutdownStarted)
+                _ = _dispatcher.BeginInvoke(new Action(() => OnAudioSilenceChanged(source, silent)));
+            return;
+        }
+        if (silent)
+            _silenceBanners?.Post(SilentMicBannerKey, BannerKind.Warning,
+                "Your microphone hasn't picked up sound for 2 minutes.", "Check audio", () => _checkAudio?.Invoke());
+        else
+            _silenceBanners?.Remove(SilentMicBannerKey);
+    }
+
+    /// <summary>Settings → General Preview: the sound, and the clip-saved toast as it looks after a save.</summary>
     public void Preview(bool playSound, string tone = "Chime", string customPath = "")
     {
         if (_disposed) return;
@@ -69,25 +156,83 @@ public sealed class FlickNotificationService : IDisposable
             return;
         }
         if (playSound) PlayChime(tone, customPath);
-        Show("Clip Saved", "30 sec", error: false);
+        // The actions only close the preview.
+        Show(new ToastRequest(ToastText.Saved, ToastText.SavedDetail("Valorant", 30), false, ToastText.CopyForDiscord,
+            ToastText.Open, true, () => Task.CompletedTask, () => { }, ToastText.SavedDuration));
     }
 
-    private void Show(string heading, string detail, bool error)
+    private Func<Task>? _primaryAction;
+    private Action? _secondaryAction;
+    private bool _copyInProgress;
+    private bool _primaryKeepsToast;
+    public static readonly TimeSpan ActionToastDuration = ToastText.LongDuration;
+
+    /// <summary>What one toast shows and does.</summary>
+    private sealed record ToastRequest(string Heading, string Detail, bool Error, string Primary, string Secondary,
+        bool CopyIcon, Func<Task>? PrimaryAction, Action? SecondaryAction, TimeSpan Duration, bool PrimaryKeepsToast = false);
+
+    /// <summary>
+    /// "Rewind ready" with an Open action (spec 5.3 / R1): the snapshot waits until the user opens
+    /// Flick or clicks Open. The toast never activates, so the game keeps focus; hovering pauses it.
+    /// </summary>
+    public void NotifyRewindReady(string detail, Action open)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _ = _dispatcher.BeginInvoke(new Action(() => NotifyRewindReady(detail, open)));
+            return;
+        }
+        Show(new ToastRequest(ToastText.RewindReady, detail, false, ToastText.Open, "", false,
+            () => { open(); return Task.CompletedTask; }, null, ActionToastDuration));
+    }
+
+    /// <summary>The toast currently on screen (tests and the render harness read it).</summary>
+    internal ToastOverlayWindow? CurrentToast => _window;
+
+    private void Show(ToastRequest request)
     {
         if (_disposed) return;
 
         // Never stack notifications or leave a topmost surface running.
         _generation++;
+        _copyInProgress = false; // A copy still running belongs to the replaced toast.
         _dismissTimer?.Stop();
+        // A toast with actions is an Acrylic window (clickable); one without is layered and
+        // click-through on the solid Toast surface. The mode is fixed per window, so switch windows.
+        bool interactive = request.PrimaryAction != null || request.SecondaryAction != null;
+        bool acrylic = interactive && FlickBackdropService.CanUseAcrylic;
+        if (_window != null && _window.IsAcrylicWindow != acrylic)
+        {
+            var replaced = _window;
+            _window = null;
+            replaced.BeginAnimation(Window.OpacityProperty, null);
+            replaced.Close();
+        }
         if (_window is null)
         {
-            _window = new ToastOverlayWindow();
-            _window.Closed += (_, _) =>
+            // Created lazily for this burst, closed when it ends (spec 5.5).
+            var created = new ToastOverlayWindow(acrylic);
+            created.Closed += (_, _) =>
             {
-                if (!_disposed) _window = null;
+                if (!_disposed && ReferenceEquals(_window, created)) _window = null;
             };
+            created.ActionClicked += OnToastPrimary;
+            created.SecondaryClicked += OnToastSecondary;
+            // Hover pauses the timer (spec 5.5); a toast with actions accepts the pointer.
+            created.MouseEnter += (_, _) => _dismissTimer?.Stop();
+            created.MouseLeave += (_, _) =>
+            {
+                if (ReferenceEquals(_window, created) && !_copyInProgress) _dismissTimer?.Start();
+            };
+            _window = created;
         }
-        _window.SetMessage(heading, detail, error);
+        _primaryAction = request.PrimaryAction;
+        _secondaryAction = request.SecondaryAction;
+        _primaryKeepsToast = request.PrimaryKeepsToast;
+        _window.SetContent(request.Heading, request.Detail, request.Error,
+            request.PrimaryAction == null ? "" : request.Primary,
+            request.SecondaryAction == null ? "" : request.Secondary, request.CopyIcon);
         if (!_window.IsVisible)
         {
             _window.Opacity = 0;
@@ -104,20 +249,44 @@ public sealed class FlickNotificationService : IDisposable
                 { FillBehavior = FillBehavior.Stop });
         }
         _window.Opacity = 1;
+        RestartTimer(request.Duration);
+    }
 
-        _dismissTimer ??= new DispatcherTimer(DispatcherPriority.Background, _dispatcher)
-        {
-            Interval = TimeSpan.FromSeconds(2)
-        };
+    private void RestartTimer(TimeSpan duration)
+    {
+        _dismissTimer ??= new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
+        _dismissTimer.Stop();
+        _dismissTimer.Interval = duration;
         _dismissTimer.Tick -= OnDismiss;
         _dismissTimer.Tick += OnDismiss;
-        _dismissTimer.Start();
+        // A pointer already over the toast keeps it paused until it leaves.
+        if (_window?.IsMouseOver != true) _dismissTimer.Start();
+    }
+
+    private async void OnToastPrimary(object? sender, EventArgs e)
+    {
+        var action = _primaryAction;
+        _primaryAction = null;
+        if (action == null) return;
+        // "Copy for Discord" keeps the toast to show its progress and result; other actions close it first.
+        if (!_primaryKeepsToast) OnDismiss(sender, e);
+        try { await action(); }
+        catch (Exception error) { FlickLog.Write("Toast", "Toast action failed: " + FlickLog.Describe(error)); }
+    }
+
+    private void OnToastSecondary(object? sender, EventArgs e)
+    {
+        var action = _secondaryAction;
+        _secondaryAction = null;
+        OnDismiss(sender, e);
+        try { action?.Invoke(); }
+        catch (Exception error) { FlickLog.Write("Toast", "Toast action failed: " + FlickLog.Describe(error)); }
     }
 
     private void OnDismiss(object? sender, EventArgs e)
     {
         _dismissTimer?.Stop();
-        if (_window is null) return;
+        if (_window is null || _copyInProgress) return;
         var window = _window;
         int generation = _generation;
         if (!FlickVisualPreferences.ShouldAnimate)
@@ -150,7 +319,21 @@ public sealed class FlickNotificationService : IDisposable
         }
     }
 
-    private void PlayChime(string tone, string customPath)
+    private enum ToneKind { Chime, Quiet, Failure, Tick }
+
+    private void PlayGenerated(ToneKind kind) => PlaySound(() => CreateToneWave(kind));
+
+    private void PlayChime(string tone, string customPath) => PlaySound(() =>
+    {
+        try
+        {
+            return tone == "Custom" ? new MemoryStream(NotificationSoundFile.Read(customPath))
+                : CreateToneWave(tone == "Quiet" ? ToneKind.Quiet : ToneKind.Chime);
+        }
+        catch { return CreateToneWave(ToneKind.Chime); }
+    });
+
+    private void PlaySound(Func<MemoryStream> createWave)
     {
         // Coalesce bursts; IO, validation and decoding never run on the save/UI path.
         if (Interlocked.CompareExchange(ref _soundBusy, 1, 0) != 0) return;
@@ -160,13 +343,7 @@ public sealed class FlickNotificationService : IDisposable
         {
             try
             {
-                MemoryStream wave;
-                try
-                {
-                    wave = tone == "Custom" ? new MemoryStream(NotificationSoundFile.Read(customPath))
-                        : CreateChimeWave(tone == "Quiet");
-                }
-                catch { wave = CreateChimeWave(false); }
+                MemoryStream wave = createWave();
                 using var stop = new CancellationTokenSource();
                 _ = NotificationWaveRules.TryGetDuration(wave.ToArray(), out double seconds);
                 using (wave)
@@ -193,10 +370,16 @@ public sealed class FlickNotificationService : IDisposable
         });
     }
 
-    private static MemoryStream CreateChimeWave(bool quiet)
+    private static MemoryStream CreateToneWave(ToneKind kind)
     {
+        bool quiet = kind == ToneKind.Quiet;
         const int sampleRate = 22050;
-        const int sampleCount = 3969; // 180ms
+        int sampleCount = kind switch
+        {
+            ToneKind.Tick => 772,      // 35 ms
+            ToneKind.Failure => 7056,  // 320 ms
+            _ => 3969                  // 180 ms
+        };
         var memory = new MemoryStream(44 + sampleCount * 2);
         using (var writer = new BinaryWriter(memory, System.Text.Encoding.ASCII, leaveOpen: true))
         {
@@ -217,9 +400,17 @@ public sealed class FlickNotificationService : IDisposable
                 double t = (double)i / sampleRate;
                 double ramp = Math.Min(1d, t / 0.012) *
                               Math.Min(1d, (sampleCount - i) / (sampleRate * 0.065));
-                double frequency = i < sampleCount * .48 ? (quiet ? 660 : 784) : (quiet ? 784 : 1046.5);
+                // Rising two-note chime; the failure sound falls (distinct by design);
+                // the tick is a single short, soft blip.
+                double frequency = kind switch
+                {
+                    ToneKind.Tick => 1318.5,
+                    ToneKind.Failure => i < sampleCount * .5 ? 523.25 : 392,
+                    _ => i < sampleCount * .48 ? (quiet ? 660 : 784) : (quiet ? 784 : 1046.5)
+                };
                 double tone = Math.Sin(2d * Math.PI * frequency * t);
-                writer.Write((short)(tone * ramp * (quiet ? 2600 : 5400))); // deliberately quiet
+                double level = kind switch { ToneKind.Tick => 1800, ToneKind.Quiet => 2600, _ => 5400 };
+                writer.Write((short)(tone * ramp * level)); // deliberately quiet
             }
         }
         memory.Position = 0;
@@ -237,6 +428,8 @@ public sealed class FlickNotificationService : IDisposable
             _window.Close();
             _window = null;
         }
+        if (_silenceSource != null) _silenceSource.AudioSilenceChanged -= OnAudioSilenceChanged;
+        _silenceSource = null;
         StopSound(); // Worker owns bounded stream/player disposal; no idle cache.
     }
 }

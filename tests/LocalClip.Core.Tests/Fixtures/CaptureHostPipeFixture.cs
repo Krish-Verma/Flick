@@ -62,9 +62,29 @@ internal sealed class CaptureHostPipeFixture : IDisposable
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
         "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + _script + "\"");
 
-    public JsonElement[] Requests() => File.Exists(Path.Combine(Root, "commands.jsonl"))
-        ? File.ReadAllLines(Path.Combine(Root, "commands.jsonl")).Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray()
-        : [];
+    /// <summary>
+    /// The commands the helper logged. The helper appends while tests poll, so read with sharing
+    /// and retry briefly on a sharing violation or a half-written last line.
+    /// </summary>
+    public JsonElement[] Requests()
+    {
+        string log = Path.Combine(Root, "commands.jsonl");
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (!File.Exists(log)) return [];
+                using var stream = new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                return reader.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(line => JsonSerializer.Deserialize<JsonElement>(line)).ToArray();
+            }
+            catch (Exception error) when (error is IOException or JsonException && attempt < 40)
+            {
+                Thread.Sleep(25);
+            }
+        }
+    }
 
     public void AllowCapture() => File.WriteAllText(Path.Combine(Root, "allow-start"), "Metadata-only startup now accepted");
 

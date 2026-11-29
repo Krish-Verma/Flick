@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -133,5 +134,38 @@ public class CaptureHostStatus
             names.Add(item.GetString()!);
         }
         return names.AsReadOnly();
+    }
+}
+
+/// <summary>
+/// A completed native save. Target fields and the temp flag are optional on the
+/// wire, so older helpers still parse with empty or false values.
+/// </summary>
+public sealed record ReplaySavedInfo(
+    string SaveId,
+    string FilePath,
+    IReadOnlyList<string> Tracks,
+    string TargetExe,
+    string TargetTitle,
+    bool IsTemp)
+{
+    public static ReplaySavedInfo FromEventData(JsonElement data)
+    {
+        static string Text(JsonElement data, string name) =>
+            data.ValueKind == JsonValueKind.Object && data.TryGetProperty(name, out var value) &&
+            value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+
+        var tracks = new List<string>();
+        if (data.ValueKind == JsonValueKind.Object && data.TryGetProperty("tracks", out var list) &&
+            list.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in list.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String)
+                    tracks.Add(item.GetString() ?? "");
+        }
+        bool temp = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("temp", out var flag) &&
+                    flag.ValueKind == JsonValueKind.True;
+        return new ReplaySavedInfo(Text(data, "save_id"), Text(data, "path"), tracks,
+            Text(data, "target_exe"), Text(data, "target_title"), temp);
     }
 }

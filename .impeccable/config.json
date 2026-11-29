@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "docs/design/prototype/index.html"
+        ],
+        "createdAt": "2026-11-28T13:48:57.431Z",
+        "reason": "Claude triage: media thumbnails/video/window frame are intentionally flush; the drag tile is a file object inside the share panel. Design reference only, not shipped."
+      },
+      {
+        "rule": "nested-cards",
+        "value": "*",
+        "files": [
+          "docs/design/prototype/index.html"
+        ],
+        "createdAt": "2026-11-28T13:48:57.454Z",
+        "reason": "Claude triage: media thumbnails/video/window frame are intentionally flush; the drag tile is a file object inside the share panel. Design reference only, not shipped."
+      }
+    ]
+  }
+}

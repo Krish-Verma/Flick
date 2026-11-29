@@ -14,6 +14,15 @@ namespace LocalClip.App.Services;
 public static class FlickDialog
 {
     public static bool IsOpen { get; private set; }
+    private static Window? _owner;
+
+    /// <summary>
+    /// Spec 7 App #1: global hotkeys are blocked only while a dialog is open on a
+    /// window the user can see. A dialog left on a hidden or minimized window
+    /// (for example after closing to the tray) must not swallow Save or Toggle.
+    /// </summary>
+    public static bool BlocksHotkeys => IsOpen && _owner is { } owner &&
+        owner.IsVisible && owner.WindowState != WindowState.Minimized;
 
     public static MessageBoxResult Show(string message, string caption,
         MessageBoxButton buttons = MessageBoxButton.OK,
@@ -27,6 +36,10 @@ public static class FlickDialog
         MessageBoxResult defaultResult = MessageBoxResult.None) =>
         Show(message, caption, buttons, image, defaultResult);
 
+    /// <summary>A confirmation whose buttons name the action ("Move to Recycle Bin" / "Cancel"). True when confirmed.</summary>
+    public static bool Confirm(string message, string caption, string confirmLabel, string cancelLabel = "Cancel") =>
+        Display(message, caption, MessageBoxButton.OKCancel, null, confirmLabel, cancelLabel).Result == MessageBoxResult.OK;
+
     public static string? Prompt(string caption, string message, string initial)
     {
         var result = Display(message, caption, MessageBoxButton.OKCancel, initial);
@@ -34,7 +47,8 @@ public static class FlickDialog
     }
 
     private static (MessageBoxResult Result, string? Text) Display(
-        string message, string caption, MessageBoxButton buttons, string? initial)
+        string message, string caption, MessageBoxButton buttons, string? initial,
+        string? confirmLabel = null, string? cancelLabel = null)
     {
         if (System.Windows.Application.Current?.MainWindow is not MainWindow main ||
             main.Dispatcher.HasShutdownStarted || !main.Dispatcher.CheckAccess() || IsOpen)
@@ -79,9 +93,9 @@ public static class FlickDialog
         Button safe;
         if (confirmation)
         {
-            safe = Add(buttons == MessageBoxButton.YesNo ? "No" : "Cancel",
+            safe = Add(cancelLabel ?? (buttons == MessageBoxButton.YesNo ? "No" : "Cancel"),
                 buttons == MessageBoxButton.YesNo ? MessageBoxResult.No : MessageBoxResult.Cancel, false);
-            Add(buttons is MessageBoxButton.YesNo or MessageBoxButton.YesNoCancel ? "Yes" : "Save",
+            Add(confirmLabel ?? (buttons is MessageBoxButton.YesNo or MessageBoxButton.YesNoCancel ? "Yes" : "Save"),
                 buttons is MessageBoxButton.YesNo or MessageBoxButton.YesNoCancel ? MessageBoxResult.Yes : MessageBoxResult.OK, true);
         }
         else safe = Add("OK", MessageBoxResult.OK, true);
@@ -105,6 +119,7 @@ public static class FlickDialog
         try
         {
             IsOpen = true;
+            _owner = main;
             main.InteractionSurface.IsEnabled = false;
             main.DialogHost.Content = surface;
             main.ModalLayer.Visibility = Visibility.Visible;
@@ -123,6 +138,7 @@ public static class FlickDialog
             main.DialogHost.Content = null;
             main.InteractionSurface.IsEnabled = wasEnabled;
             IsOpen = false;
+            _owner = null;
             if (priorFocus != null) Keyboard.Focus(priorFocus);
         }
     }

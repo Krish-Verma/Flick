@@ -1,0 +1,68 @@
+<local:SettingsPage x:Class="LocalClip.App.Views.Settings.SharingPage"
+                    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:LocalClip.App.Views.Settings"
+                    xmlns:components="clr-namespace:LocalClip.App.Views.Components">
+    <StackPanel x:Name="PageRoot">
+        <TextBlock Text="Sharing" Style="{StaticResource Flick.Settings.PageTitle}"/>
+        <TextBlock Text="How clips are made ready for Discord." Style="{StaticResource Flick.Settings.Lede}"/>
+
+        <TextBlock Text="Discord" Style="{StaticResource Flick.Settings.Group}"/>
+        <Border Style="{StaticResource Flick.Settings.Card}">
+            <components:SettingsCardPanel>
+                <components:SettingRow x:Name="RowShareSize" Title="Default size" Help="Exports are made to fit. Your server may allow less.">
+                    <StackPanel Orientation="Horizontal">
+                        <StackPanel x:Name="ShareCustomPanel" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,12,0">
+                            <TextBox x:Name="TxtShareCustomMb" Style="{StaticResource Flick.Settings.NumberBox}" MaxLength="3"
+                                     AutomationProperties.Name="Custom size in megabytes"
+                                     LostKeyboardFocus="CustomSize_Commit" KeyDown="CustomSize_KeyDown"/>
+                            <TextBlock Text="MB" Style="{StaticResource Flick.Text.Secondary}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ComboBox x:Name="CmbShareSize" Style="{StaticResource Flick.ComboBox}" Width="200"
+                                  SelectionChanged="ShareSize_SelectionChanged">
+                            <ComboBoxItem Content="10 MB"/>
+                            <ComboBoxItem Content="20 MB · recommended"/>
+                            <ComboBoxItem Content="50 MB"/>
+                            <ComboBoxItem Content="100 MB"/>
+                            <ComboBoxItem Content="Custom"/>
+                        </ComboBox>
+                    </StackPanel>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowAutoPrepare" Title="Prepare share file automatically"
+                                       Help="Exports new clips while you're away, so Copy for Discord is instant.">
+                    <ComboBox x:Name="CmbAutoPrepare" Style="{StaticResource Flick.ComboBox}" Width="200"
+                              SelectionChanged="AutoPrepare_SelectionChanged">
+                        <ComboBoxItem Content="When idle" Tag="WhenIdle"/>
+                        <ComboBoxItem Content="Never" Tag="Never"/>
+                    </ComboBox>
+                </components:SettingRow>
+                <components:SettingRow x:Name="RowCopyAfterExport" Title="Copy after export"
+                                       Help="Puts the file on the clipboard, ready to paste in Discord.">
+                    <CheckBox x:Name="ChkCopyAfterExport" Style="{StaticResource Flick.Toggle}"
+                              Checked="CopyAfterExport_Changed" Unchecked="CopyAfterExport_Changed"/>
+                </components:SettingRow>
+                <Expander x:Name="WebhookExpander" Style="{StaticResource Flick.Settings.Advanced}">
+                    <StackPanel>
+                        <components:SettingRow x:Name="RowEnableWebhook" Title="Post to a channel"
+                                               Help="Sends clips through a Discord webhook. Each upload asks first.">
+                            <CheckBox x:Name="ChkEnableWebhook" Style="{StaticResource Flick.Toggle}"
+                                      Checked="EnableWebhook_Changed" Unchecked="EnableWebhook_Changed"/>
+                        </components:SettingRow>
+                        <components:SettingRow x:Name="RowWebhookChannel" Title="Channel label" Help="Shown when Flick asks before posting.">
+                            <TextBox x:Name="TxtWebhookChannel" Style="{StaticResource Flick.Input.Text}" Width="240" MaxLength="80"
+                                     Tag="#clips" LostKeyboardFocus="WebhookChannel_Commit"/>
+                        </components:SettingRow>
+                        <components:SettingRow x:Name="RowWebhookUrl" Title="Webhook URL"
+                                               Help="Stored securely for this Windows user with DPAPI.">
+                            <PasswordBox x:Name="TxtWebhookUrl" Style="{StaticResource Flick.Input.Password}" Width="240"
+                                         LostKeyboardFocus="WebhookUrl_Commit" PasswordChanged="WebhookUrl_Changed"/>
+                        </components:SettingRow>
+                    </StackPanel>
+                </Expander>
+            </components:SettingsCardPanel>
+        </Border>
+
+        <Button x:Name="BtnRestoreDefaults" Content="Restore defaults" Style="{StaticResource Flick.Settings.Footer}"
+                Click="RestoreDefaults_Click"/>
+    </StackPanel>
+</local:SettingsPage>

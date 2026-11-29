@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -247,5 +248,52 @@ bool start_candidates(const std::vector<Encoder> &options, Start start, Cleanup 
     }
     return false;
 }
+
+// Audio meters. OBS volmeter callbacks run on the audio thread and only use
+// clamp/store_peak_max; protocol output happens on the host's own threads.
+constexpr float kSilentPeakDb = -100.0f;      // JSON-safe floor for -inf/NaN
+constexpr float kSilenceThresholdDb = -60.0f;
+constexpr long long kSilenceHoldMs = 120000;  // 120 s below threshold while armed
+
+inline float clamp_peak_db(float db) {
+    if (!(db > kSilentPeakDb)) return kSilentPeakDb;  // also catches NaN
+    return db > 0.0f ? 0.0f : db;
+}
+
+inline float channel_peak_db(const float *peaks, size_t count) {
+    float loudest = kSilentPeakDb;
+    for (size_t i = 0; i < count; ++i) loudest = (std::max)(loudest, clamp_peak_db(peaks[i]));
+    return loudest;
+}
+
+inline void store_peak_max(std::atomic<float> &slot, float db) {
+    float current = slot.load(std::memory_order_relaxed);
+    while (db > current && !slot.compare_exchange_weak(current, db, std::memory_order_relaxed)) {
+    }
+}
+
+// Command-thread only. Returns 1 when the source became silent, -1 when a
+// reported silence ended (or the source was disarmed), 0 otherwise.
+class SilenceTracker {
+public:
+    int evaluate(bool armed, long long last_loud_ms, long long now_ms) {
+        if (!armed) {
+            armed_since_ms_ = -1;
+            return set(false);
+        }
+        if (armed_since_ms_ < 0) armed_since_ms_ = now_ms;
+        const long long quiet_since = (std::max)(last_loud_ms, armed_since_ms_);
+        return set(now_ms - quiet_since >= kSilenceHoldMs);
+    }
+    bool silent() const { return silent_; }
+private:
+    int set(bool silent) {
+        if (silent == silent_) return 0;
+        silent_ = silent;
+        return silent ? 1 : -1;
+    }
+    long long armed_since_ms_ = -1;
+    bool silent_ = false;
+};
 
 } // namespace flick::capture

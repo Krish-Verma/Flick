@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 $RootDir = (Get-Item $PSScriptRoot).Parent.FullName
 . (Join-Path $PSScriptRoot 'FlickPackageStaging.ps1')
 $DistDir = Join-Path $RootDir "dist"
-$PackageName = "Flick-v1.0.13-win-x64"
+$PackageName = "Flick-v1.1.0-win-x64"
 $PackageDir = Join-Path $DistDir $PackageName
 $ZipPath = Join-Path $DistDir "$PackageName.zip"
 
@@ -104,44 +104,42 @@ if (-not (Test-Path -LiteralPath (Join-Path $PackageDir "Flick.exe"))) {
 
 # Generate User Readme
 $Readme = @'
-# Flick 1.0.13 Preview 1 — UNSIGNED
+# Flick 1.1.0 Preview 1 — UNSIGNED
 
-This Windows x64 preview improves startup, tray replay, game detection, Settings Save, hover feedback and clip titles. Recording, editing, sharing and existing settings are retained. Exact-source package and installer checks are required before publication; physical gameplay acceptance remains separate.
+This Windows x64 preview is the Flick 1.1 redesign: one window with a clip shelf, a new editor, Rewind, instant-apply Settings and one-gesture sharing. Recordings, the library and existing settings are retained. Exact-source package and installer checks are required before publication; physical gameplay acceptance remains separate.
 
 ## Start and save a replay
 
 1. Keep every bundled OBS, FFmpeg and .NET file together. Run Flick.exe for portable use, or use the matching Flick-Setup.exe for a per-user installation.
-2. Select an available window or display. Foreground launches wait for manual replay or an approved game. Tray/startup launches keep your saved replay source ready when enabled in General. Use Start Replay (default Ctrl+Shift+F9), wait for Replay Ready, then Save Clip (default Ctrl+Shift+F8).
-3. Recording Health shows the actual encoder/profile, retained-buffer estimate, source and save errors. A save is successful only after its original MKV is validated and indexed.
-4. The recording test uses the confirmed source and saves an actual test clip. Audio is off in its consent dialog unless explicitly included. Its result does not certify every game or device.
+2. On first run, a short setup card shows what Flick records, your save shortcut and an optional switch to start replay automatically when you launch a game. Replay is off when you open Flick normally. Click the status pill or press Ctrl+Shift+F9 to start replay, then Save clip or Ctrl+Shift+F8 once the buffer is ready.
+3. A save is successful only after its original MKV is validated and indexed; a toast then offers Copy for Discord and Open. A failed save shows a toast and plays a distinct sound. Recording health in the pill menu shows the actual encoder, buffer and source.
+4. Keep replay ready in the background (Settings > General) starts only the saved, currently available source when Flick launches into the tray.
 
 ## Optional automatic game replay
 
-Games settings are off by default. Windows startup registration is verified on every enabled Settings Save; Windows Startup apps can independently disable launching. Successful Save returns to your clips. Keep replay ready in the tray starts only the saved, currently available source and can be disabled in General. Manual Stop pauses automatic replay; Start Replay resumes it. To opt in, refresh running games, approve an exact executable and choose its replay profile. When enabled, this setting may start replay automatically for an eligible approved game, including after a later Flick launch. It does not select a display when the approved window is missing. Stop Replay pauses that running game session. Manual replay and its preferences remain separate.
+Zero-setup game detection and automatic replay are opt-in: offered in first-run setup and off for upgraded installs (approved-game users see a one-time offer). When on, Flick recognises games from its built-in list or from Steam, Epic, Riot, Battle.net, EA, Ubisoft and Xbox / Game Pass library folders, checking only the foreground window every 3 seconds; replay starts with the game and stops when it exits. Settings > Games lets you ignore a game, add one Flick missed and keep per-game quality, length and microphone settings. Stopping replay pauses automatic replay; starting it resumes.
 
-## Choose actual audio sources
+## Audio
 
-System Audio records the whole selected output device. Separate App Audio records explicitly selected Game and/or Voice process trees on supported Windows builds; app restarts require refreshing those selections. An unavailable process refuses or stops capture instead of silently substituting system audio. Attachment and observed sound are reported separately. Microphone capture remains an independent, explicit opt-in.
+With a detected game, Record game audio separately (Settings > Audio, on by default) records the game on its own track and a running voice-chat app (Discord, TeamSpeak, Mumble and similar) on the Voice track; music players, browsers and other apps are not captured in that mode. Turn it off to use System audio or explicitly selected Game/Voice apps. An unavailable process refuses or stops capture instead of silently substituting system audio. Microphone capture remains an independent, explicit opt-in. Game/Voice tracks do not identify individual people or prove endpoint isolation; physical app/Discord/endpoint acceptance remains pending.
 
-Dedicated tracks represent real configured sources. Game/Voice are user-assigned roles; they do not identify individual people or prove endpoint isolation. Physical app/Discord/endpoint acceptance remains pending.
+## Shelf, editor and Rewind
 
-## Edit without changing the original recording
+Clips are named after the game when known and grouped by day, with chips for All, Favorites and each game, search, sort, quick look on Space and hover-scrub previews made only while the PC is idle. Ctrl- or Shift-select clips to favorite, export or delete them; deletes wait behind a 6-second Undo.
 
-Use favorites, tags, game grouping, markers, search and sorting to organize the local library. Trim and audio mute/gain settings affect derived copies. Reset Mix restores the known source defaults. Combined is an alternate complete mix and is not added to its own dedicated tracks a second time.
-
-Original playback plays the recorded file. Preview Mix creates an on-demand playback copy using current trim/levels; compatibility previews and mix previews share an owned worker. Previews are limited to the first 3 minutes of the selected range and a 120 MB output budget. Optional timeline frames are limited to six small stills. These limits are implementation safeguards, not measured guarantees of FPS or memory overhead.
+The editor trims on a filmstrip timeline with loop selection, J/K/L scrubbing, frame step, 0.5x/2x preview, markers, per-track mute and gain, Save frame as PNG and Enter to export and copy. Trim and audio settings affect derived copies only; originals are never changed. Rewind opens the live buffer in the editor so you can keep part of it as a clip or discard it with Undo.
 
 ## Prepare a real file to share
 
-Choose a size limit and Original, Portrait or Square framing, then export an H.264/AAC MP4. Copy File and the Share tile provide a Windows file attachment; they do not upload or paste a URL. The destination's size limits and file acceptance may differ. Actual Discord desktop drag/paste still requires acceptance testing. Optional webhook posting requires a configured destination and explicit confirmation.
+Drag a card into Discord, press Ctrl+C on a card, or click Copy for Discord on the toast. Flick prepares a size-capped H.264/AAC MP4 (Original, 9:16 or 1:1 with bars, or 9:16 Fill crop) ahead of time while idle. Copy and drag provide a Windows file attachment; they do not upload or paste a URL. Flick never sends a message by itself. Optional webhook posting requires a configured destination and explicit confirmation. AMD and Intel hardware-encoder export and stream-copy export are untested on real hardware.
 
-## Settings, updates and removal
+## Settings, storage, updates and removal
 
-Settings, the library index and bounded local diagnostics live separately from installed binaries under LocalAppData/LocalClip. Original/imported videos and exports stay in their selected folders. Diagnostics are local, allowlisted events; export them only when requested. Local capture/edit/export requires no account, and there are no automatic uploads.
+Settings apply as you change them. Settings, the library index and bounded local diagnostics live separately from installed binaries under LocalAppData/LocalClip. Original/imported videos and exports stay in their selected folders. Settings > Storage shows disk use; an optional storage limit moves the oldest clips to the Recycle Bin, never favorites or imported clips. Local capture/edit/export requires no account, and there are no automatic uploads.
 
-Installed copies can check Settings > General > Software Updates; preview updates require the preview channel and an actually published matching release. Portable copies require quitting Flick before replacing the extracted app folder. Updates are available only after a matching verified release is published. Older versions may need a one-time manual installer upgrade.
+Installed copies can check Settings > General > Software Updates; updates are available only after a matching verified release is published. Portable copies require quitting Flick before replacing the extracted app folder.
 
-Use Uninstall Flick or Windows Installed Apps to remove the program. Silent uninstall preserves user data. The interactive uninstaller separately asks whether to remove app-owned preferences and the library index. Nonempty thumbnail and cache folders are kept because they may contain recordings, exports or imported files. Do not use historical LocalClip uninstall scripts.
+Use Settings > About > Uninstall Flick or Windows Installed Apps to remove the program. Silent uninstall preserves user data. The interactive uninstaller separately asks whether to remove app-owned preferences and the library index. Recordings, exports and imported files are kept. Do not use historical LocalClip uninstall scripts.
 
 ## Requirements and qualification limits
 
@@ -151,7 +149,7 @@ GPU/hybrid setups, hotkeys during games, actual audio isolation, Discord transfe
 
 This preview has no trusted publisher signature. Windows Smart App Control may block it. Checksums verify transfer consistency, not publisher trust; keep Windows security protections enabled. SignPath/trusted signing and Microsoft Store certification remain separate work.
 
-See docs/USER-GUIDE.md, docs/UX-RELIABILITY-20261030.md and docs/product-phase/MASTER-PLAN.md. Original Flick source remains GPL-2.0-or-later; bundled components retain their separate notices and obligations.
+See docs/USER-GUIDE.md. Original Flick source remains GPL-2.0-or-later; bundled components retain their separate notices and obligations.
 '@
 $Readme | Set-Content (Join-Path $PackageDir "README.md") -Encoding utf8
 
@@ -165,8 +163,8 @@ $ExeHash = (Get-FileHash -Path (Join-Path $PackageDir "Flick.exe") -Algorithm SH
 $HostHash = (Get-FileHash -Path (Join-Path $PackageDir "tools\obs\runtime\bin\64bit\LocalClip.CaptureHost.exe") -Algorithm SHA256).Hash
 
 $ChecksumContent = @"
-# Flick v1.0.13 Preview (unsigned Windows x64 replay-and-UX candidate) SHA-256 Checksums
-$ZipHash  Flick-v1.0.13-win-x64.zip
+# Flick v1.1.0 Preview (unsigned Windows x64 redesign candidate) SHA-256 Checksums
+$ZipHash  Flick-v1.1.0-win-x64.zip
 $ExeHash  Flick.exe
 $HostHash  LocalClip.CaptureHost.exe
 "@

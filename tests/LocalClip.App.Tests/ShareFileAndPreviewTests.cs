@@ -24,7 +24,7 @@ public class ShareFileAndPreviewTests
                 // presented as a codec-valid export or decoder certification.
                 string file = Path.Combine(root, "Unicode clip 私の試合.mp4");
                 File.WriteAllBytes(file, [1, 2, 3, 4]);
-                DataObject data = ShareFileTransfer.CreateFileData(file);
+                DataObject data = ShareService.CreateFileData(file);
                 Assert.True(data.GetDataPresent(DataFormats.FileDrop, false));
                 Assert.False(data.GetDataPresent(DataFormats.UnicodeText, false));
                 Assert.Equal([file], Assert.IsType<string[]>(data.GetData(DataFormats.FileDrop, false)));
@@ -32,8 +32,8 @@ public class ShareFileAndPreviewTests
                 Assert.Equal([file], Clipboard.GetFileDropList().Cast<string>().ToArray());
                 Clipboard.Clear();
                 File.Delete(file);
-                Assert.Throws<IOException>(() => ShareFileTransfer.CreateFileData(file));
-                Assert.Throws<ArgumentException>(() => ShareFileTransfer.CreateFileData("relative.mp4"));
+                Assert.Throws<IOException>(() => ShareService.CreateFileData(file));
+                Assert.Throws<ArgumentException>(() => ShareService.CreateFileData("relative.mp4"));
 
                 string poster = Path.Combine(root, "poster.png");
                 var source = BitmapSource.Create(2000, 1200, 96, 96, PixelFormats.Bgra32, null,
@@ -41,7 +41,7 @@ public class ShareFileAndPreviewTests
                 var encoder = new PngBitmapEncoder();
                 encoder.Frames.Add(BitmapFrame.Create(source));
                 using (var output = File.Create(poster)) encoder.Save(output);
-                Type loader = typeof(ShareFileTransfer).Assembly.GetType("LocalClip.App.Services.SharePreviewLoader")!;
+                Type loader = typeof(ShareService).Assembly.GetType("LocalClip.App.Services.SharePreviewLoader")!;
                 var method = loader.GetMethod("LoadAsync", BindingFlags.Static | BindingFlags.Public)!;
                 var localPath = loader.GetMethod("TryGetLocalPath", BindingFlags.Static | BindingFlags.NonPublic)!;
                 bool IsLocal(string value)

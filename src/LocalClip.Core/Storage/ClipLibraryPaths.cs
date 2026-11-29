@@ -47,6 +47,14 @@ public static class ClipLibraryPaths
 
     public static readonly StringComparer FileComparer = StringComparer.OrdinalIgnoreCase;
 
+    /// <summary>Thumbnail cache file for a clip: &lt;root&gt;/Thumbnails/&lt;id&gt;.jpg.</summary>
+    public static string ThumbnailPathFor(string root, string clipId) =>
+        Path.Combine(root, "Thumbnails", clipId + ".jpg");
+
+    /// <summary>Hover-scrub sprite strip for a clip: &lt;root&gt;/sprites/&lt;id&gt;.jpg.</summary>
+    public static string SpritePathFor(string root, string clipId) =>
+        Path.Combine(root, "sprites", clipId + ".jpg");
+
     public static string Normalize(string path)
     {
         if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))

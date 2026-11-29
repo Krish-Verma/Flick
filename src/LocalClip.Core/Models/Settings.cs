@@ -1,15 +1,32 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using LocalClip.Core.GameDetection;
+using LocalClip.Core.Storage;
 
 namespace LocalClip.Core.Models;
+
+public record SaveLengthHotkey
+{
+    public string Chord { get; set; } = "";
+    public int Seconds { get; set; } = 15;
+}
 
 public class AppSettings
 {
     public int SchemaVersion { get; set; } = 4;
+    // Main's consent: automatic replay for approved games only.
     public bool GameDetectionEnabled { get; set; }
+    // Flick 1.1 consent: zero-setup replay for any recognised game. Separate
+    // from GameDetectionEnabled; only first-run setup or Settings turn it on,
+    // never a migration.
+    public bool AutoStartReplayForGames { get; set; }
+    // One-time offer for existing approved-game users ("Flick can now start
+    // replay for any game it recognises."). Set on load for files that predate
+    // it; a later task clears it when the banner is answered.
+    public bool ZeroSetupOfferPending { get; set; }
     public System.Collections.Generic.List<ApprovedGameProfile> ApprovedGameProfiles { get; set; } = new();
 
     // Capture Target
@@ -38,6 +55,10 @@ public class AppSettings
     public string SystemAudioDeviceId { get; set; } = "default";
     public LocalClip.Core.Audio.AudioProcessIdentity? GameAudioSource { get; set; }
     public LocalClip.Core.Audio.AudioProcessIdentity? VoiceAudioSource { get; set; }
+    // "Record game audio separately": automatic replay for a recognised game
+    // uses that game's process for the Game role, for that session only, unless
+    // the user picked a Game source. Never written back to GameAudioSource.
+    public bool SeparateGameAudioAutomatically { get; set; } = true;
     // Legacy PID fields are retained for loading old files, never used as consent.
     public int GameProcessId { get; set; } = 0;
     public int DiscordProcessId { get; set; } = 0;
@@ -77,6 +98,24 @@ public class AppSettings
     public bool PlayClipSavedSound { get; set; } = true;
     public string ClipSavedSoundTone { get; set; } = "Chime";
     public string ClipSavedSoundPath { get; set; } = "";
+    // Flick 1.1 additions. All optional; absent from older files.
+    public List<SaveLengthHotkey> ExtraSaveHotkeys { get; set; } = new(); // max 2, clamped on load
+    public const int MaxExtraSaveHotkeys = 2;
+    public string MarkMomentHotkey { get; set; } = "";
+    public string RewindHotkey { get; set; } = "";
+    public bool StorageCapEnabled { get; set; } = false;
+    public int StorageCapGb { get; set; } = 200;
+    public string AutoPrepareShareFile { get; set; } = "WhenIdle"; // WhenIdle | Never
+    public bool CopyAfterExport { get; set; } = true;
+    public bool FailureSoundEnabled { get; set; } = true;
+    public bool HasCompletedFirstRun { get; set; } = false;
+    // Settings → Games (zero-setup). Executable file names (e.g. "cs2.exe") the
+    // user chose to ignore; automatic recognition skips them. Approved profiles win.
+    public List<string> IgnoredGameExes { get; set; } = new();
+    // Games the recogniser has started replay for, newest first, bounded. Only
+    // feeds the "Detected games" list; never a consent.
+    public List<GameDetection.DetectedGame> DetectedGames { get; set; } = new();
+
     // Nonpersistent diagnostic: unreadable/invalid settings are not deleted or
     // silently overwritten. Display the warning after app initialization.
     [JsonIgnore]
@@ -88,9 +127,15 @@ public class AppSettings
     [JsonIgnore]
     public bool RequiresExplicitSettingsSave { get; private set; }
 
+    // Nonpersistent: this session's values came from settings.json.bak because
+    // the primary file was torn or unreadable. The App shows a banner for it.
+    [JsonIgnore]
+    public bool RecoveredFromBackup { get; private set; }
+
     public void MarkExplicitSettingsSaveCompleted()
     {
         RequiresExplicitSettingsSave = false;
+        RecoveredFromBackup = false;
         LoadWarning = "";
     }
 
@@ -122,14 +167,20 @@ public class AppSettings
         return Path.Combine(dir, "settings.json");
     }
 
-    public static AppSettings Load()
+    public static AppSettings Load() => Load(GetSettingsFilePath());
+
+    /// <summary>
+    /// Loads <paramref name="path"/>. A missing primary with a surviving .bak (a crash between the
+    /// durable write's steps, or a deleted file) recovers from the backup through the restored-settings
+    /// review flow; defaults are written only on a true first run, when neither file exists.
+    /// </summary>
+    public static AppSettings Load(string path)
     {
-        string path = GetSettingsFilePath();
-        if (File.Exists(path))
+        if (File.Exists(path) || File.Exists(DurableJson.BackupPath(path)))
             return LoadExistingFile(path);
 
         var initial = CreateDefault();
-        initial.Save();
+        initial.SaveToFile(path);
         return initial;
     }
 
@@ -142,9 +193,26 @@ public class AppSettings
     {
         try
         {
-            string json = File.ReadAllText(filePath);
-            var loaded = JsonSerializer.Deserialize<AppSettings>(json)
-                ?? throw new JsonException("Settings JSON contains no configuration.");
+            string json;
+            AppSettings loaded;
+            bool fromBackup = false;
+            try
+            {
+                json = File.ReadAllText(filePath);
+                loaded = JsonSerializer.Deserialize<AppSettings>(json)
+                    ?? throw new JsonException("Settings JSON contains no configuration.");
+            }
+            catch (Exception primaryEx) when (primaryEx is IOException or UnauthorizedAccessException
+                or JsonException or ArgumentException or NotSupportedException)
+            {
+                // Crash-torn or empty primary: recover from the last good copy.
+                string bak = DurableJson.BackupPath(filePath);
+                if (!File.Exists(bak)) throw;
+                json = File.ReadAllText(bak);
+                loaded = JsonSerializer.Deserialize<AppSettings>(json)
+                    ?? throw new JsonException("Settings backup contains no configuration.");
+                fromBackup = true;
+            }
             using var document = JsonDocument.Parse(json);
             bool legacyEncoderDefault = !document.RootElement.TryGetProperty("SchemaVersion", out _) || loaded.SchemaVersion < 3;
             var defaults = CreateDefault();
@@ -206,22 +274,49 @@ public class AppSettings
             bool validGameSchema = document.RootElement.TryGetProperty("SchemaVersion", out var gameSchema) &&
                 gameSchema.TryGetInt32(out int schema) && schema == 4;
             bool duplicateGameKeys = document.RootElement.EnumerateObject().Count(property => property.Name == "GameDetectionEnabled") > 1 ||
-                document.RootElement.EnumerateObject().Count(property => property.Name == "ApprovedGameProfiles") > 1;
+                document.RootElement.EnumerateObject().Count(property => property.Name == "ApprovedGameProfiles") > 1 ||
+                document.RootElement.EnumerateObject().Count(property => property.Name == "AutoStartReplayForGames") > 1;
             if (!validGameSchema || duplicateGameKeys || !GameDetectionPolicy.ValidateProfiles(loaded.ApprovedGameProfiles, out _) ||
                 (loaded.GameDetectionEnabled && !loaded.ApprovedGameProfiles.Any(profile => profile.Enabled)))
             {
-                bool hadGameConfiguration = loaded.GameDetectionEnabled || loaded.ApprovedGameProfiles?.Count > 0;
+                bool hadGameConfiguration = loaded.GameDetectionEnabled || loaded.AutoStartReplayForGames ||
+                    loaded.ApprovedGameProfiles?.Count > 0;
                 loaded.GameDetectionEnabled = false;
+                loaded.AutoStartReplayForGames = false;
                 loaded.ApprovedGameProfiles = new();
                 if (hadGameConfiguration || duplicateGameKeys || loaded.SchemaVersion > 4) repaired = true;
             }
             if (loaded.SchemaVersion < 4) loaded.SchemaVersion = 4;
+            // In-memory migration: an approved-game user from before Flick 1.1
+            // is offered zero-setup once. It never turns AutoStartReplayForGames on.
+            if (!repaired && loaded.GameDetectionEnabled && !loaded.AutoStartReplayForGames &&
+                !document.RootElement.TryGetProperty(nameof(ZeroSetupOfferPending), out _))
+                loaded.ZeroSetupOfferPending = true;
+
+            // Flick 1.1 allows at most two extra save-length shortcuts. Extra
+            // entries are dropped in memory; this is a clamp, not a repair.
+            loaded.ExtraSaveHotkeys = (loaded.ExtraSaveHotkeys ?? new())
+                .Where(hotkey => hotkey != null).Take(MaxExtraSaveHotkeys).ToList();
+            // Same clamp for the Games page lists: drop empties and keep the bounds.
+            loaded.IgnoredGameExes = GameDetection.DetectedGames.CleanIgnored(loaded.IgnoredGameExes);
+            loaded.DetectedGames = GameDetection.DetectedGames.CleanHistory(loaded.DetectedGames);
+            // Sharing offers only "When idle" and "Never"; anything else behaves and shows as "When idle".
+            loaded.AutoPrepareShareFile = NormalizeAutoPrepare(loaded.AutoPrepareShareFile);
 
             if (repaired)
             {
                 loaded.GameDetectionEnabled = false;
+                loaded.AutoStartReplayForGames = false;
                 loaded.RequiresExplicitSettingsSave = true;
                 loaded.LoadWarning = "Some old or invalid preferences were safely reset in memory. Review Settings and Save to keep the changes.";
+            }
+            else if (fromBackup)
+            {
+                // The damaged primary is preserved like any unreadable file: only an
+                // explicit, reviewed Save replaces it (and rotates it into .bak).
+                loaded.RequiresExplicitSettingsSave = true;
+                loaded.RecoveredFromBackup = true;
+                loaded.LoadWarning = "Saved settings were damaged, so Flick restored the last good copy. Review Settings and Save to keep it.";
             }
             return loaded;
         }
@@ -235,6 +330,11 @@ public class AppSettings
             return fallback;
         }
     }
+
+    /// <summary>"WhenIdle" or "Never" (any case); anything else, including a missing value, is "WhenIdle".</summary>
+    public static string NormalizeAutoPrepare(string? mode) =>
+        Rules.SettingsValidation.AutoPrepareModes.FirstOrDefault(known =>
+            string.Equals(known, mode?.Trim(), StringComparison.OrdinalIgnoreCase)) ?? "WhenIdle";
 
     public void Save() => SaveToFile(GetSettingsFilePath());
 
@@ -268,9 +368,6 @@ public class AppSettings
         if (RequiresExplicitSettingsSave) return;
         string dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
-        string tempPath = path + ".tmp";
-        string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, path, overwrite: true);
+        DurableJson.Save(path, this);
     }
 }

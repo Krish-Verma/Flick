@@ -48,10 +48,11 @@ jobs:
           $ns.AddNamespace('t','http://microsoft.com/schemas/VisualStudio/TeamTest/2010')
           $counter = $report.SelectSingleNode('/t:TestRun/t:ResultSummary/t:Counters',$ns)
           $cases = @($report.SelectNodes('/t:TestRun/t:Results/t:UnitTestResult',$ns))
-          if ($null -eq $counter -or [int]$counter.total -ne 8 -or [int]$counter.executed -ne 8 -or
-              [int]$counter.passed -ne 8 -or [int]$counter.failed -ne 0 -or [int]$counter.notExecuted -ne 0 -or
-              $cases.Count -ne 8 -or @($cases | Where-Object outcome -ne 'Passed').Count -ne 0) {
-            throw 'Exactly eight real media tests must execute and pass; skipped tests are not acceptance.'
+          # Nine: main's eight plus the keyframe stream-copy test (Flick 1.1 export fast path).
+          if ($null -eq $counter -or [int]$counter.total -ne 9 -or [int]$counter.executed -ne 9 -or
+              [int]$counter.passed -ne 9 -or [int]$counter.failed -ne 0 -or [int]$counter.notExecuted -ne 0 -or
+              $cases.Count -ne 9 -or @($cases | Where-Object outcome -ne 'Passed').Count -ne 0) {
+            throw 'Exactly nine real media tests must execute and pass; skipped tests are not acceptance.'
           }
       - name: Record exact FFmpeg build configuration
         if: always()
@@ -143,30 +144,9 @@ jobs:
       - name: Validate reusable GUI tokens and logo chrome
         shell: pwsh
         run: ./scripts/check_gui_design.ps1
-      - name: Validate Slice 2 shell and notification contract
+      - name: Validate Flick 1.1 shell, shelf, editor, Settings and carried GUI invariants
         shell: pwsh
-        run: ./scripts/check_gui_slice2.ps1
-      - name: Validate Slice 3 library and import contracts
-        shell: pwsh
-        run: ./scripts/check_gui_slice3.ps1
-      - name: Validate Slice 4 player/trim/audio contracts
-        shell: pwsh
-        run: ./scripts/check_gui_slice4.ps1
-      - name: Validate Slice 5 sharing and grouped settings contract
-        shell: pwsh
-        run: ./scripts/check_gui_slice5.ps1
-      - name: Validate Slice 6 adaptive layout and contrast
-        shell: pwsh
-        run: ./scripts/check_gui_slice6.ps1
-      - name: Validate GUI Refresh R1 single-window navigation
-        shell: pwsh
-        run: ./scripts/check_gui_refresh_r1.ps1
-      - name: Validate GUI Refresh R2 native title bar, logo and themed menus
-        shell: pwsh
-        run: ./scripts/check_gui_refresh_r2.ps1
-      - name: Validate complete R3-R8 workspace and banner privacy
-        shell: pwsh
-        run: ./scripts/check_gui_refresh_final.ps1
+        run: ./scripts/check_gui_flick11.ps1
       - name: Verify release packaging and memory source contracts
         shell: pwsh
         run: |

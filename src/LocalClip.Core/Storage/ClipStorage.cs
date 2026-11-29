@@ -16,13 +16,27 @@ namespace LocalClip.Core.Storage;
 /// One local metadata index and one small folder registry. Linking a directory
 /// never copies media, deletes source files or runs a permanent watcher.
 /// </summary>
+/// <summary>Result of <see cref="ClipStorage.DeleteClips"/>.</summary>
+/// <param name="Removed">Ids taken out of the library (and persisted).</param>
+/// <param name="Failed">Ids that stayed: unknown, already being deleted, original still on disk, or changed meanwhile.</param>
+/// <param name="ImportedRemoved">How many of <paramref name="Removed"/> were imported clips (their files stay).</param>
+public sealed record ClipDeleteBatch(IReadOnlyList<string> Removed, IReadOnlyList<string> Failed, int ImportedRemoved);
+
 public sealed class ClipStorage
 {
     private readonly string _metadataFile;
     private readonly string _sourcesFile;
     private readonly string _thumbnailsDir;
+    private readonly string _root;
+    // Clips a batch delete is working on outside the lock (see DeleteClips).
+    private readonly HashSet<string> _pendingRemoval = new(StringComparer.Ordinal);
+    /// <summary>Test hook: runs between the snapshot and the shell operation, with the lock released.</summary>
+    internal Action<IReadOnlyList<string>>? BeforeBatchFileOperation;
     private readonly MediaProber _prober;
     private readonly List<ClipMetadata> _clips = new();
+    // Full normalized path -> clip, kept in step with _clips on every mutation.
+    private readonly Dictionary<string, ClipMetadata> _pathIndex = new(ClipLibraryPaths.FileComparer);
+    private readonly Dictionary<string, string> _pathKeyById = new();
     private readonly List<ConnectedClipFolder> _folders = new();
     private readonly HashSet<string> _ignoredImportedPaths = new(ClipLibraryPaths.FileComparer);
     private readonly object _lock = new();
@@ -40,6 +54,9 @@ public sealed class ClipStorage
     private const int FoDelete = 0x0003;
     private const int FofAllowUndo = 0x0040;
     private const int FofNoConfirmation = 0x0010;
+    private const int FofSilent = 0x0004;
+    private const int FofNoErrorUi = 0x0400;
+    private const int FofWantNukeWarning = 0x4000;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
     private struct SHFILEOPSTRUCT
@@ -71,12 +88,19 @@ public sealed class ClipStorage
         Directory.CreateDirectory(root);
         _metadataFile = Path.Combine(root, "clips_index.json");
         _sourcesFile = Path.Combine(root, "connected_sources.json");
+        _root = root;
         _thumbnailsDir = Path.Combine(root, "Thumbnails");
         Directory.CreateDirectory(_thumbnailsDir);
         _prober = prober ?? new MediaProber();
         LoadIndex();
         LoadSources();
     }
+
+    /// <summary>The library data root (thumbnails, sprites, index): %LOCALAPPDATA%\LocalClip by default.</summary>
+    public string DataRoot => _root;
+
+    /// <summary>Where this clip's hover-scrub sprite strip lives (it may not exist yet).</summary>
+    public string SpritePathFor(ClipMetadata clip) => ClipLibraryPaths.SpritePathFor(_root, clip.Id);
 
     public List<ClipMetadata> GetAllClips()
     {
@@ -146,6 +170,7 @@ public sealed class ClipStorage
                 _ignoredImportedPaths.Clear();
                 foreach (var p in ignored) _ignoredImportedPaths.Add(p);
             });
+            RebuildIndexLocked();
             return true;
         }
     }
@@ -167,6 +192,40 @@ public sealed class ClipStorage
                 else _clips.Remove(clip);
                 throw;
             }
+            IndexSetLocked(clip);
+        }
+    }
+
+    /// <summary>
+    /// Replaces several indexed clips (matched by id) with one durable index write: the shelf's
+    /// batch favorite. Clips that are no longer indexed are skipped. If the write fails, every
+    /// entry is restored and the error is thrown. Returns how many entries were replaced.
+    /// </summary>
+    public int UpdateClips(IEnumerable<ClipMetadata> clips)
+    {
+        ArgumentNullException.ThrowIfNull(clips);
+        var batch = clips.Where(clip => clip != null).GroupBy(clip => clip.Id, StringComparer.Ordinal)
+            .Select(group => group.Last()).ToList();
+        foreach (var clip in batch) ValidateOrganization(clip);
+        lock (_lock)
+        {
+            var replaced = new List<(int Index, ClipMetadata Previous, ClipMetadata Clip)>();
+            foreach (var clip in batch)
+            {
+                int index = _clips.FindIndex(c => c.Id == clip.Id);
+                if (index < 0 || _pendingRemoval.Contains(clip.Id)) continue;
+                replaced.Add((index, _clips[index], clip));
+                _clips[index] = clip;
+            }
+            if (replaced.Count == 0) return 0;
+            try { SaveIndexLocked(); }
+            catch
+            {
+                foreach (var entry in replaced) _clips[entry.Index] = entry.Previous;
+                throw;
+            }
+            foreach (var entry in replaced) IndexSetLocked(entry.Clip);
+            return replaced.Count;
         }
     }
 
@@ -311,6 +370,7 @@ public sealed class ClipStorage
                     SaveIndexLocked();
             }
             catch { _clips.Remove(clip); throw; }
+            IndexSetLocked(clip);
         }
         return clip;
     }
@@ -341,45 +401,56 @@ public sealed class ClipStorage
             var discovery = await Task.Run(() => ClipLibraryPaths.DiscoverVideosWithLimits(
                 source.Path, source.IncludeSubfolders, cancellationToken), cancellationToken);
             var media = discovery.Videos;
-            int imported = 0, already = 0, skipped = 0, failed = 0, examined = 0;
+            int imported = 0, already = 0, skipped = 0, failed = 0, processed = 0;
+            int thumbnailsStarted = 0;
+            var pending = new List<string>();
             foreach (var path in media)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                examined++;
                 if (ignored.Contains(path)) skipped++;
                 else if (!existing.Add(path)) already++;
-                else
+                else pending.Add(path);
+            }
+            int preExamined = skipped + already;
+
+            void ReportProgress(int examined) => progress?.Report(new ClipImportProgress
+            {
+                Examined = examined, TotalDiscovered = media.Count,
+                Imported = Volatile.Read(ref imported), AlreadyIndexed = already,
+                Ignored = skipped, Failed = Volatile.Read(ref failed)
+            });
+            if (preExamined > 0 || pending.Count == 0) ReportProgress(preExamined);
+
+            // Probing is the slow part; three ffprobe workers at most.
+            // Registration itself mutates the index under _lock.
+            await Parallel.ForEachAsync(pending,
+                new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = cancellationToken },
+                async (path, ct) =>
                 {
                     try
                     {
                         await RegisterOriginalAsync(path, source.DisplayName, source,
-                            trackNames: null, thumbnail: imported < 16, cancellationToken);
-                        imported++;
+                            trackNames: null,
+                            thumbnail: Interlocked.Increment(ref thumbnailsStarted) <= 16, ct);
+                        Interlocked.Increment(ref imported);
                     }
-                    catch (OperationCanceledException) { throw; }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    // An unconfirmed worker exit aborts the whole scan (and cancels the other workers).
                     catch (Exception error) when (error is MediaWorkerExitUnconfirmedException or LocalClip.Core.Audio.MediaWorkerCleanupException) { throw; }
                     catch (Exception)
                     {
-                        failed++;
-                        existing.Remove(path); // Later manual rescan may retry.
+                        Interlocked.Increment(ref failed); // Later manual rescan may retry.
                     }
-                }
-                if (examined % 25 == 0 || examined == media.Count)
-                {
-                    progress?.Report(new ClipImportProgress
-                    {
-                        Examined = examined, TotalDiscovered = media.Count,
-                        Imported = imported, AlreadyIndexed = already,
-                        Ignored = skipped, Failed = failed
-                    });
-                    if (examined % 100 == 0)
-                        await Task.Delay(25, cancellationToken);
-                }
-            }
+                    int done = Interlocked.Increment(ref processed);
+                    if (done % 25 == 0 || done == pending.Count)
+                        ReportProgress(preExamined + done);
+                    if (done % 100 == 0)
+                        await Task.Delay(25, ct);
+                });
             return new ClipImportSummary
             {
-                TotalDiscovered = media.Count, Imported = imported,
-                AlreadyIndexed = already, Ignored = skipped, Failed = failed,
+                TotalDiscovered = media.Count, Imported = Volatile.Read(ref imported),
+                AlreadyIndexed = already, Ignored = skipped, Failed = Volatile.Read(ref failed),
                 ScanLimitReached = discovery.ScanLimitReached,
                 ScanLimitDescription = discovery.LimitDescription
             };
@@ -457,7 +528,7 @@ public sealed class ClipStorage
         lock (_lock)
         {
             var clip = _clips.FirstOrDefault(c => c.Id == id);
-            if (clip is null) return false;
+            if (clip is null || _pendingRemoval.Contains(id)) return false;
             if (clip.IsImported)
             {
                 string key = SafeNormalize(clip.OriginalFilePath);
@@ -466,6 +537,8 @@ public sealed class ClipStorage
                     _ignoredImportedPaths.Add(key);
                     _clips.Remove(clip);
                 });
+                IndexRemoveLocked(clip);
+                DeleteCacheFiles(clip);
                 return true;
             }
 
@@ -484,31 +557,195 @@ public sealed class ClipStorage
             {
                 try { File.Delete(clip.ExportedFilePath); } catch { }
             }
-            _clips.Remove(clip);
-            SaveIndexLocked();
+            int index = _clips.IndexOf(clip);
+            _clips.RemoveAt(index);
+            try { SaveIndexLocked(); }
+            catch { _clips.Insert(index, clip); throw; }
+            IndexRemoveLocked(clip);
+            DeleteCacheFiles(clip);
             return true;
         }
     }
 
-    private static bool SendToRecycleBin(string path)
+    /// <summary>
+    /// Deletes several clips with one Recycle Bin operation and one index write (the shelf's
+    /// batch delete), without holding the library lock during the shell operation:
+    /// <list type="number">
+    /// <item>Under the lock, the targets are snapshotted and marked as pending removal (a
+    /// concurrent <see cref="DeleteClip"/> or <see cref="DeleteClips"/> skips them).</item>
+    /// <item>Outside the lock, Flick originals go to the Recycle Bin (or are deleted).</item>
+    /// <item>Under the lock again, entries whose original is really gone, and imported entries,
+    /// are removed and persisted once; anything else keeps its entry and is reported as failed.</item>
+    /// </list>
+    /// Imported clips only leave the library; their files stay. If the index (or the folder
+    /// registry) cannot be written, both are restored in memory and on disk and the error is
+    /// thrown. Originals already moved to the Recycle Bin or deleted are not restored, which
+    /// is the same contract as <see cref="DeleteClip"/>.
+    /// <para>With <paramref name="recycleOnly"/> (the storage cap, which runs unattended, often
+    /// mid-game) no dialog can appear: only originals the Recycle Bin will really take are handed to
+    /// the shell, without the permanent-delete warning. An original that can't be recycled (no
+    /// Recycle Bin on its drive, the bin turned off or too small) stays put and is reported as failed.</para>
+    /// </summary>
+    public ClipDeleteBatch DeleteClips(IEnumerable<string> ids, bool moveToRecycleBin = true, bool recycleOnly = false)
     {
+        ArgumentNullException.ThrowIfNull(ids);
+        var requested = ids.Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
+        var failed = new List<string>();
+        var owned = new List<(ClipMetadata Clip, string Original, string Export)>();
+        var imported = new List<(ClipMetadata Clip, string Original)>();
+        var marked = new List<string>();
+
+        // 1. Snapshot and mark, under the lock.
+        lock (_lock)
+        {
+            foreach (string id in requested)
+            {
+                var clip = _clips.FirstOrDefault(c => c.Id == id);
+                if (clip == null || _pendingRemoval.Contains(id)) { failed.Add(id); continue; }
+                _pendingRemoval.Add(id);
+                marked.Add(id);
+                if (clip.IsImported) imported.Add((clip, clip.OriginalFilePath));
+                else owned.Add((clip, clip.OriginalFilePath, clip.ExportedFilePath ?? ""));
+            }
+        }
+
+        if (marked.Count == 0) return new ClipDeleteBatch(Array.Empty<string>(), failed, 0);
+        var removed = new List<ClipMetadata>();
+        try
+        {
+            // 2. The shell operation, with the lock released.
+            BeforeBatchFileOperation?.Invoke(marked);
+            var onDisk = owned.Where(t => File.Exists(t.Original)).Select(t => t.Original).ToList();
+            if (moveToRecycleBin && recycleOnly) onDisk = onDisk.Where(RecycleBinProbe.WillRecycle).ToList();
+            if (onDisk.Count > 0)
+            {
+                if (moveToRecycleBin) SendToRecycleBin(onDisk, nukeWarning: !recycleOnly);
+                else foreach (string path in onDisk)
+                    try { File.Delete(path); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+            }
+            var ownedGone = new List<(ClipMetadata Clip, string Original)>();
+            foreach (var target in owned)
+            {
+                if (File.Exists(target.Original)) { failed.Add(target.Clip.Id); continue; }
+                ownedGone.Add((target.Clip, target.Original));
+                // Existing Flick-original deletion semantics, never applied to imports.
+                if (target.Export.Length > 0 && File.Exists(target.Export))
+                    try { File.Delete(target.Export); } catch { }
+            }
+
+            // 3. Commit what is really gone, under the lock; anything that changed meanwhile stays.
+            lock (_lock)
+            {
+                bool Current(ClipMetadata clip, string original) =>
+                    _clips.Contains(clip) && string.Equals(clip.OriginalFilePath, original, StringComparison.OrdinalIgnoreCase);
+                var ownedRemoved = ownedGone.Where(t => Current(t.Clip, t.Original)).Select(t => t.Clip).ToList();
+                var importedRemoved = imported.Where(t => Current(t.Clip, t.Original)).ToList();
+                failed.AddRange(ownedGone.Where(t => !Current(t.Clip, t.Original)).Select(t => t.Clip.Id));
+                failed.AddRange(imported.Where(t => !Current(t.Clip, t.Original)).Select(t => t.Clip.Id));
+                removed.AddRange(ownedRemoved);
+                removed.AddRange(importedRemoved.Select(t => t.Clip));
+                if (removed.Count == 0) return new ClipDeleteBatch(Array.Empty<string>(), failed, 0);
+                var removedSet = new HashSet<ClipMetadata>(removed);
+                if (importedRemoved.Count > 0)
+                {
+                    // One persistence step for the folder registry and the index, rolled back together.
+                    PersistSourceMembershipChangeLocked(() =>
+                    {
+                        foreach (var target in importedRemoved) _ignoredImportedPaths.Add(SafeNormalize(target.Original));
+                        _clips.RemoveAll(removedSet.Contains);
+                    });
+                }
+                else
+                {
+                    var before = _clips.ToArray();
+                    _clips.RemoveAll(removedSet.Contains);
+                    try { SaveIndexLocked(); }
+                    catch { _clips.Clear(); _clips.AddRange(before); throw; }
+                }
+                foreach (var clip in removed) IndexRemoveLocked(clip);
+            }
+            foreach (var clip in removed) DeleteCacheFiles(clip); // Cache cleanup needs no lock.
+            return new ClipDeleteBatch(removed.Select(c => c.Id).ToList(), failed,
+                removed.Count(c => c.IsImported));
+        }
+        finally
+        {
+            lock (_lock) foreach (string id in marked) _pendingRemoval.Remove(id);
+        }
+    }
+
+    private static bool SendToRecycleBin(string path) => SendToRecycleBin(new[] { path }) && !File.Exists(path);
+
+    /// <summary>
+    /// One shell operation for every path (a double-null-terminated list), so a batch is one
+    /// Recycle Bin entry set and one undo step. The caller checks which files actually left.
+    /// </summary>
+    /// <param name="nukeWarning">Ask before destroying a file the bin can't take. Off only for
+    /// <see cref="DeleteClips"/>' recycle-only mode, whose paths were checked first.</param>
+    private static bool SendToRecycleBin(IReadOnlyCollection<string> paths, bool nukeWarning = true)
+    {
+        if (paths.Count == 0) return true;
         try
         {
             var shf = new SHFILEOPSTRUCT
             {
                 wFunc = FoDelete,
-                pFrom = path + '\0' + '\0',
-                fFlags = FofAllowUndo | FofNoConfirmation
+                pFrom = string.Join('\0', paths) + '\0' + '\0',
+                fFlags = (short)(FofAllowUndo | FofNoConfirmation | FofNoErrorUi |
+                                 FofSilent | (nukeWarning ? FofWantNukeWarning : 0))
             };
-            return SHFileOperation(ref shf) == 0 &&
-                   !shf.fAnyOperationsAborted && !File.Exists(path);
+            return SHFileOperation(ref shf) == 0 && !shf.fAnyOperationsAborted;
         }
         catch { return false; }
     }
 
     private ClipMetadata? FindByPathLocked(string path) =>
-        _clips.FirstOrDefault(c => ClipLibraryPaths.FileComparer.Equals(
-            SafeNormalize(c.OriginalFilePath), path));
+        _pathIndex.TryGetValue(path, out var clip) ? clip : null;
+
+    /// <summary>Case-insensitive O(1) lookup by full original path.</summary>
+    public ClipMetadata? FindByPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        string key = SafeNormalize(path);
+        lock (_lock) return FindByPathLocked(key);
+    }
+
+    private void IndexSetLocked(ClipMetadata clip)
+    {
+        IndexRemoveLocked(clip);
+        string key = SafeNormalize(clip.OriginalFilePath);
+        _pathIndex[key] = clip;
+        _pathKeyById[clip.Id] = key;
+    }
+
+    private void IndexRemoveLocked(ClipMetadata clip)
+    {
+        if (!_pathKeyById.Remove(clip.Id, out var key)) return;
+        if (_pathIndex.TryGetValue(key, out var held) && held.Id == clip.Id)
+            _pathIndex.Remove(key);
+    }
+
+    private void RebuildIndexLocked()
+    {
+        _pathIndex.Clear();
+        _pathKeyById.Clear();
+        foreach (var c in _clips) IndexSetLocked(c);
+    }
+
+    private IEnumerable<string> CacheFilesFor(ClipMetadata clip)
+    {
+        yield return ClipLibraryPaths.ThumbnailPathFor(_root, clip.Id);
+        yield return ClipLibraryPaths.SpritePathFor(_root, clip.Id);
+        if (!string.IsNullOrWhiteSpace(clip.ThumbnailPath) && IsWithin(
+                SafeNormalize(clip.ThumbnailPath), SafeNormalize(_thumbnailsDir)))
+            yield return clip.ThumbnailPath;
+    }
+
+    private void DeleteCacheFiles(ClipMetadata clip)
+    {
+        foreach (var file in CacheFilesFor(clip))
+            try { if (File.Exists(file)) File.Delete(file); } catch { }
+    }
 
     private static string SafeNormalize(string path)
     {
@@ -525,11 +762,30 @@ public sealed class ClipStorage
     {
         lock (_lock)
         {
-            if (!File.Exists(_metadataFile)) return;
+            if (!File.Exists(_metadataFile) && !File.Exists(DurableJson.BackupPath(_metadataFile))) return;
             try
             {
-                var data = JsonSerializer.Deserialize<List<ClipMetadata>>(
-                    File.ReadAllText(_metadataFile)) ?? throw new InvalidDataException("Clip index contains no library array.");
+                bool fromBackup = false;
+                List<ClipMetadata>? data = null;
+                string? primaryError = null;
+                try
+                {
+                    if (File.Exists(_metadataFile))
+                    {
+                        data = JsonSerializer.Deserialize<List<ClipMetadata>>(File.ReadAllText(_metadataFile));
+                        if (data is null) primaryError = "Clip index contains no library array.";
+                    }
+                }
+                catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException
+                    or NotSupportedException or ArgumentException)
+                {
+                    primaryError = ex.Message;
+                }
+                if (data is null)
+                {
+                    if (!DurableJson.TryLoad<List<ClipMetadata>>(_metadataFile, out data, out fromBackup) || data is null || !fromBackup)
+                        throw new InvalidDataException(primaryError ?? "Clip index contains no library array.");
+                }
                 var seen = new HashSet<string>(ClipLibraryPaths.FileComparer);
                 var validated = new List<ClipMetadata>();
                 foreach (var clip in data)
@@ -555,6 +811,15 @@ public sealed class ClipStorage
                 // A later bad record cannot leave a partially loaded index that
                 // appears complete. Existing recovery guards preserve raw bytes.
                 _clips.AddRange(validated);
+                foreach (var c in validated) IndexSetLocked(c);
+                if (fromBackup)
+                {
+                    // Only a fully validated backup replaces the damaged primary, so
+                    // the next Save's File.Replace rotates a valid file into .bak.
+                    try { File.Copy(DurableJson.BackupPath(_metadataFile), _metadataFile, overwrite: true); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    LastLoadWarning = "Your clip library was restored from a backup.";
+                }
             }
             catch (Exception ex)
             {
@@ -640,7 +905,7 @@ public sealed class ClipStorage
     {
         if (_indexReadFailed)
             throw new InvalidDataException("Flick preserved a damaged clips_index.json; back up or repair it before editing the library.");
-        SaveJsonAtomic(_metadataFile, _clips);
+        DurableJson.Save(_metadataFile, _clips);
         _unflushedImportedEntries = 0;
     }
 
@@ -648,21 +913,10 @@ public sealed class ClipStorage
     {
         if (_sourcesReadFailed)
             throw new InvalidDataException("Flick preserved a damaged connected_sources.json; back up or repair it before linking folders.");
-        SaveJsonAtomic(_sourcesFile, new SourcesState
+        DurableJson.Save(_sourcesFile, new SourcesState
         {
             Folders = _folders,
             IgnoredImportedPaths = _ignoredImportedPaths.ToList()
         });
-    }
-
-    private static void SaveJsonAtomic<T>(string path, T value)
-    {
-        string temp = path + ".tmp";
-        string json = JsonSerializer.Serialize(value, new JsonSerializerOptions
-        {
-            WriteIndented = true
-        });
-        File.WriteAllText(temp, json);
-        File.Move(temp, path, overwrite: true);
     }
 }

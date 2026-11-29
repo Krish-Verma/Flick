@@ -57,7 +57,8 @@ internal static class LibraryMutationAssertions
         Set(vm, "_captureHost", fixture.Client);
         string saved = Path.Combine(fixture.Root, "settings.json");
         vm.Settings.SaveToFile(saved); byte[] before = File.ReadAllBytes(saved);
-        Set(vm, "_persistSourceSelection", (Action<AppSettings>)(_ => throw new IOException("Owned fixture disk failure")));
+        // Source changes commit through the settings service's reviewed-save path.
+        Set(Get(vm, "_settingsService"), "_reviewedSave", (Action<AppSettings>)(_ => throw new IOException("Owned fixture disk failure")));
         vm.ConfirmTargetReset = () => true;
         Pump(vm.StartCaptureAsync()); fixture.StopTimers();
         Assert.True(vm.IsCaptureActive);
@@ -237,16 +238,17 @@ internal static class LibraryMutationAssertions
     {
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        protected override async Task<bool> RunFfmpegEncodeAsync(string input, string output, double start,
-            double duration, BitrateBudget budget, string audioFilter, bool software, CancellationToken ct)
+        // The held step is the re-encode; the stream-copy fast path would bypass it.
+        public HeldExporter() => AllowStreamCopy = false;
+        protected override async Task<FfmpegRunResult> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
         {
             Started.TrySetResult(); await Release.Task.WaitAsync(TimeSpan.FromSeconds(8), ct);
-            await File.WriteAllBytesAsync(output, new byte[1024], ct); return true;
+            await File.WriteAllBytesAsync(job.OutputPath, new byte[1024], ct); return new FfmpegRunResult(true, "");
         }
         protected override Task<ProbeResult> ProbeExportAsync(string path, CancellationToken ct) => Task.FromResult(new ProbeResult
         { IsValid = true, VideoCodec = "h264", DurationSeconds = 10, Width = 1920, Height = 1080,
             AudioTracks = [new AudioTrackInfo { Codec = "aac" }] });
-        protected override Task<bool> VerifyFullDecodeAsync(string path, CancellationToken ct) => Task.FromResult(true);
+        protected override Task<bool> VerifyFullDecodeAsync(string path, CancellationToken ct, double mediaSeconds = 0) => Task.FromResult(true);
     }
 
     private sealed class HeldProbe : MediaProber
@@ -281,7 +283,7 @@ internal static class LibraryMutationAssertions
         {
             var seed = new AppSettings { OriginalsFolder = Path.Combine(Root, "Originals"), ExportsFolder = Path.Combine(Root, "Exports"),
                 TempFolder = Path.Combine(Root, "Temp"), MonitorIndex = 7, MonitorDevice = "fixture-monitor-id", DiscordTargetSizeMb = 2,
-                ShowClipSavedOverlay = false, PlayClipSavedSound = false };
+                ShowClipSavedOverlay = false, PlayClipSavedSound = false, FailureSoundEnabled = false };
             foreach (string path in new[] { seed.OriginalsFolder, seed.ExportsFolder, seed.TempFolder }) Directory.CreateDirectory(path);
             var constructor = typeof(MainViewModel).GetConstructor(Hidden, null, [typeof(AppSettings), typeof(string)], null)
                 ?? throw new InvalidOperationException("Owned MainViewModel(AppSettings, metadataDirectory) constructor is missing.");

@@ -24,7 +24,7 @@ public static class ShareExportNaming
         if (string.IsNullOrWhiteSpace(name)) name = "Clip";
         string hash = Convert.ToHexString(SHA256.HashData(
             Encoding.UTF8.GetBytes(full.ToUpperInvariant())))[..12];
-        string aspect = aspectPreset switch { ExportAspectPresets.Vertical9x16 => "_Fit9x16", ExportAspectPresets.Square1x1 => "_Fit1x1", _ => "" };
+        string aspect = aspectPreset switch { ExportAspectPresets.Vertical9x16 => "_Fit9x16", ExportAspectPresets.Fill9x16 => "_Fill9x16", ExportAspectPresets.Square1x1 => "_Fit1x1", _ => "" };
         return $"{name}_Discord_{targetMb}MB_{hash}{aspect}.mp4";
     }
 }

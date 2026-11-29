@@ -17,16 +17,10 @@ public partial class MainViewModel
     private ImageSource? _sharePreview;
 
     public ImageSource? SharePreview => _sharePreview;
-    public bool ShareHighContrast => System.Windows.SystemParameters.HighContrast;
-    internal void NotifyShareAccessibility() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShareHighContrast)));
     public bool ShareHasPreview => _sharePreview != null;
     public bool ShareCanCopy => SelectedClip != null && IsExportReady && !IsExporting;
     public bool ShareCanCancel => IsExporting && !_shareCancellationRequested;
     private bool ShareExportBelongsElsewhere => IsExporting && ExportingClipId != null && SelectedClip?.Id != ExportingClipId;
-    public string ShareClipTitle => SelectedClip?.DisplayTitle ?? "Choose a clip to share";
-    public string ShareClipDetails => SelectedClip == null ? "Your originals stay unchanged."
-        : FormatShareDuration(SelectedClip.SelectedDurationSeconds) +
-          (IsExportReady ? $" · MP4 · {SelectedClip.ExportedFileSizeBytes / 1_000_000d:0.00} MB" : " · Original preview");
     public string ShareTileStateText => SelectedClip == null ? "No clip selected"
         : IsExporting ? (_shareCancellationRequested ? "Finishing cancellation…" :
             ShareExportBelongsElsewhere ? "Another clip is exporting" : ShareExportStageText)
@@ -60,6 +54,7 @@ public partial class MainViewModel
     public string ShareFormatHint => (ExportAspectPreset switch
     {
         "Vertical9x16" => "Fit 9:16 · no crop · ",
+        "Fill9x16" => "Fill 9:16 · centre crop · ",
         "Square1x1" => "Fit 1:1 · no crop · ",
         _ => "Original shape · "
     }) + $"up to {TargetSizeMb.ToString(CultureInfo.CurrentCulture)} MB";
@@ -81,6 +76,9 @@ public partial class MainViewModel
             return "Open Details for more.";
         }
     }
+
+    /// <summary>True when <see cref="ShareStatusSummary"/> was shortened and points to Details.</summary>
+    public bool ShareStatusNeedsDetails => ShareStatusSummary.Contains("Details", StringComparison.Ordinal);
 
     public string ShareSizeHint => $"Maximum {TargetSizeMb.ToString(CultureInfo.CurrentCulture)} MB · destination limits may vary";
 
@@ -195,8 +193,8 @@ public partial class MainViewModel
     private void NotifySharePresentation()
     {
         foreach (string name in new[] { nameof(SharePreview), nameof(ShareHasPreview), nameof(ShareCanCopy),
-                     nameof(ShareCanCancel), nameof(ShareClipTitle), nameof(ShareClipDetails), nameof(ShareTileStateText),
-                     nameof(ShareTileHint), nameof(ShareSizeHint), nameof(ShareFormatHint), nameof(ShareStatusSummary) })
+                     nameof(ShareCanCancel), nameof(ShareTileStateText),
+                     nameof(ShareTileHint), nameof(ShareSizeHint), nameof(ShareFormatHint), nameof(ShareStatusSummary), nameof(ShareStatusNeedsDetails) })
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
     }
 
@@ -204,12 +202,5 @@ public partial class MainViewModel
     {
         _shareDisposed = true;
         DeactivateSharePresentation();
-    }
-
-    private static string FormatShareDuration(double seconds)
-    {
-        if (!double.IsFinite(seconds) || seconds < 0) return "0:00";
-        var duration = TimeSpan.FromSeconds(Math.Min(seconds, TimeSpan.MaxValue.TotalSeconds / 2));
-        return duration.TotalHours >= 1 ? duration.ToString(@"h\:mm\:ss") : duration.ToString(@"m\:ss");
     }
 }

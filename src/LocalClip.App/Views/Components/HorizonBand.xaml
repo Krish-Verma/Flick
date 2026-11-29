@@ -1,0 +1,22 @@
+<UserControl x:Class="LocalClip.App.Views.Components.HorizonBand"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Height="4"
+             Focusable="False" IsTabStop="False" IsHitTestVisible="False"
+             SnapsToDevicePixels="True" UseLayoutRounding="True">
+    <!-- Signature horizon band (spec §4): a 4 px track, a sunset fill clipped to
+         Progress, and 1 px dark stripes every 23 px. The gradient and stripes
+         span the full width and the fill only clips them, so the band reveals
+         the sunset left to right. Static: no storyboard, timer or per-frame work.
+         High contrast swaps the stripe brush for Transparent (FlickVisualPreferences). -->
+    <Grid x:Name="BandRoot" ClipToBounds="True">
+        <Border Background="{DynamicResource Flick.Brush.HorizonTrack}"/>
+        <Grid x:Name="FillHost" HorizontalAlignment="Left" Width="0" ClipToBounds="True">
+            <Grid x:Name="FullWidthLayer" HorizontalAlignment="Left"
+                  Width="{Binding ActualWidth, ElementName=BandRoot}">
+                <Rectangle Fill="{DynamicResource Flick.Brush.Sunset}"/>
+                <Rectangle x:Name="Stripes" Fill="{DynamicResource Flick.Brush.HorizonStripes}"/>
+            </Grid>
+        </Grid>
+    </Grid>
+</UserControl>

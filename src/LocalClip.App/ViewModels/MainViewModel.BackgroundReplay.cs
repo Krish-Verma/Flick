@@ -16,8 +16,8 @@ public partial class MainViewModel
     private int _automaticReplayIntentRevision;
     private GameDetectionReason _lastGameDetectionReason = GameDetectionReason.Disabled;
     private string _gameReplayWaitingHint = "";
-    private bool HasBlockingGamePause => AutomaticReplaySession.HasBlockingGamePause(
-        _settings.GameDetectionEnabled, _settings.ApprovedGameProfiles, _gameSuppressed);
+    private bool HasBlockingGamePause => AutoGameRecognizer.HasBlockingGamePause(
+        DetectionModes, _settings.ApprovedGameProfiles, _gameSuppressed);
     public bool BackgroundReplayEnabled => _automaticReplaySession.BackgroundEnabled;
     public bool IsAutomaticReplayPaused => _automaticReplaySession.BackgroundPaused ||
         (HasBlockingGamePause && (_automaticReplaySession.BackgroundEnabled ||
@@ -29,7 +29,7 @@ public partial class MainViewModel
         _gameStateUnavailable ? "Automatic replay unavailable" :
         IsAutomaticReplayPaused ? "Replay paused" :
         _backgroundReplayStartFailed ? "Start replay to retry" :
-        _settings.GameDetectionEnabled && _gameReplayWaitingHint.Length > 0 ? _gameReplayWaitingHint :
+        DetectionModes.Any && _gameReplayWaitingHint.Length > 0 ? _gameReplayWaitingHint :
         !_automaticReplaySession.BackgroundEnabled ? "Replay off" :
         BackgroundSourceKey() == null ? "Choose a source" : "Waiting to start replay";
 
@@ -106,7 +106,8 @@ public partial class MainViewModel
             await _automaticReplayIntentGate.WaitAsync();
             gateHeld = true;
             if (revision != _automaticReplayIntentRevision) return false;
-            if (GameDetectionPolicy.ShouldScan(_settings.GameDetectionEnabled, _settings.ApprovedGameProfiles))
+            var modes = DetectionModes;
+            if (AutoGameRecognizer.ShouldPoll(modes, _settings.ApprovedGameProfiles, false))
             {
                 _gameSuppressionStore ??= new GameSuppressionStore(System.IO.Path.Combine(
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalClip", "game-replay-state.json"));
@@ -115,9 +116,9 @@ public partial class MainViewModel
                 var snapshot = await Task.Run(() => _gameEnumerator.Scan(CancellationToken.None));
                 if (snapshot.Status != GameScanStatus.Complete || !profiles.SequenceEqual(_settings.ApprovedGameProfiles))
                     throw new InvalidOperationException("Running games changed during resume.");
-                var verified = await Task.Run(() => snapshot.Windows.Where(window => window.Eligible && profiles.Any(profile =>
-                        profile.Enabled && string.Equals(profile.ExecutablePath.Replace('/', '\\'),
-                            window.Process.ExecutablePath, StringComparison.OrdinalIgnoreCase)))
+                uint selfPid = checked((uint)Environment.ProcessId);
+                string selfPath = Environment.ProcessPath ?? "";
+                var verified = await Task.Run(() => AutoGameRecognizer.RecognizedWindows(modes, profiles, snapshot, selfPid, selfPath)
                     .Select(window =>
                     {
                         var observed = _gameEnumerator.Revalidate(window);
@@ -128,8 +129,8 @@ public partial class MainViewModel
                     throw new InvalidOperationException("Game preferences changed during resume.");
                 var current = saved.Concat(_gameSuppressed).GroupBy(identity => identity.Key, StringComparer.OrdinalIgnoreCase)
                     .Select(group => group.First()).ToArray();
-                var retained = AutomaticReplaySession.PausesAfterExplicitResume(current, profiles,
-                    new(GameScanStatus.Complete, verified));
+                var retained = AutoGameRecognizer.PausesAfterExplicitResume(current, modes, profiles,
+                    new(GameScanStatus.Complete, verified), selfPid, selfPath);
                 if (revision != _automaticReplayIntentRevision) return false;
                 await Task.Run(() => _gameSuppressionStore.Save(retained));
                 var readback = await Task.Run(() => _gameSuppressionStore.Load());
@@ -230,7 +231,7 @@ public partial class MainViewModel
         if (!_gameAutomationDisposed && !_isPreparingToQuit && !_gameStateUnavailable && !_settings.RequiresExplicitSettingsSave &&
             !_automaticReplaySession.ResourceLimitSuspended &&
             (_automaticReplaySession.BackgroundEnabled ||
-             GameDetectionPolicy.ShouldScan(_settings.GameDetectionEnabled, _settings.ApprovedGameProfiles)))
+             AutoGameRecognizer.ShouldPoll(DetectionModes, _settings.ApprovedGameProfiles, _automaticGame != null)))
             _gameTimer.Start();
         else _gameTimer.Stop();
     }

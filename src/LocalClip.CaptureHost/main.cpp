@@ -33,7 +33,8 @@ static std::mutex g_state_mutex;
 
 static void send_json_line(const json &j) {
     std::lock_guard<std::mutex> lock(g_io_mutex);
-    std::string s = j.dump();
+    // Invalid UTF-8 (window titles, OS error text) must never throw here.
+    std::string s = j.dump(-1, ' ', false, json::error_handler_t::replace);
     std::cout << s << "\n";
     std::cout.flush();
 }
@@ -110,6 +111,8 @@ struct ActiveCapture {
     bool enable_system_audio = true;
     std::string mic_device_id = "default";
     std::string system_device_id = "default";
+    std::string target_exe;              // window target identity, reported on saves
+    std::string target_title;
 
     std::chrono::steady_clock::time_point start_time;
     std::atomic<bool> is_armed{false};
@@ -133,6 +136,9 @@ struct ActiveCapture {
     flick::capture::SaveLifecycle save;
     std::chrono::steady_clock::time_point pending_save_start;
     std::filesystem::file_time_type pending_save_walltime;
+    bool pending_save_temp = false;
+    std::string pending_save_exe;
+    std::string pending_save_title;
 };
 
 static ActiveCapture g_cap;
@@ -167,6 +173,120 @@ static flick::capture::ReplaySnapshot replay_snapshot() {
     return g_history.snapshot();
 }
 
+// Audio meters. The volmeter callback runs on the OBS audio thread and only
+// touches the atomics below. Levels are emitted by the meter thread (only while
+// set_meters is enabled) and silence transitions by the command thread, so no
+// protocol output ever happens on the audio thread.
+enum MeterIndex { METER_GAME = 0, METER_MIC = 1, METER_SYSTEM = 2, METER_COUNT = 3 };
+static const char *const k_meter_names[METER_COUNT] = {"game", "mic", "system"};
+struct AudioMeter {
+    obs_volmeter_t *volmeter = nullptr;  // command thread only
+    std::atomic<float> peak_db{flick::capture::kSilentPeakDb};
+    std::atomic<long long> last_loud_ms{0};
+    flick::capture::SilenceTracker silence;  // command thread only
+};
+static AudioMeter g_meters[METER_COUNT];
+static std::atomic<bool> g_meters_attached{false};
+static std::atomic<bool> g_meters_enabled{false};
+static std::thread g_meter_thread;
+
+static long long steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+static void on_volmeter_update(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
+                               const float peak[MAX_AUDIO_CHANNELS], const float input_peak[MAX_AUDIO_CHANNELS]) {
+    (void)magnitude; (void)input_peak;
+    auto *meter = static_cast<AudioMeter*>(param);
+    const float db = flick::capture::channel_peak_db(peak, MAX_AUDIO_CHANNELS);
+    flick::capture::store_peak_max(meter->peak_db, db);
+    if (db >= flick::capture::kSilenceThresholdDb) meter->last_loud_ms.store(steady_ms(), std::memory_order_relaxed);
+}
+
+// A meter is optional: failing to attach one never fails capture.
+static void attach_meter(int index, obs_source_t *source) {
+    AudioMeter &meter = g_meters[index];
+    if (!source || meter.volmeter) return;
+    meter.peak_db = flick::capture::kSilentPeakDb;
+    meter.last_loud_ms = 0;
+    obs_volmeter_t *volmeter = obs_volmeter_create(OBS_FADER_LOG);
+    if (!volmeter) return;
+    if (!obs_volmeter_attach_source(volmeter, source)) {
+        obs_volmeter_destroy(volmeter);
+        return;
+    }
+    obs_volmeter_add_callback(volmeter, on_volmeter_update, &meter);
+    meter.volmeter = volmeter;
+    g_meters_attached = true;
+}
+
+// Called before the audio sources are released. remove_callback waits on the
+// volmeter's callback mutex, so no callback is running once it returns.
+static void detach_meters() {
+    g_meters_attached = false;
+    for (auto &meter : g_meters) {
+        if (!meter.volmeter) continue;
+        obs_volmeter_remove_callback(meter.volmeter, on_volmeter_update, &meter);
+        obs_volmeter_destroy(meter.volmeter);
+        meter.volmeter = nullptr;
+        meter.peak_db = flick::capture::kSilentPeakDb;
+    }
+}
+
+static void meter_thread_main() {
+    try {
+        while (g_meters_enabled.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            if (!g_meters_enabled.load() || !g_meters_attached.load()) continue;
+            json levels;
+            for (int i = 0; i < METER_COUNT; ++i)
+                levels[k_meter_names[i]] = g_meters[i].peak_db.exchange(flick::capture::kSilentPeakDb);
+            send_event("levels", levels);
+        }
+    } catch (...) {
+        // Never let a protocol failure terminate the helper from this thread.
+        g_meters_enabled = false;
+    }
+}
+
+// Command thread only. The thread exists only while the app window is visible.
+static void set_meters_enabled(bool enabled) {
+    if (enabled) {
+        if (g_meter_thread.joinable()) {
+            if (g_meters_enabled.load()) return;
+            g_meter_thread.join();  // a previous thread stopped itself after an error
+        }
+        // Drop peaks held since the meters were last shown.
+        for (auto &meter : g_meters) meter.peak_db = flick::capture::kSilentPeakDb;
+        g_meters_enabled = true;
+        g_meter_thread = std::thread(meter_thread_main);
+    } else {
+        g_meters_enabled = false;
+        if (g_meter_thread.joinable()) g_meter_thread.join();
+    }
+}
+
+// Command thread only: runs after every command, so the client's status poll
+// drives it and no extra polling is added.
+static void emit_silence_transitions() {
+    const long long now = steady_ms();
+    const bool armed = g_cap.is_armed.load();
+    for (int i = 0; i < METER_COUNT; ++i) {
+        AudioMeter &meter = g_meters[i];
+        const int change = meter.silence.evaluate(armed && meter.volmeter != nullptr,
+                                                  meter.last_loud_ms.load(std::memory_order_relaxed), now);
+        if (change > 0) send_event("audio_silent", {{"source", k_meter_names[i]}});
+        else if (change < 0) send_event("audio_resumed", {{"source", k_meter_names[i]}});
+    }
+}
+
+static std::filesystem::path rewind_directory() {
+    wchar_t local_app_data[32768] = {};
+    DWORD len = GetEnvironmentVariableW(L"LOCALAPPDATA", local_app_data, 32768);
+    if (!len || len >= 32768) return {};
+    return std::filesystem::path(local_app_data) / L"LocalClip" / L"rewind";
+}
+
 static std::filesystem::path runtime_bin_directory() {
     wchar_t file_name[32768] = {};
     DWORD len = GetModuleFileNameW(nullptr, file_name, 32768);
@@ -186,6 +306,9 @@ static void on_replay_saved(void *data, calldata_t *cd) {
     std::string out_dir;
     std::vector<std::string> tracks;
     std::filesystem::file_time_type requested_at;
+    bool temp = false;
+    std::string target_exe;
+    std::string target_title;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         if (!g_cap.save.pending() || !g_cap.replay_output ||
@@ -194,6 +317,9 @@ static void on_replay_saved(void *data, calldata_t *cd) {
         out_dir = g_cap.output_dir;
         requested_at = g_cap.pending_save_walltime;
         tracks = g_cap.track_names;
+        temp = g_cap.pending_save_temp;
+        target_exe = g_cap.pending_save_exe;
+        target_title = g_cap.pending_save_title;
     }
 
     auto reject = [&](const char *message) {
@@ -247,24 +373,48 @@ static void on_replay_saved(void *data, calldata_t *cd) {
         reject("Replay save ID was invalid");
         return;
     }
-    auto target = directory / std::filesystem::u8path("Flick_" + save_id + ".mkv");
+    // Rewind snapshots go to %LOCALAPPDATA%\LocalClip\rewind\ (created when the
+    // save was accepted); regular saves stay in the originals folder.
+    const auto target_directory = temp ? rewind_directory() : directory;
+    if (target_directory.empty()) {
+        reject("Rewind folder is unavailable");
+        return;
+    }
+    auto target = target_directory / std::filesystem::u8path("Flick_" + save_id + ".mkv");
+    // Claim the file with a same-directory (same-volume, instant) rename. A
+    // regular save is claimed straight into its final name. A Rewind snapshot
+    // is claimed under a unique non-.mkv name, so a library scan never picks
+    // it up, and is moved to the rewind folder after the lock is released.
+    const auto claimed = temp ? directory / std::filesystem::u8path("Flick_" + save_id + ".mkv.rewind-part") : target;
     bool moved = false;
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         if (g_cap.replay_output != output || !g_cap.save.pending() || g_cap.save.id() != save_id) return;
-        // Commit ownership and the atomic rename together: timeout cannot
+        // Commit ownership and the claim together: timeout cannot
         // concurrently fail this ID and let a late mux publish another save.
-        moved = MoveFileW(source.c_str(), target.c_str()) != FALSE;
+        moved = MoveFileW(source.c_str(), claimed.c_str()) != FALSE;
         g_cap.save.complete(save_id);
     }
     if (!moved) {
         send_event("save_failed", {{"reason", "Could not finalize the unique replay file without overwriting another clip"}, {"save_id", save_id}});
         return;
     }
+    if (temp) {
+        // May copy across volumes; never under g_state_mutex, so get_status
+        // keeps answering. Without REPLACE_EXISTING this never overwrites.
+        if (!MoveFileExW(claimed.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
+            DeleteFileW(claimed.c_str());  // a failed snapshot is disposable
+            send_event("save_failed", {{"reason", "Could not move the Rewind snapshot into the rewind folder"}, {"save_id", save_id}});
+            return;
+        }
+    }
     send_event("replay_saved", {
         {"save_id", save_id},
         {"path", target.u8string()},
-        {"tracks", tracks}
+        {"tracks", tracks},
+        {"target_exe", target_exe},
+        {"target_title", target_title},
+        {"temp", temp}
     });
 }
 
@@ -533,6 +683,8 @@ static bool start_capture_attempt(const json &params, const flick::capture::Enco
     g_cap.enable_system_audio = params.value("enable_system_audio", true);
     g_cap.mic_device_id = params.value("mic_device_id", "default");
     g_cap.system_device_id = params.value("system_device_id", "default");
+    g_cap.target_exe.clear();
+    g_cap.target_title.clear();
 
     std::error_code directory_error;
     if (g_cap.output_dir.empty() ||
@@ -605,6 +757,8 @@ static bool start_capture_attempt(const json &params, const flick::capture::Enco
             out_err = "Selected executable path cannot be represented safely";
             return false;
         }
+        g_cap.target_exe = selected_exe;
+        g_cap.target_title = selected_title;
         obs_data_t *w_settings = obs_data_create();
         obs_data_set_int(w_settings, "hwnd", static_cast<long long>(hwnd_raw));
         obs_data_set_int(w_settings, "pid", process_identity.pid);
@@ -709,6 +863,12 @@ static bool start_capture_attempt(const json &params, const flick::capture::Enco
         if (!g_cap.mic_audio_source) { out_err = "Microphone source could not be created; disable mic or select an input"; return false; }
         obs_source_set_audio_mixers(g_cap.mic_audio_source, routing.microphone); obs_set_output_source(2, g_cap.mic_audio_source);
     }
+
+    // Meters observe the sources created above; the Game meter follows the
+    // exact-process Game Audio source when separated audio is in use.
+    attach_meter(METER_SYSTEM, g_cap.sys_audio_source);
+    attach_meter(METER_MIC, g_cap.mic_audio_source);
+    attach_meter(METER_GAME, g_cap.game_audio_source);
 
     // Use vendor-specific settings from the pinned OBS 32.2.2 plugins.
     obs_data_t *v_settings = obs_data_create();
@@ -981,6 +1141,9 @@ static void cleanup_capture_resources() {
     }
     g_cap.audio_encoders.clear();
 
+    // Meters hold weak source references; remove them before the sources.
+    detach_meters();
+
     // OBS dereferences its engine even when setting a null source. Idle stop,
     // first-start cleanup and an initialization failure have no live engine.
     if (g_obs_initialized) {
@@ -1050,8 +1213,12 @@ static void internal_stop_capture(const std::string &reason) {
 }
 
 // Save replay buffer request
-static bool trigger_save_replay(const std::string &save_id, const std::string &, std::string &out_err) {
+// `duplicate` is set when save_id names the save already in flight; the caller
+// must not emit save_failed for it, or the client would settle a live save.
+static bool trigger_save_replay(const std::string &save_id, const std::string &, bool temp,
+                                std::string &out_err, bool &duplicate) {
     std::lock_guard<std::mutex> lock(g_state_mutex);
+    duplicate = g_cap.save.pending() && g_cap.save.id() == save_id;
     if (!g_cap.replay_output || !obs_output_active(g_cap.replay_output)) {
         out_err = "Replay buffer is not active";
         return false;
@@ -1077,12 +1244,38 @@ static bool trigger_save_replay(const std::string &save_id, const std::string &,
         out_err = "A save request is already in progress";
         return false;
     }
+    if (temp) {
+        std::error_code rewind_error;
+        const auto rewind_dir = rewind_directory();
+        if (rewind_dir.empty() ||
+            (!std::filesystem::create_directories(rewind_dir, rewind_error) && rewind_error)) {
+            out_err = "Unable to create the Rewind folder";
+            return false;
+        }
+    }
     if (!g_cap.save.begin(save_id)) {
         out_err = "Previous replay save failed; restart capture before saving again";
         return false;
     }
     g_cap.pending_save_start = std::chrono::steady_clock::now();
     g_cap.pending_save_walltime = std::filesystem::file_time_type::clock::now();
+    g_cap.pending_save_temp = temp;
+    // Name the clip after what was on screen: the selected window, or for a
+    // monitor target the foreground window at the moment of the save.
+    g_cap.pending_save_exe = g_cap.target_exe;
+    g_cap.pending_save_title = g_cap.target_title;
+    if (g_cap.target_type == "monitor") {
+        g_cap.pending_save_exe.clear();
+        g_cap.pending_save_title.clear();
+        if (HWND foreground = GetForegroundWindow()) {
+            struct dstr title = {}, executable = {};
+            ms_get_window_title(&title, foreground);
+            ms_get_window_exe(&executable, foreground);
+            g_cap.pending_save_title = title.array ? title.array : "";
+            g_cap.pending_save_exe = executable.array ? executable.array : "";
+            dstr_free(&title); dstr_free(&executable);
+        }
+    }
 
     proc_handler_t *ph = obs_output_get_proc_handler(g_cap.replay_output);
     calldata_t cd;
@@ -1206,10 +1399,16 @@ int main(int argc, char **argv) {
     while (std::getline(std::cin, line)) {
         if (line.empty()) continue;
 
+        // Declared outside the try so the catch-all reply keeps the request id
+        // and a save that threw is still reported as failed.
+        std::string id;
+        std::string cmd;
+        std::string save_id;
+        bool save_reported = false;
         try {
             json req = json::parse(line);
-            std::string id = req.value("id", "");
-            std::string cmd = req.value("cmd", "");
+            id = req.value("id", "");
+            cmd = req.value("cmd", "");
 
             if (cmd == "ping") {
                 send_response(id, true, "pong");
@@ -1270,13 +1469,20 @@ int main(int argc, char **argv) {
             }
             else if (cmd == "save_replay") {
                 json params = req.value("params", json::object());
-                std::string save_id = params.value("save_id", "clip");
+                save_id = params.value("save_id", "clip");
                 std::string prefix = params.value("prefix", "Clip");
+                const bool temp = params.value("temp", false);
                 std::string err;
-                if (trigger_save_replay(save_id, prefix, err)) {
-                    send_response(id, true, {{"save_id", save_id}, {"status", "saving"}});
+                bool duplicate = false;
+                if (trigger_save_replay(save_id, prefix, temp, err, duplicate)) {
+                    save_reported = true;
+                    send_response(id, true, {{"save_id", save_id}, {"status", "saving"}, {"temp", temp}});
                 } else {
+                    save_reported = true;
                     send_response(id, false, nullptr, err);
+                    // Every rejected save also gets a terminal event, so a client
+                    // whose request timed out still settles it.
+                    if (!duplicate) send_event("save_failed", {{"save_id", save_id}, {"reason", err}});
                 }
                 if (g_cap.state == CaptureState::Faulted)
                     internal_stop_capture("capture_target_lost");
@@ -1289,11 +1495,18 @@ int main(int argc, char **argv) {
                     internal_stop_capture(st.value("fault_reason", "capture_fault"));
                 }
             }
+            else if (cmd == "set_meters") {
+                json params = req.value("params", json::object());
+                const bool enabled = params.value("enabled", false);
+                set_meters_enabled(enabled);
+                send_response(id, true, {{"enabled", enabled}});
+            }
             else if (cmd == "stop_capture") {
                 internal_stop_capture("user_requested");
                 send_response(id, true, {{"status", "Off"}});
             }
             else if (cmd == "shutdown") {
+                set_meters_enabled(false);
                 internal_stop_capture("shutdown");
                 if (g_obs_initialized) {
                     obs_shutdown();
@@ -1305,13 +1518,24 @@ int main(int argc, char **argv) {
             else {
                 send_response(id, false, nullptr, "Unknown command: " + cmd);
             }
+            emit_silence_transitions();
         }
         catch (const std::exception &ex) {
-            send_response("", false, nullptr, std::string("JSON parse/exec error: ") + ex.what());
+            const std::string err = std::string("JSON parse/exec error: ") + ex.what();
+            send_response(id, false, nullptr, err);
+            if (cmd == "save_replay" && !save_reported && flick::capture::valid_save_id(save_id)) {
+                bool in_flight = false;
+                {
+                    std::lock_guard<std::mutex> lock(g_state_mutex);
+                    in_flight = g_cap.save.pending() && g_cap.save.id() == save_id;
+                }
+                if (!in_flight) send_event("save_failed", {{"save_id", save_id}, {"reason", err}});
+            }
         }
     }
 
-    // Clean exit
+    // Clean exit. The meter thread must be joined before static destruction.
+    set_meters_enabled(false);
     if (g_obs_initialized) {
         cleanup_capture_resources();
         obs_shutdown();

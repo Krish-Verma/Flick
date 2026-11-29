@@ -411,7 +411,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private Guid _healthSession;
     private int _captureEpoch;
     private bool _pollInProgress;
-    private readonly System.Collections.Generic.Dictionary<string, (Guid Session, string Target, bool Validating)> _saveContexts = new(StringComparer.Ordinal);
+    // RequestedUtc anchors mark-moment offsets; TrimToLastSeconds > 0 is a save-length shortcut.
+    private readonly System.Collections.Generic.Dictionary<string, (Guid Session, string Target, bool Validating, DateTime RequestedUtc, int TrimToLastSeconds)> _saveContexts = new(StringComparer.Ordinal);
 
     public RecordingHealthSnapshot RecordingHealth => _health.Snapshot;
     public string HealthStatusText => _health.Snapshot.StatusText;
@@ -549,7 +550,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private int _discordUploadOperations;
     private int _libraryRescanOperations;
     private Task? _stopCaptureTask;
-    public bool IsReplaySavePending => _saveRequestOperations > 0 || _replayIndexOperations > 0
+    public bool IsReplaySavePending => _saveRequestOperations > 0 || Volatile.Read(ref _replayIndexOperations) > 0
         || _captureHost.HasPendingReplaySaves;
     // These operations outlive their initiating page. The updater also checks
     // the separate capture/save/import/export flags before closing the app.
@@ -639,6 +640,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (engineChanged) RecordDiagnostic(DiagnosticEventKind.EngineChanged);
             OnPropertyChanged();
             PublishHealth();
+            if (engineChanged && _banners != null) UpdateCaptureFaultBanner();
         }
     }
 
@@ -651,6 +653,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _captureProfile = profile;
         if (profile != null)
         {
+            _shareService?.ObserveCaptureProfile(profile);
             _health.ObserveProfile(_healthSession, profile);
             RecordDiagnostic(DiagnosticEventKind.CaptureConfigured);
         }
@@ -664,7 +667,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var observedSession = _health.Snapshot.SessionId;
         int observedEpoch = _captureEpoch;
         int? observedHost = _captureHost.HostProcessId;
-        Application.Current?.Dispatcher.Invoke(() =>
+        // Spec 7 App #6: never block the IPC reader on the UI thread.
+        PostToUi(() =>
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
@@ -774,14 +778,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         set
         {
             if (!ShareExportTargets.IsValid(value) || _targetSizeMb == value) return;
-            int previous = _settings.DiscordTargetSizeMb;
-            _settings.DiscordTargetSizeMb = value;
-            try { _settings.Save(); }
-            catch
-            {
-                _settings.DiscordTargetSizeMb = previous;
-                throw;
-            }
+            // Instant apply: validated, applied and saved (debounced) by the settings service.
+            _settingsService.Update(settings => settings.DiscordTargetSizeMb = value);
             _targetSizeMb = value;
             OnPropertyChanged();
             OnSelectedClipChanged();
@@ -867,10 +865,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         InitializeResourceSampling();
 
         _targetSizeMb = _settings.DiscordTargetSizeMb;
+        InitializeServices(metadataDirectory);
 
         // Wire IPC events
         _captureHost.StateChanged += OnHostStateChanged;
-        _captureHost.ReplaySavedWithTracks += OnHostReplaySaved;
+        _captureHost.ReplaySavedDetailed += OnHostReplaySaved;
         _captureHost.FaultOccurred += OnHostFaultOccurred;
         _captureHost.CaptureConfigured += OnCaptureConfigured;
         _captureHost.EventReceived += OnHostEventReceived;
@@ -881,6 +880,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _pollTimer.Tick += OnResourcePollTick;
         _pollTimer.Tick += OnPollTick;
+        _pollTimer.Tick += OnIdleShareTick;
         _pollTimer.Start();
         _audioEditCommitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _audioEditCommitTimer.Tick += (_, _) => FlushPendingAudioEdits();
@@ -896,6 +896,10 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         // Optional log storage must not delay source discovery or replay.
         _ = InitializeDiagnosticsAsync();
+        // Banners for recovered settings, the zero-setup offer and low disk (no timers).
+        _ = RunStartupChecksAsync();
+        // Rewind leftovers go before replay can start, so no snapshot is mid-move (spec 5.3).
+        await SweepRewindLeftoversAsync();
         await RefreshTargetsAsync();
         await ApplyGameDetectionPreferencesAsync();
     }
@@ -969,36 +973,34 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    private Action<AppSettings> _persistSourceSelection = settings => settings.Save();
-
     private void OnTargetChanged(TargetItem? previousTarget)
     {
         if (SelectedTarget == null) return;
-        var previous = (_settings.TargetType, _settings.MonitorIndex, _settings.MonitorDevice,
-            _settings.WindowHwnd, _settings.WindowTitle, _settings.WindowExecutable);
-
-        if (SelectedTarget.Type == "Monitor")
+        var target = SelectedTarget;
+        void Apply(AppSettings settings)
         {
-            _settings.TargetType = "Monitor";
-            _settings.MonitorIndex = SelectedTarget.MonitorIndex;
-            _settings.MonitorDevice = SelectedTarget.MonitorDevice;
-            _settings.WindowHwnd = 0;
-            _settings.WindowTitle = "";
+            if (target.Type == "Monitor")
+            {
+                settings.TargetType = "Monitor";
+                settings.MonitorIndex = target.MonitorIndex;
+                settings.MonitorDevice = target.MonitorDevice;
+                settings.WindowHwnd = 0;
+                settings.WindowTitle = "";
+            }
+            else
+            {
+                settings.TargetType = "Window";
+                settings.WindowHwnd = target.WindowHwnd;
+                settings.WindowTitle = target.Title;
+                settings.WindowExecutable = target.Exe;
+            }
         }
-        else
-        {
-            _settings.TargetType = "Window";
-            _settings.WindowHwnd = SelectedTarget.WindowHwnd;
-            _settings.WindowTitle = SelectedTarget.Title;
-            _settings.WindowExecutable = SelectedTarget.Exe;
-        }
-        try { _persistSourceSelection(_settings); }
+        // Persistence must commit before resetting the live buffer, so this change
+        // is written synchronously; nothing is applied when the write fails.
+        try { _settingsService.UpdateAndCommit(Apply); }
         catch (Exception error)
         {
-            // Persistence must commit before resetting the live buffer. Keep
-            // source labels, saved intent and the still-running helper aligned.
-            (_settings.TargetType, _settings.MonitorIndex, _settings.MonitorDevice,
-                _settings.WindowHwnd, _settings.WindowTitle, _settings.WindowExecutable) = previous;
+            // Keep source labels, saved intent and the still-running helper aligned.
             _selectedTarget = previousTarget;
             OnPropertyChanged(nameof(SelectedTarget));
             StatusDetails = "Source change was not saved. The previous source remains selected: " + error.Message;
@@ -1267,7 +1269,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public async Task SaveReplayAsync(DiagnosticControlOrigin origin = DiagnosticControlOrigin.Unknown)
+    /// <param name="trimToLastSeconds">
+    /// A save-length shortcut: the whole buffer is saved, then the registered clip gets a
+    /// non-destructive trim to its last N seconds. 0 keeps the whole clip.
+    /// </param>
+    public async Task SaveReplayAsync(DiagnosticControlOrigin origin = DiagnosticControlOrigin.Unknown, int trimToLastSeconds = 0)
     {
         if (_isRecordingDiagnosticRunning || _isPreparingToQuit) return;
         RecordReplayControl(origin, DiagnosticControlAction.Save);
@@ -1305,7 +1311,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             ReplaySaveFailed?.Invoke("Replay health is not ready. Restart replay before saving.");
             return;
         }
-        _saveContexts.Add(saveId, (saveSession, _health.Snapshot.Source?.Name ?? SelectedTarget?.DisplayName ?? "Screen", false));
+        _saveContexts.Add(saveId, (saveSession, _health.Snapshot.Source?.Name ?? SelectedTarget?.DisplayName ?? "Screen", false,
+            DateTime.UtcNow, Math.Max(0, trimToLastSeconds)));
         _saveRequestOperations++;
         OnPropertyChanged(nameof(IsReplaySavePending));
         StatusDetails = "Snapshotting replay buffer to original MKV...";
@@ -1375,6 +1382,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             void ReportFailure()
             {
+                bool rewindOnly = _saveContexts.Count == 0 && TryFailPendingRewind(reason);
+                if (rewindOnly) return;
+                TryFailPendingRewind(reason);
                 foreach (var pending in _saveContexts.Where(p => !p.Value.Validating).Select(p => p.Key).ToArray())
                     RecordSaveFailure(pending, reason, DiagnosticErrorCode.HostExited);
                 ReplaySaveFailed?.Invoke(reason);
@@ -1389,7 +1399,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var observedSession = _health.Snapshot.SessionId;
         int observedEpoch = _captureEpoch;
         int? observedHost = _captureHost.HostProcessId;
-        Application.Current?.Dispatcher.Invoke(() =>
+        PostToUi(() =>
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
@@ -1415,16 +1425,33 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         });
     }
 
-    private void OnHostReplaySaved(string saveId, string filePath, System.Collections.Generic.IReadOnlyList<string> trackNames)
+    public event Action<ReplaySavedInfo>? RewindSnapshotSaved;
+
+    private void OnHostReplaySaved(ReplaySavedInfo info)
     {
-        Application.Current?.Dispatcher.Invoke(async () =>
+        string saveId = info.SaveId, filePath = info.FilePath;
+        var trackNames = info.Tracks;
+        // Counted here on the IPC thread, before the client releases the pending save,
+        // so IsReplaySavePending never dips to false while the file waits for indexing.
+        Interlocked.Increment(ref _replayIndexOperations);
+        bool queued = PostToUi(async () =>
         {
-            _replayIndexOperations++;
             OnPropertyChanged(nameof(IsReplaySavePending));
+            if (info.IsTemp)
+            {
+                // A Rewind snapshot is a temporary file for the editor (Task 11). It is
+                // never indexed as an original; Keep selection creates the original later.
+                Interlocked.Decrement(ref _replayIndexOperations);
+                OnPropertyChanged(nameof(IsReplaySavePending));
+                if (_saveContexts.Remove(saveId)) PublishHealth();
+                CompletePendingRewind(saveId);
+                RewindSnapshotSaved?.Invoke(info);
+                return;
+            }
             try
             {
                 if (!_saveContexts.TryGetValue(saveId, out var context)) return;
-                _saveContexts[saveId] = (context.Session, context.Target, true);
+                _saveContexts[saveId] = context with { Validating = true };
                 _health.MarkSaveValidating(context.Session, saveId);
                 StatusDetails = "Validating saved clip…";
                 PublishHealth();
@@ -1440,6 +1467,10 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                         // don't present a freshly confirmed save as unknown while
                         // unrelated imported paths are still being checked.
                         clip.ApplyAvailabilityObservation(filePath, true);
+                        // Save-length trim, mark-moment markers and the game name.
+                        await ApplySavedClipMetadataAsync(clip, filePath, context.RequestedUtc,
+                            context.TrimToLastSeconds, info);
+                        await LocalClip.App.Services.UiThread.On(_pollTimer.Dispatcher);
                         // Reloading an ObservableCollection can temporarily clear the
                         // ListBox selection through its TwoWay binding. Snapshot the
                         // edit context BEFORE rebuilding the gallery.
@@ -1458,6 +1489,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                         {
                             StatusDetails = "Clip Saved. A notification could not be shown: " + notificationError.Message;
                         }
+                        _shareService.QueueAutoPrepare(clip);
+                        _ = RunPostSaveStorageAsync(clip);
                     }
                     catch (Exception ex)
                     {
@@ -1476,10 +1509,20 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             }
             finally
             {
-                _replayIndexOperations--;
+                Interlocked.Decrement(ref _replayIndexOperations);
                 OnPropertyChanged(nameof(IsReplaySavePending));
             }
         });
+        if (!queued) Interlocked.Decrement(ref _replayIndexOperations);
+    }
+
+    /// <summary>Queues IPC work on the UI thread without blocking the reader (spec 7 App #6).</summary>
+    private static bool PostToUi(Action action)
+    {
+        var dispatcher = Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.HasShutdownStarted) return false;
+        _ = dispatcher.BeginInvoke(action);
+        return true;
     }
 
     private void OnHostEventReceived(string eventName, System.Text.Json.JsonElement? data)
@@ -1493,6 +1536,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             _ = dispatcher.BeginInvoke(new Action(() =>
             {
                 string saveId = data.HasValue && data.Value.TryGetProperty("save_id", out var id) ? id.GetString() ?? "" : "";
+                // A failed Rewind snapshot is not a lost clip: the editor reports it, no failure toast.
+                if (IsPendingRewind(saveId) && TryFailPendingRewind(reason)) return;
                 RecordSaveFailure(saveId, "Replay save failed: " + reason,
                     reason.Contains("timed out", StringComparison.OrdinalIgnoreCase) ? DiagnosticErrorCode.SaveTimedOut
                         : DiagnosticErrorCode.CommandRejected);
@@ -1506,10 +1551,13 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         var observedSession = _health.Snapshot.SessionId;
         int observedEpoch = _captureEpoch;
         int? observedHost = _captureHost.HostProcessId;
-        Application.Current?.Dispatcher.Invoke(() =>
+        PostToUi(() =>
         {
+            // Queued, so the helper may have exited meanwhile: only a different live
+            // helper (a replacement) makes this fault stale, not a helper that is gone.
+            int? currentHost = _captureHost.HostProcessId;
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
-                observedHost != _captureHost.HostProcessId) return;
+                (currentHost != null && observedHost != currentHost)) return;
             CaptureStatus = "Faulted";
             IsArmed = false;
             _health.ObserveHost(_healthSession, _captureHost.IsRunning ? CaptureHostHealth.Responsive : CaptureHostHealth.Exited);
@@ -1999,12 +2047,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _thumbnailCancellation?.Cancel();
 
         var clip = SelectedClip;
-        string originalPath = clip.OriginalFilePath;
-        string connectedFolderId = clip.ConnectedFolderId;
-        var snapshot = System.Text.Json.JsonSerializer.Deserialize<AppSettings>(
-            System.Text.Json.JsonSerializer.Serialize(_settings)) ??
-            throw new InvalidOperationException("Couldn't snapshot export settings.");
-        snapshot.DiscordTargetSizeMb = TargetSizeMb;
+        int targetMb = TargetSizeMb;
         var cancellation = new CancellationTokenSource();
         _exportCancellation = cancellation;
         int generation = ++_exportGeneration;
@@ -2026,19 +2069,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (!await StopSelectedThumbnailAsync()) throw new InvalidOperationException("Thumbnail work is still stopping. Wait before exporting.");
             if (!await StopFilmstripAsync()) throw new InvalidOperationException("Preview frames are still stopping. Wait before exporting.");
-            ExportResult result = await _exporter.ExportForDiscordAsync(
-                clip, snapshot, progress, cancellation.Token);
+            var outcome = await _shareService.ExportAsync(clip, targetMb, progress, cancellation.Token);
+            ExportResult result = outcome.Result;
             if (result.Success)
             {
-                if (!_storage.TryUpdateExistingClip(clip, originalPath, connectedFolderId, current =>
-                {
-                    current.ExportedFilePath = result.ExportFilePath;
-                    current.ExportedFileSizeBytes = result.FileSizeBytes;
-                    current.LastExportFingerprint = result.Fingerprint;
-                    current.IsExportReady = true;
-                    current.LastExportedAtUtc = DateTimeOffset.UtcNow;
-                    current.LastExportTargetMb = snapshot.DiscordTargetSizeMb;
-                }))
+                if (!outcome.Indexed)
                 {
                     ExportStatusMessage = "Export finished; the clip was removed or its source changed. The library entry was not restored.";
                     ReloadClips();
@@ -2047,7 +2082,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 RefreshRecentExports();
                 double mb = result.FileSizeBytes / 1_000_000d;
                 if (SelectedClip?.Id == clip.Id &&
-                    _targetSizeMb == snapshot.DiscordTargetSizeMb)
+                    _targetSizeMb == outcome.TargetMb)
                 {
                     ReadyExportFilePath = result.ExportFilePath;
                     IsExportReady = ReadyShareFile.TryGet(clip, TargetSizeMb, out _, _settings.ExportsFolder);
@@ -2104,8 +2139,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         try
         {
-            var files = new System.Collections.Specialized.StringCollection { path };
-            Clipboard.SetFileDropList(files);
+            LocalClip.App.Services.ShareService.CopyFileToClipboard(path);
             ExportStatusMessage = "File copied · paste into Discord";
         }
         catch (Exception ex) { ExportStatusMessage = "Couldn't copy file: " + ex.Message; }
@@ -2128,57 +2162,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         catch (Exception ex) { StatusDetails = "Couldn't Open Export Folder: " + ex.Message; }
     }
 
-    public void DeleteSelectedClip()
-    {
-        if (SelectedClip == null) return;
-        bool imported = SelectedClip.IsImported;
-        string question = imported
-            ? $"Remove '{SelectedClip.DisplayTitle}' from Flick? Files stay in their folder. To include it again, unlink and reconnect the folder."
-            : $"Delete '{SelectedClip.DisplayTitle}'? The original goes to the Recycle Bin. Its exported MP4 may be permanently deleted.";
-        var answer = LocalClip.App.Services.FlickDialog.Show(question,
-            imported ? "Remove from library" : "Delete original video",
-            MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (answer != MessageBoxResult.Yes) return;
-        string id = SelectedClip.Id;
-        try
-        {
-            if (!_storage.DeleteClip(id))
-            {
-                StatusDetails = "Couldn't remove this clip. The original was preserved.";
-                return;
-            }
-            SelectedClip = null;
-            ReloadClips();
-            SelectedClip = FilteredClips.FirstOrDefault();
-            StatusDetails = imported ? "Imported clip removed from library. Source file kept." :
-                "Original moved to the Recycle Bin.";
-        }
-        catch (Exception ex)
-        {
-            StatusDetails = "Couldn't change the library: " + ex.Message;
-        }
-    }
-
-    public void RenameSelectedClip(string newTitle)
-    {
-        if (SelectedClip == null || string.IsNullOrWhiteSpace(newTitle)) return;
-        try
-        {
-            if (!_storage.RenameClip(SelectedClip.Id, newTitle.Trim()))
-            {
-                StatusDetails = "Clip could not be found for renaming.";
-                return;
-            }
-            ReloadClips();
-            StatusDetails = "Clip renamed.";
-        }
-        catch (Exception ex)
-        {
-            // A locked, damaged or inaccessible metadata index should report
-            // an error, never terminate Flick through the WPF click handler.
-            StatusDetails = "Couldn't rename clip: " + ex.Message;
-        }
-    }
+    /// <summary>Renames the open clip. The index write runs off the UI thread.</summary>
+    public Task<bool> RenameSelectedClipAsync(string newTitle) =>
+        SelectedClip == null ? Task.FromResult(false) : RenameClipAsync(SelectedClip, newTitle);
 
     public async Task SendToDiscordWebhookAsync(string message = "")
     {
@@ -2244,12 +2230,14 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _importCancellation?.Cancel();
         _thumbnailCancellation?.Cancel();
         _pollTimer.Stop();
+        _pollTimer.Tick -= OnIdleShareTick;
+        DisposeServices();
         DisposeResourceSampling();
         _captureHost.CaptureConfigured -= OnCaptureConfigured;
         _captureHost.PendingReplaySavesChanged -= OnPendingReplaySavesChanged;
         _captureHost.ReplaySaveAborted -= OnReplaySaveAborted;
         _captureHost.StateChanged -= OnHostStateChanged;
-        _captureHost.ReplaySavedWithTracks -= OnHostReplaySaved;
+        _captureHost.ReplaySavedDetailed -= OnHostReplaySaved;
         _captureHost.FaultOccurred -= OnHostFaultOccurred;
         _captureHost.EventReceived -= OnHostEventReceived;
         _captureHost.Dispose();

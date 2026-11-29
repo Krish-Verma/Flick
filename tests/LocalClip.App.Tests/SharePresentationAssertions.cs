@@ -99,7 +99,7 @@ internal static class SharePresentationAssertions
             File.WriteAllBytes(original, [1, 2, 3, 4]); // State-only sentinel; no codec claim.
             second.OriginalFilePath = original;
             second.ThumbnailPath = original; // Existing path prevents starting a decoder.
-            var export = (Button)window.FindName("BtnExport");
+            var export = ShellParts.EditorPart<Button>(window, "BtnExport");
             void RefreshAvailability()
             {
                 second.RefreshAvailability();
@@ -126,7 +126,7 @@ internal static class SharePresentationAssertions
             for (int pass = 0; pass < 3; pass++)
                 dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle, CancellationToken.None, TimeSpan.FromSeconds(2));
             Assert.Equal("", vm.ShareStatusSummary);
-            Assert.Equal(System.Windows.Visibility.Collapsed, ((Grid)window.FindName("ShareStatusRow")).Visibility);
+            Assert.Equal(System.Windows.Visibility.Collapsed, ShellParts.EditorPart<Grid>(window, "ShareStatusRow").Visibility);
             vm.ExportStatusMessage = "Post failed: synthetic destination failure";
             Assert.Contains("Post failed", vm.ShareStatusSummary);
             vm.ExportStatusMessage = "File copied · paste into Discord";
@@ -140,19 +140,25 @@ internal static class SharePresentationAssertions
             Assert.Contains("Details", vm.ShareStatusSummary);
             Assert.True(vm.ShareStatusSummary.Length < 130);
             Assert.Equal(completeFailure, vm.ExportStatusMessage); // Details keeps the complete cause/recovery.
-            Assert.Equal(vm.ShareStatusSummary, ((TextBlock)window.FindName("TxtShareExportStatus")).Text);
-            var more = (Button)window.FindName("ShareMoreButton");
-            more.ContextMenu.PlacementTarget = more;
+            // Task 11: Share is a section of the editor's side panel.
+            var editor = ShellParts.Editor(window);
+            Assert.Equal(vm.ShareStatusSummary, ((TextBlock)editor.FindName("TxtShareExportStatus")).Text);
+            // Posting stays behind the collapsed "Post with webhook" disclosure, bound to this model.
+            var advanced = (Expander)editor.FindName("ShareAdvanced");
+            var send = (Button)editor.FindName("ShareSendToChannel");
             for (int pass = 0; pass < 3; pass++)
                 dispatcher.Invoke(() => { }, DispatcherPriority.ContextIdle, CancellationToken.None, TimeSpan.FromSeconds(2));
-            Assert.Same(vm, more.ContextMenu.DataContext);
-            Assert.False(more.ContextMenu.IsOpen); // Inspecting More never posts or opens a native popup.
+            Assert.False(advanced.IsExpanded); // Inspecting the disclosure never posts.
+            Assert.Same(vm, Assert.IsType<LocalClip.App.ViewModels.EditorViewModel>(send.DataContext).Main);
+            Assert.Equal(vm.ShareCanCopy, send.IsEnabled);
 
-            var cap = (ComboBox)window.FindName("CmbExportCap");
-            var custom = (TextBox)window.FindName("TxtCustomMb");
+            // Size presets are a segmented control: 10 | 20 | 50 | 100 MB | Custom (index 4).
+            var cap = (ListBox)editor.FindName("ExportCapChoices");
+            Assert.Equal(5, cap.Items.Count);
+            var custom = (TextBox)editor.FindName("TxtCustomMb");
             int selectedCap = cap.SelectedIndex, appliedCap = vm.TargetSizeMb;
             string customBefore = custom.Text;
-            var updatingCap = typeof(MainWindow).GetField("_updatingExportCap", Private)!;
+            var updatingCap = ShellParts.EditorField("_updatingExportCap");
             try
             {
                 const string globalStatus = "Recording health fixture: preserve unrelated status.";
@@ -161,7 +167,7 @@ internal static class SharePresentationAssertions
                 foreach (string invalid in new[] { "0", "251", "not a number" })
                 {
                     custom.Text = invalid;
-                    typeof(MainWindow).GetMethod("BtnExport_Click", Private)!.Invoke(window, [export, new RoutedEventArgs()]);
+                    ShellParts.CallEditor(window, "BtnExport_Click", export, new RoutedEventArgs());
                     Assert.Equal(invalid, custom.Text); // Preserve the owner's draft for correction.
                     Assert.Contains("1 to 250", vm.ExportStatusMessage);
                     Assert.Equal(globalStatus, vm.StatusDetails); // Share validation stays local to its card.
@@ -175,15 +181,20 @@ internal static class SharePresentationAssertions
                 int defaultCap = vm.Settings.DiscordTargetSizeMb;
                 int recentCap = defaultCap == 15 ? 17 : 15;
                 Set("_targetSizeMb", recentCap); custom.Text = recentCap.ToString();
-                Assert.True((bool)typeof(MainWindow).GetMethod("TryApplyCustomSize", Private)!.Invoke(window, null)!);
+                Assert.True((bool)ShellParts.CallEditor(window, "TryApplyCustomSize")!);
                 Assert.Equal(recentCap, vm.TargetSizeMb); Assert.Equal(defaultCap, vm.Settings.DiscordTargetSizeMb);
                 Assert.Equal(globalStatus, vm.StatusDetails);
-                var layer = (System.Windows.Controls.Border)window.FindName("EditorContextLayer");
-                var panel = (System.Windows.Controls.Border)window.FindName("SharePanel");
-                Visibility layerBefore = layer.Visibility, panelBefore = panel.Visibility;
+                var panel = (System.Windows.Controls.Border)editor.FindName("SharePanel");
+                var customPanel = (FrameworkElement)editor.FindName("CustomCapPanel");
+                // The shell routes Escape to the editor while it shows; the window's handler still sees it first.
+                ShellParts.SetRoutedContent(window, "Editor");
+                Visibility panelBefore = panel.Visibility, customBeforeVisibility = customPanel.Visibility;
                 try
                 {
-                    layer.Visibility = panel.Visibility = Visibility.Visible;
+                    // SetCurrentValue keeps SharePanel's IsClipMode binding (a local value would replace
+                    // it and leave Share showing in Rewind mode later).
+                    panel.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Visible);
+                    customPanel.SetCurrentValue(UIElement.VisibilityProperty, Visibility.Visible);
                     custom.Text = "251";
                     using var input = new HwndSource(new HwndSourceParameters("Flick compact Share keyboard fixture") {
                         Width = 1, Height = 1, WindowStyle = 0
@@ -195,17 +206,25 @@ internal static class SharePresentationAssertions
                     Assert.True(firstEscape.Handled); Assert.Equal(recentCap.ToString(), custom.Text);
                     Assert.Equal(globalStatus, vm.StatusDetails);
                     Assert.Equal(recentCap, vm.TargetSizeMb); Assert.Equal(defaultCap, vm.Settings.DiscordTargetSizeMb);
-                    Assert.Equal(Visibility.Visible, layer.Visibility);
+                    Assert.Equal(Visibility.Visible, panel.Visibility);
+                    // The second Escape only leaves the field: the panel stays and the editor stays open.
                     var secondEscape = Escape(); custom.RaiseEvent(secondEscape);
-                    Assert.True(secondEscape.Handled); Assert.Equal(Visibility.Collapsed, layer.Visibility);
+                    Assert.True(secondEscape.Handled);
+                    Assert.Equal(Visibility.Visible, panel.Visibility);
+                    Assert.Equal(ShellParts.Content("Editor"), typeof(MainWindow).GetProperty("CurrentContent", Private)!.GetValue(window));
+                    Assert.Equal(recentCap.ToString(), custom.Text);
                 }
-                finally { layer.Visibility = layerBefore; panel.Visibility = panelBefore; }
+                finally
+                {
+                    panel.SetCurrentValue(UIElement.VisibilityProperty, panelBefore);
+                    customPanel.SetCurrentValue(UIElement.VisibilityProperty, customBeforeVisibility);
+                }
             }
             finally
             {
-                updatingCap.SetValue(window, true);
+                updatingCap.SetValue(editor, true);
                 try { cap.SelectedIndex = selectedCap; custom.Text = customBefore; }
-                finally { updatingCap.SetValue(window, false); }
+                finally { updatingCap.SetValue(editor, false); }
             }
         }
         finally

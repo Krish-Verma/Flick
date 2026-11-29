@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -30,18 +31,54 @@ public class ExportResult
     public string ErrorMessage { get; set; } = "";
 }
 
+/// <summary>
+/// One re-encode attempt. <see cref="LimitFps"/> adds an fps filter at <c>Plan.Fps</c>;
+/// <see cref="HwDecode"/> adds the GPU decode arguments that pair with a hardware encoder;
+/// <see cref="AspectPreset"/> fits the planned frame into that preset's padded canvas.
+/// </summary>
+public sealed record EncodeJob(string InputPath, string OutputPath, double StartSec, double DurationSec,
+    ExportPlan Plan, string AudioFilter, string Encoder, bool LimitFps, bool HwDecode = true,
+    string AspectPreset = ExportAspectPresets.Original);
+
+/// <summary>Outcome of one FFmpeg run; <see cref="Stderr"/> is used to classify encoder failures.</summary>
+public sealed record FfmpegRunResult(bool Success, string Stderr);
+
+/// <summary>Video stream copy of the trim with only the audio mix re-encoded.</summary>
+public sealed record StreamCopyJob(string InputPath, string OutputPath, double StartSec, double DurationSec,
+    string AudioFilter, int AudioBps);
+
 public class ClipExporter
 {
     private readonly string _ffmpegPath;
     private readonly MediaProber _prober;
+    private readonly EncoderFailureSet _encoderFailures;
     private static readonly SemaphoreSlim ExportGate = new(1, 1);
 
-    public ClipExporter(string? ffmpegPath = null, MediaProber? prober = null)
+    // Size-driven retries (overshoot safety net). Encoder failures don't consume these:
+    // they walk the encoder ladder, which always ends at libx264.
+    private const int MAX_SIZE_ATTEMPTS = 3;
+    // Upper bound: copy + (with and without GPU decode) x 3 hardware encoders + libx264 + size
+    // retries. An encoder-init error skips its no-GPU-decode retry, so a PC without those GPUs
+    // normally uses far fewer.
+    private const int MAX_FFMPEG_RUNS = 12;
+
+    public ClipExporter(string? ffmpegPath = null, MediaProber? prober = null,
+        EncoderFailureSet? encoderFailures = null)
     {
         string baseDir = AppContext.BaseDirectory;
         _ffmpegPath = ffmpegPath ?? FindExecutable("ffmpeg.exe", baseDir);
         _prober = prober ?? new MediaProber(ffmpegPath: _ffmpegPath);
+        _encoderFailures = encoderFailures ?? EncoderFailureSet.Session;
     }
+
+    /// <summary>
+    /// The capture host's negotiated encoder ID (CaptureEncodingProfile.EncoderId), used to pick
+    /// the matching FFmpeg encoder. Null tries NVENC, AMF, QSV, then libx264.
+    /// </summary>
+    public string? PreferredCaptureEncoderId { get; set; }
+
+    /// <summary>When true (default), an H.264 source that fits the cap is copied instead of re-encoded.</summary>
+    public bool AllowStreamCopy { get; set; } = true;
 
     private static string FindExecutable(string name, string baseDir)
     {
@@ -62,7 +99,7 @@ public class ClipExporter
         CancellationToken ct = default)
     {
         await ExportGate.WaitAsync(ct);
-        string? temporaryFileToDelete = null;
+        var temporaryFiles = new List<string>();
         try
         {
         if (!ExportAspectPresets.IsValid(clip.ExportAspectPreset))
@@ -82,23 +119,24 @@ public class ClipExporter
         double startSec = trimRes.ValidatedStart;
         double endSec = trimRes.ValidatedEnd;
         double duration = trimRes.ValidatedDuration;
+        int targetMb = settings.DiscordTargetSizeMb;
 
         string fingerprint = ExportFingerprint.Compute(
             clip.OriginalFilePath,
             startSec,
             endSec,
             clip.AudioTracks,
-            settings.DiscordTargetSizeMb,
+            targetMb,
             clip.ExportAspectPreset
         );
 
-        long targetCapBytes = BitrateBudgetCalculator.TargetMbToBytes(settings.DiscordTargetSizeMb);
+        long targetCapBytes = BitrateBudgetCalculator.TargetMbToBytes(targetMb);
 
         string exportsDir = settings.ExportsFolder;
         if (string.IsNullOrWhiteSpace(exportsDir))
             exportsDir = Path.Combine(Path.GetDirectoryName(clip.OriginalFilePath)!, "..", "Exports");
         string finalExportPath = Path.Combine(exportsDir,
-            ShareExportNaming.ForOriginal(clip.OriginalFilePath, settings.DiscordTargetSizeMb, clip.ExportAspectPreset));
+            ShareExportNaming.ForOriginal(clip.OriginalFilePath, targetMb, clip.ExportAspectPreset));
 
         // Never reuse an old export at a different destination or one with a
         // legacy filename that another imported clip may have overwritten.
@@ -110,9 +148,12 @@ public class ClipExporter
             clip.IsExportReady)
         {
             long existingSize = new FileInfo(clip.ExportedFilePath).Length;
+            // The full decode already passed when this file was produced. When the
+            // fingerprint and the recorded size both still match, a stream probe is enough.
+            bool sizeMatchesRecord = clip.ExportedFileSizeBytes > 0 && existingSize == clip.ExportedFileSizeBytes;
             if (existingSize <= targetCapBytes &&
                 IsValidShareMedia(await ProbeExportAsync(clip.ExportedFilePath, ct), duration, clip.ExportAspectPreset) &&
-                await VerifyFullDecodeAsync(clip.ExportedFilePath, ct))
+                (sizeMatchesRecord || await VerifyFullDecodeAsync(clip.ExportedFilePath, ct, duration)))
             {
                 return new ExportResult
                 {
@@ -126,103 +167,175 @@ public class ClipExporter
             }
         }
 
+        // Plan first: fail immediately, before any FFmpeg work, when the trim cannot fit.
+        int sourceWidth = clip.Width > 0 ? clip.Width : 1920;
+        int sourceHeight = clip.Height > 0 ? clip.Height : 1080;
+        var plan = BitrateBudgetCalculator.PlanForTarget(duration, targetMb, sourceWidth, sourceHeight, clip.Fps);
+        if (!plan.Feasible)
+        {
+            return new ExportResult { Success = false, ErrorMessage = plan.Reason, AttemptsUsed = 0 };
+        }
+
         Directory.CreateDirectory(exportsDir);
+        string audioFilter = BuildAudioMixFilter(clip.AudioTracks);
+        int ffmpegRuns = 0;
+
+        ExportResult Promote(string tempPath)
+        {
+            progress?.Report(new ExportProgress
+            {
+                Percent = 98.0,
+                Stage = "Finalizing share file...",
+                Attempt = ffmpegRuns
+            });
+            try
+            {
+                File.Move(tempPath, finalExportPath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                return new ExportResult
+                {
+                    Success = false,
+                    ErrorMessage = "Failed to promote export artifact to final path: " + ex.Message,
+                    AttemptsUsed = ffmpegRuns
+                };
+            }
+            return new ExportResult
+            {
+                Success = true,
+                ExportFilePath = finalExportPath,
+                FileSizeBytes = new FileInfo(finalExportPath).Length,
+                DurationSeconds = duration,
+                Fingerprint = fingerprint,
+                AttemptsUsed = ffmpegRuns
+            };
+        }
+
+        // Fast path: copy the H.264 video untouched and re-encode only the audio mix.
+        // A copied stream keeps the source frame, so only the Original aspect preset qualifies.
+        if (AllowStreamCopy && clip.ExportAspectPreset == ExportAspectPresets.Original)
+        {
+            string copyPath = Path.Combine(exportsDir, $".flick-export-{Guid.NewGuid():N}.copy.tmp.mp4");
+            temporaryFiles.Add(copyPath);
+            if (await TryStreamCopyAsync(clip, startSec, duration, targetMb, targetCapBytes, audioFilter,
+                    plan.AudioBps, copyPath, progress, () => ++ffmpegRuns, ct))
+            {
+                return Promote(copyPath);
+            }
+        }
+
         // Keep temporary export on the final destination volume for atomic promotion.
         string tempExportPath = Path.Combine(exportsDir, $".flick-export-{Guid.NewGuid():N}.tmp.mp4");
-        temporaryFileToDelete = tempExportPath;
+        temporaryFiles.Add(tempExportPath);
 
-        // Bounded retries (up to 3 attempts)
-        const int MAX_ATTEMPTS = 3;
-        long previousOvershoot = 0;
-        int attempt = 0;
-        bool hardwareEncodeFailed = false;
+        // Session marks added by this export (undone if libx264 also fails: bad input, not bad
+        // encoders) and encoders skipped for this export only after an unclassified failure.
+        var sessionMarksThisExport = new List<string>();
+        var skippedThisExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // GPU decode devices (HwDecodeArgs) that could not be set up during this export.
+        var gpuDecodeFailedThisExport = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string NextEncoder() => ExportStrategy.ChooseEncoder(PreferredCaptureEncoderId,
+            _encoderFailures.Snapshot().Concat(skippedThisExport).ToArray());
+        string encoder = NextEncoder();
+        bool decodeOnGpu = true; // per encoder; turned off after a failure with GPU decode
+        int sizeAttempts = 0;
 
-        while (attempt < MAX_ATTEMPTS)
+        while (ffmpegRuns < MAX_FFMPEG_RUNS)
         {
             ct.ThrowIfCancellationRequested();
-            attempt++;
+            ffmpegRuns++;
+
+            bool finalSizeAttempt = sizeAttempts == MAX_SIZE_ATTEMPTS - 1;
+            string attemptEncoder = finalSizeAttempt && settings.UseTwoPassSoftwareIfHardwareOvershoots
+                ? ExportStrategy.X264
+                : encoder;
+            // Only ever lower a known source rate; an unknown rate is left alone.
+            bool limitFps = clip.Fps > 0 && plan.Fps > 0 && plan.Fps < clip.Fps;
 
             progress?.Report(new ExportProgress
             {
-                Percent = (attempt - 1) * 30.0 + 5.0,
-                Stage = $"Calculating bitrate budget (Attempt {attempt}/{MAX_ATTEMPTS})...",
-                Attempt = attempt
+                Percent = Math.Min(80.0, sizeAttempts * 25.0 + 15.0),
+                Stage = $"Encoding MP4 with {ExportStrategy.DisplayName(attemptEncoder)} ({plan.Width}x{plan.Height} @ {plan.VideoBps / 1000} kbps)...",
+                Attempt = ffmpegRuns
             });
 
-            var budget = BitrateBudgetCalculator.Calculate(
-                settings.DiscordTargetSizeMb,
-                duration,
-                clip.Width > 0 ? clip.Width : 1920,
-                clip.Height > 0 ? clip.Height : 1080,
-                retryAttempt: attempt - 1,
-                previousOvershootBytes: previousOvershoot
-            );
-            (budget.RecommendedWidth, budget.RecommendedHeight) = ExportAspectPresets.Canvas(
-                clip.ExportAspectPreset, budget.RecommendedWidth, budget.RecommendedHeight);
-            budget.AspectPreset = clip.ExportAspectPreset;
-
-            // Audio filter graph for mixing enabled tracks
-            string audioFilter = BuildAudioMixFilter(clip.AudioTracks);
-
-            // Execute encode
-            bool useSoftware = hardwareEncodeFailed ||
-                (attempt == MAX_ATTEMPTS && settings.UseTwoPassSoftwareIfHardwareOvershoots);
-            progress?.Report(new ExportProgress
-            {
-                Percent = (attempt - 1) * 30.0 + 15.0,
-                Stage = $"Encoding MP4 with {(useSoftware ? "CPU compatibility" : "NVIDIA hardware")} ({budget.RecommendedWidth}x{budget.RecommendedHeight} @ {budget.VideoBitrateBps / 1000} kbps)...",
-                Attempt = attempt
-            });
-
-            bool encodeSuccess = await RunFfmpegEncodeAsync(
+            bool usedGpuDecode = decodeOnGpu && ExportStrategy.HwDecodeArgs(attemptEncoder) != "";
+            var run = await RunFfmpegEncodeAsync(new EncodeJob(
                 clip.OriginalFilePath,
                 tempExportPath,
                 startSec,
                 duration,
-                budget,
+                plan,
                 audioFilter,
-                useSoftware,
-                ct
-            );
+                attemptEncoder,
+                limitFps,
+                decodeOnGpu,
+                clip.ExportAspectPreset), ct);
             ct.ThrowIfCancellationRequested();
 
-            if (!encodeSuccess || !File.Exists(tempExportPath))
+            if (!run.Success || !File.Exists(tempExportPath))
             {
-                // NVENC may be registered in FFmpeg on a PC with no NVIDIA
-                // encoder. After an actual failed attempt, use the bounded CPU
-                // path for all remaining retries, independently of size overshoot.
-                if (!useSoftware) hardwareEncodeFailed = true;
                 try { File.Delete(tempExportPath); } catch { }
-                if (attempt < MAX_ATTEMPTS) continue;
+                if (attemptEncoder != ExportStrategy.X264)
+                {
+                    // A hardware encoder may be registered in FFmpeg on a PC without that GPU.
+                    // An encoder-init error marks it for the session with no GPU-decode retry
+                    // (that retry would fail the same way). GPU decode can fail where the encoder
+                    // works, so other failures with it retry once without it. Anything else skips
+                    // the encoder for this export. Every path walks the ladder to libx264.
+                    switch (ExportStrategy.ClassifyHardwareFailure(run.Stderr, usedGpuDecode))
+                    {
+                        case HardwareFailureAction.RetryWithoutGpuDecode:
+                            // A decode device that cannot be set up is skipped by the other
+                            // encoders sharing it (AMF and QSV both decode with D3D11VA).
+                            if (ExportStrategy.IsGpuDecodeSetupFailure(run.Stderr))
+                                gpuDecodeFailedThisExport.Add(ExportStrategy.HwDecodeArgs(attemptEncoder));
+                            decodeOnGpu = false;
+                            continue;
+                        case HardwareFailureAction.MarkEncoderFailed:
+                            _encoderFailures.Add(attemptEncoder);
+                            sessionMarksThisExport.Add(attemptEncoder);
+                            break;
+                        default:
+                            skippedThisExport.Add(attemptEncoder);
+                            break;
+                    }
+                    encoder = NextEncoder();
+                    decodeOnGpu = !gpuDecodeFailedThisExport.Contains(ExportStrategy.HwDecodeArgs(encoder));
+                    continue;
+                }
+                // libx264 failed on the same input: the input is the problem, so this export's
+                // hardware failures say nothing about the encoders.
+                foreach (string marked in sessionMarksThisExport) _encoderFailures.Remove(marked);
                 return new ExportResult
                 {
                     Success = false,
-                    ErrorMessage = $"FFmpeg encoding failed after {attempt} attempts.",
-                    AttemptsUsed = attempt
+                    ErrorMessage = $"FFmpeg encoding failed after {ffmpegRuns} attempts.",
+                    AttemptsUsed = ffmpegRuns
                 };
             }
 
+            sizeAttempts++;
             long outputBytes = new FileInfo(tempExportPath).Length;
 
-            // Verify size cap
+            // Verify size cap. Retry at a lower bitrate (or the next rung), never the same settings.
             if (outputBytes > targetCapBytes)
             {
-                previousOvershoot = outputBytes - targetCapBytes;
                 try { File.Delete(tempExportPath); } catch { }
-
-                if (attempt < MAX_ATTEMPTS)
+                var lowered = BitrateBudgetCalculator.StepDownAfterOvershoot(
+                    plan, outputBytes, targetCapBytes, sourceWidth, sourceHeight);
+                if (sizeAttempts < MAX_SIZE_ATTEMPTS && lowered.Feasible)
                 {
-                    continue; // Retry with penalizing budget
+                    plan = lowered;
+                    continue;
                 }
-                else
+                return new ExportResult
                 {
-                    return new ExportResult
-                    {
-                        Success = false,
-                        ErrorMessage = $"Export exceeded {settings.DiscordTargetSizeMb} MB cap ({outputBytes / 1_000_000.0:F2} MB) after {MAX_ATTEMPTS} attempts.",
-                        AttemptsUsed = attempt
-                    };
-                }
+                    Success = false,
+                    ErrorMessage = $"Export exceeded {targetMb} MB cap ({outputBytes / 1_000_000.0:F2} MB) after {sizeAttempts} attempts.",
+                    AttemptsUsed = ffmpegRuns
+                };
             }
 
             // Probe output verification
@@ -230,20 +343,20 @@ public class ClipExporter
             {
                 Percent = 85.0,
                 Stage = "Validating exported streams and duration...",
-                Attempt = attempt
+                Attempt = ffmpegRuns
             });
 
             var probeOut = await ProbeExportAsync(tempExportPath, ct);
             if (!IsValidShareMedia(probeOut, duration, clip.ExportAspectPreset) ||
                 clip.ExportAspectPreset != ExportAspectPresets.Original &&
-                (probeOut.Width != budget.RecommendedWidth || probeOut.Height != budget.RecommendedHeight))
+                (probeOut.Width, probeOut.Height) != CanvasFor(plan, clip.ExportAspectPreset))
             {
                 try { File.Delete(tempExportPath); } catch { }
                 return new ExportResult
                 {
                     Success = false,
                     ErrorMessage = "Exported file validation failed: " + probeOut.ErrorMessage,
-                    AttemptsUsed = attempt
+                    AttemptsUsed = ffmpegRuns
                 };
             }
 
@@ -252,10 +365,10 @@ public class ClipExporter
             {
                 Percent = 92.0,
                 Stage = "Running full decode corruption check...",
-                Attempt = attempt
+                Attempt = ffmpegRuns
             });
 
-            bool decodeClean = await VerifyFullDecodeAsync(tempExportPath, ct);
+            bool decodeClean = await VerifyFullDecodeAsync(tempExportPath, ct, duration);
             if (!decodeClean)
             {
                 try { File.Delete(tempExportPath); } catch { }
@@ -263,57 +376,107 @@ public class ClipExporter
                 {
                     Success = false,
                     ErrorMessage = "Exported file failed full decode corruption check.",
-                    AttemptsUsed = attempt
+                    AttemptsUsed = ffmpegRuns
                 };
             }
 
-            // Atomically promote temporary file to final destination
-            progress?.Report(new ExportProgress
-            {
-                Percent = 98.0,
-                Stage = "Finalizing share file...",
-                Attempt = attempt
-            });
-
-            try
-            {
-                File.Move(tempExportPath, finalExportPath, overwrite: true);
-            }
-            catch (Exception ex)
-            {
-                return new ExportResult
-                {
-                    Success = false,
-                    ErrorMessage = "Failed to promote export artifact to final path: " + ex.Message,
-                    AttemptsUsed = attempt
-                };
-            }
-
-            long finalSize = new FileInfo(finalExportPath).Length;
-            return new ExportResult
-            {
-                Success = true,
-                ExportFilePath = finalExportPath,
-                FileSizeBytes = finalSize,
-                DurationSeconds = duration,
-                Fingerprint = fingerprint,
-                AttemptsUsed = attempt
-            };
+            return Promote(tempExportPath);
         }
 
         return new ExportResult
         {
             Success = false,
             ErrorMessage = "Export aborted after maximum retry attempts.",
-            AttemptsUsed = attempt
+            AttemptsUsed = ffmpegRuns
         };
+        }
+        catch (TimeoutException ex)
+        {
+            return new ExportResult { Success = false, ErrorMessage = ex.Message };
         }
         finally
         {
-            if (!string.IsNullOrEmpty(temporaryFileToDelete))
-                try { File.Delete(temporaryFileToDelete); } catch { }
+            foreach (string temporary in temporaryFiles)
+                try { File.Delete(temporary); } catch { }
             ExportGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Tries the stream-copy fast path. True only when the copied file is under the cap,
+    /// valid share media, within 0.5 s of the trim (start on a keyframe) and decodes cleanly.
+    /// Any other outcome deletes the copy and returns false so the caller re-encodes.
+    /// </summary>
+    private async Task<bool> TryStreamCopyAsync(ClipMetadata clip, double startSec, double duration,
+        int targetMb, long targetCapBytes, string audioFilter, int audioBps, string copyPath,
+        IProgress<ExportProgress>? progress, Func<int> countRun, CancellationToken ct)
+    {
+        long sourceBytes;
+        try { sourceBytes = new FileInfo(clip.OriginalFilePath).Length; }
+        catch (IOException) { return false; }
+        double sourceSec = clip.DurationSeconds;
+        // Cheap size gate first, so large sources are never probed for nothing.
+        if (!ExportStrategy.CanStreamCopy("h264", duration, sourceSec, sourceBytes, targetMb)) return false;
+
+        ProbeResult source;
+        try { source = await ProbeSourceAsync(clip.OriginalFilePath, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { return false; }
+        if (!source.IsValid ||
+            !ExportStrategy.CanStreamCopy(source.VideoCodec, duration,
+                source.DurationSeconds > 0 ? source.DurationSeconds : sourceSec, sourceBytes, targetMb) ||
+            !ExportStrategy.IsShareSafeVideo(source.PixelFormat, source.Width, source.Height))
+            return false;
+
+        int run = countRun();
+        progress?.Report(new ExportProgress
+        {
+            Percent = 15.0,
+            Stage = "Copying video without re-encoding...",
+            Attempt = run
+        });
+
+        bool copied;
+        try
+        {
+            copied = await RunFfmpegStreamCopyAsync(
+                new StreamCopyJob(clip.OriginalFilePath, copyPath, startSec, duration, audioFilter, audioBps), ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception) { copied = false; } // includes TimeoutException: re-encode instead
+        ct.ThrowIfCancellationRequested();
+
+        long copiedBytes = copied && File.Exists(copyPath) ? new FileInfo(copyPath).Length : 0;
+        bool accepted = copiedBytes > 0 && copiedBytes <= targetCapBytes;
+        try
+        {
+            if (accepted)
+            {
+                var probe = await ProbeExportAsync(copyPath, ct);
+                accepted = IsValidShareMedia(probe, duration, ExportAspectPresets.Original) &&
+                    ExportStrategy.IsAcceptableStreamCopy(copiedBytes, targetCapBytes, probe.DurationSeconds, duration);
+            }
+            if (accepted)
+            {
+                progress?.Report(new ExportProgress
+                {
+                    Percent = 92.0,
+                    Stage = "Running full decode corruption check...",
+                    Attempt = run
+                });
+                accepted = await VerifyFullDecodeAsync(copyPath, ct, duration);
+            }
+        }
+        catch (TimeoutException)
+        {
+            // A timeout anywhere on the copy path falls back to a re-encode, not an abort.
+            accepted = false;
+        }
+        if (!accepted)
+        {
+            try { File.Delete(copyPath); } catch { }
+        }
+        return accepted;
     }
 
     private static bool IsValidShareMedia(ProbeResult media, double requestedDuration, string aspectPreset) =>
@@ -360,45 +523,185 @@ public class ClipExporter
     protected virtual Task<ProbeResult> ProbeExportAsync(string filePath, CancellationToken ct) =>
         _prober.ProbeFileAsync(filePath, ct);
 
-    protected virtual async Task<bool> RunFfmpegEncodeAsync(
-        string inputPath,
-        string outputPath,
-        double startSec,
-        double durationSec,
-        BitrateBudget budget,
-        string audioFilter,
-        bool useSoftware,
-        CancellationToken ct)
-    {
-        string startStr = startSec.ToString("F3", CultureInfo.InvariantCulture);
-        string durStr = durationSec.ToString("F3", CultureInfo.InvariantCulture);
+    /// <summary>Probes the original for codec, pixel format and size (stream-copy eligibility).</summary>
+    protected virtual Task<ProbeResult> ProbeSourceAsync(string filePath, CancellationToken ct) =>
+        _prober.ProbeFileAsync(filePath, ct);
 
-        string vEncoder = useSoftware ? "libx264 -preset fast -threads 4" : "h264_nvenc -preset p4 -tune hq";
+    /// <summary>FFmpeg arguments for a re-encode attempt. Pure, so it is testable without FFmpeg.</summary>
+    public static IReadOnlyList<string> BuildEncodeArguments(EncodeJob job)
+    {
+        string startStr = Seconds(job.StartSec);
+        string durStr = Seconds(job.DurationSec);
+        var plan = job.Plan;
+
         // Imported videos may be rotated or use odd coded dimensions. Preserve
         // their displayed aspect ratio and produce even YUV420-compatible output
         // rather than stretching a portrait frame or repeatedly failing x264.
-        string scaleFilter = ExportAspectPresets.VideoFilter(budget.AspectPreset, budget.RecommendedWidth, budget.RecommendedHeight);
+        // The aspect preset fits the planned frame into its canvas (padded, never cropped).
+        string fpsFilter = job.LimitFps && plan.Fps > 0 ? $"fps={plan.Fps}," : "";
+        var (canvasWidth, canvasHeight) = CanvasFor(plan, job.AspectPreset);
+        string scaleFilter = ExportAspectPresets.VideoFilter(job.AspectPreset, canvasWidth, canvasHeight,
+            ExportStrategy.EncoderPixelFormat(job.Encoder));
+        string filterComplex = $"[0:v]{fpsFilter}{scaleFilter}[outv];{job.AudioFilter}";
 
-        string filterComplex = $"[0:v]{scaleFilter}[outv];{audioFilter}";
+        var args = new List<string> { "-hide_banner", "-loglevel", "error", "-nostats", "-y" };
+        // GPU decode pairs with hardware encode; frames come back to system memory for the
+        // software scale/fps filters, and FFmpeg falls back to CPU decode if it is unsupported.
+        if (job.HwDecode)
+            args.AddRange(ExportStrategy.HwDecodeArgs(job.Encoder)
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        args.AddRange(new[] { "-ss", startStr, "-t", durStr, "-i", job.InputPath });
+        args.AddRange(new[] { "-filter_complex", filterComplex });
+        args.AddRange(new[] { "-map", "[outv]", "-map", "[outa]" });
+        args.AddRange(new[] { "-t", durStr, "-shortest" });
+        args.AddRange(new[] { "-c:v", job.Encoder });
+        args.AddRange(ExportStrategy.EncoderOptions(job.Encoder));
+        args.AddRange(new[]
+        {
+            "-b:v", plan.VideoBps.ToString(CultureInfo.InvariantCulture),
+            "-maxrate", plan.VideoBps.ToString(CultureInfo.InvariantCulture),
+            "-bufsize", ((long)plan.VideoBps * 2).ToString(CultureInfo.InvariantCulture)
+        });
+        args.AddRange(new[]
+        {
+            "-c:a", "aac", "-b:a", plan.AudioBps.ToString(CultureInfo.InvariantCulture), "-ar", "48000", "-ac", "2"
+        });
+        args.AddRange(new[] { "-movflags", "+faststart", job.OutputPath });
+        return args;
+    }
 
-        var args = new StringBuilder();
-        args.Append($"-hide_banner -loglevel error -nostats -y -ss {startStr} -t {durStr} -i \"{inputPath}\" ");
-        args.Append($"-filter_complex \"{filterComplex}\" ");
-        args.Append($"-map \"[outv]\" -map \"[outa]\" ");
-        args.Append($"-t {durStr} -shortest ");
-        args.Append($"-c:v {vEncoder} -b:v {budget.VideoBitrateBps} -maxrate {budget.VideoBitrateBps} -bufsize {budget.VideoBitrateBps * 2} ");
-        args.Append($"-c:a aac -b:a {budget.AudioBitrateBps} -ar 48000 -ac 2 ");
-        args.Append("-movflags +faststart ");
-        args.Append($"\"{outputPath}\"");
+    /// <summary>
+    /// FFmpeg arguments for the stream-copy fast path: input seek (keyframe-aligned for copied
+    /// video), video copied, only the audio mix re-encoded. avoid_negative_ts make_zero shifts
+    /// every stream by the same offset, so a start that is not on a keyframe shows up as extra
+    /// duration, which the caller rejects beyond 0.5 s.
+    /// </summary>
+    public static IReadOnlyList<string> BuildStreamCopyArguments(StreamCopyJob job)
+    {
+        string durStr = Seconds(job.DurationSec);
+        return new List<string>
+        {
+            "-hide_banner", "-loglevel", "error", "-nostats", "-y",
+            "-ss", Seconds(job.StartSec), "-i", job.InputPath,
+            "-filter_complex", job.AudioFilter,
+            "-map", "0:v:0", "-map", "[outa]",
+            "-t", durStr,
+            "-c:v", "copy",
+            "-c:a", "aac", "-b:a", job.AudioBps.ToString(CultureInfo.InvariantCulture), "-ar", "48000", "-ac", "2",
+            "-avoid_negative_ts", "make_zero",
+            "-movflags", "+faststart",
+            job.OutputPath
+        };
+    }
 
+    /// <summary>
+    /// "Save frame as PNG": writes the frame at <paramref name="seconds"/> to <paramref name="outputPng"/>
+    /// (which must not exist). BelowNormal priority inside the worker job, 60 s limit.
+    /// </summary>
+    public virtual async Task<bool> SaveFrameAsync(string inputPath, double seconds, string outputPng, CancellationToken ct = default)
+    {
+        if (!File.Exists(inputPath)) throw new FileNotFoundException("The video is unavailable.", inputPath);
+        bool saved = false;
+        try
+        {
+            var (exitCode, _) = await RunConfinedFfmpegAsync(FrameGrab.FfmpegArguments(inputPath, seconds, outputPng), ct,
+                TimeSpan.FromSeconds(60), "Failed to confine FFmpeg frame worker", "Saving the frame timed out.");
+            saved = exitCode == 0 && File.Exists(outputPng) && new FileInfo(outputPng).Length > 0;
+            return saved;
+        }
+        finally
+        {
+            // A failed, timed-out or cancelled grab never leaves a partial PNG behind.
+            if (!saved)
+                try { if (File.Exists(outputPng)) File.Delete(outputPng); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// Rewind "Keep selection": stream-copies [start, start+duration) of <paramref name="inputPath"/>
+    /// into a new Matroska file at <paramref name="outputPath"/>. Writes to a temporary sibling first
+    /// (never a .mkv a library scan could pick up) and moves it into place without overwriting.
+    /// </summary>
+    public virtual async Task<bool> StreamCopyTrimAsync(string inputPath, string outputPath, double start, double duration,
+        CancellationToken ct = default)
+    {
+        if (!File.Exists(inputPath)) throw new FileNotFoundException("The Rewind snapshot is unavailable.", inputPath);
+        string partial = outputPath + ".partial";
+        try
+        {
+            if (File.Exists(partial)) File.Delete(partial);
+            var (exitCode, _) = await RunConfinedFfmpegAsync(RewindRules.StreamCopyArguments(inputPath, partial, start, duration), ct,
+                ProcessTimeout.ForMedia(duration, TimeSpan.FromMinutes(2), 2, TimeSpan.FromMinutes(20)),
+                "Failed to confine FFmpeg copy worker", "Keeping the selection timed out.");
+            if (exitCode != 0 || !File.Exists(partial) || new FileInfo(partial).Length == 0) return false;
+            File.Move(partial, outputPath, overwrite: false);
+            return true;
+        }
+        finally
+        {
+            try { if (File.Exists(partial)) File.Delete(partial); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static (int Width, int Height) CanvasFor(ExportPlan plan, string aspectPreset) =>
+        ExportAspectPresets.Canvas(aspectPreset, plan.Width, plan.Height);
+
+    private static string Seconds(double value) => value.ToString("F3", CultureInfo.InvariantCulture);
+
+    protected virtual async Task<FfmpegRunResult> RunFfmpegEncodeAsync(EncodeJob job, CancellationToken ct)
+    {
+        var (exitCode, stderr) = await RunConfinedFfmpegAsync(BuildEncodeArguments(job), ct,
+            ProcessTimeout.ForMedia(job.DurationSec, TimeSpan.FromMinutes(10), 6, TimeSpan.FromMinutes(60)),
+            "Failed to confine FFmpeg encode worker",
+            "The export timed out before FFmpeg finished encoding.");
+        return new FfmpegRunResult(exitCode == 0, stderr);
+    }
+
+    protected virtual async Task<bool> RunFfmpegStreamCopyAsync(StreamCopyJob job, CancellationToken ct)
+    {
+        var (exitCode, _) = await RunConfinedFfmpegAsync(BuildStreamCopyArguments(job), ct,
+            ProcessTimeout.ForMedia(job.DurationSec, TimeSpan.FromMinutes(10), 6, TimeSpan.FromMinutes(60)),
+            "Failed to confine FFmpeg copy worker",
+            "The export timed out before FFmpeg finished copying.");
+        return exitCode == 0;
+    }
+
+    protected virtual async Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct, double mediaSeconds = 0)
+    {
+        try
+        {
+            var (exitCode, stderr) = await RunConfinedFfmpegAsync(
+                new[] { "-v", "error", "-i", filePath, "-f", "null", "-" }, ct,
+                ProcessTimeout.ForMedia(mediaSeconds, TimeSpan.FromMinutes(2), 2, TimeSpan.FromMinutes(20)),
+                "Failed to confine FFmpeg validation worker",
+                "The export timed out while checking the finished file.");
+            return exitCode == 0 && string.IsNullOrWhiteSpace(stderr);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (TimeoutException) { throw; }
+        catch
+        {
+            ct.ThrowIfCancellationRequested();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Runs one FFmpeg worker inside a kill-on-close job object at BelowNormal priority, so
+    /// exports yield to a running game. An internal timeout throws TimeoutException; a caller
+    /// cancellation rethrows OperationCanceledException.
+    /// </summary>
+    private async Task<(int ExitCode, string Stderr)> RunConfinedFfmpegAsync(IReadOnlyList<string> arguments,
+        CancellationToken ct, TimeSpan timeoutAfter, string confineError, string timeoutMessage)
+    {
         var psi = new ProcessStartInfo
         {
             FileName = _ffmpegPath,
-            Arguments = args.ToString(),
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardError = true
         };
+        foreach (string argument in arguments) psi.ArgumentList.Add(argument);
 
         using var proc = new System.Diagnostics.Process { StartInfo = psi };
         using var job = new JobObject();
@@ -406,9 +709,12 @@ public class ClipExporter
         if (!job.AssignProcess(proc) && !proc.HasExited)
         {
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            throw new InvalidOperationException("Failed to confine FFmpeg encode worker");
+            throw new InvalidOperationException(confineError);
         }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        // Can fail if the worker already exited (or access is denied); priority is best effort.
+        try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+
+        using var timeout = new CancellationTokenSource(timeoutAfter);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         Task<string> stderr = proc.StandardError.ReadToEndAsync(linked.Token);
         using var registration = linked.Token.Register(() =>
@@ -419,53 +725,14 @@ public class ClipExporter
         try
         {
             await proc.WaitForExitAsync(linked.Token);
-            await stderr;
-            return proc.ExitCode == 0;
+            string errors = await stderr;
+            return (proc.ExitCode, errors);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException ex)
         {
             try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            ct.ThrowIfCancellationRequested();
-            return false;
-        }
-    }
-
-    protected virtual async Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct)
-    {
-        var psi = new ProcessStartInfo
-        {
-            FileName = _ffmpegPath,
-            Arguments = $"-v error -i \"{filePath}\" -f null -",
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardError = true
-        };
-
-        using var proc = new System.Diagnostics.Process { StartInfo = psi };
-        using var job = new JobObject();
-        proc.Start();
-        if (!job.AssignProcess(proc) && !proc.HasExited)
-        {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            throw new InvalidOperationException("Failed to confine FFmpeg validation worker");
-        }
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-        using var registration = linked.Token.Register(() =>
-        {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-        });
-
-        try
-        {
-            string err = await proc.StandardError.ReadToEndAsync(linked.Token);
-            await proc.WaitForExitAsync(linked.Token);
-            return proc.ExitCode == 0 && string.IsNullOrWhiteSpace(err);
-        }
-        catch
-        {
-            ct.ThrowIfCancellationRequested();
-            return false;
+            if (ProcessTimeout.IsCallerCancellation(ex, ct)) throw;
+            throw new TimeoutException(timeoutMessage);
         }
     }
 }

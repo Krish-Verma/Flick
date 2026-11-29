@@ -33,16 +33,22 @@ $required = @(
     "Flick.Brush.Canvas", "Flick.Brush.Toast", "Flick.Brush.Accent",
     "Flick.Brush.BrandGradient", "Flick.Brush.TextPrimary",
     "Flick.Corner.Control", "Flick.Corner.Panel", "Flick.Font.UI",
-    "Flick.Space.1", "Flick.Space.2", "Flick.Space.3",
-    "Flick.Space.4", "Flick.Space.6", "Flick.Space.8",
+    # Flick 1.1 spacing scale is named in pixels (4, 8, 12, 16, 24, 32).
+    "Flick.Space.4", "Flick.Space.8", "Flick.Space.12",
+    "Flick.Space.16", "Flick.Space.24", "Flick.Space.32",
     "Flick.Text.PageTitle", "Flick.Text.Section", "Flick.Text.Body",
     "Flick.Text.Caption", "Flick.Image.BrandMark", "Flick.Icon.Line",
     "Flick.Button.Primary", "Flick.Button.Secondary",
     "Flick.Button.Ghost", "Flick.Button.Icon", "Flick.Button.Busy",
     "Flick.Input.Text", "Flick.Input.Combo", "Flick.Toggle",
     "Flick.Input.Slider", "Flick.Surface.Frosted", "Flick.Surface.Toast",
-    "Flick.Scrollbar.Thumb", "Flick.Scrollbar.Thumb.Vertical",
-    "Flick.Scrollbar.Thumb.Horizontal", "Flick.Scrollbar.PageButton"
+    "Flick.Scrollbar.Thumb",
+    # Flick 1.1 sunset glass theme: window chrome, text, controls and settings hierarchy.
+    "Flick.Window", "Flick.Button.Caption", "Flick.Button.Subtle", "Flick.Brush.Text1",
+    "Flick.Text.Display", "Flick.Text.Subtitle", "Flick.Text.BodyStrong", "Flick.Size.HorizonBand",
+    "Flick.TextBox", "Flick.ComboBox", "Flick.Slider", "Flick.Chip", "Flick.Segmented", "Flick.Expander",
+    "Flick.Card", "Flick.Toast", "Flick.Settings.Card", "Flick.Settings.PageTitle", "Flick.Settings.NavItem",
+    "Flick.Brush.StorageClips"
 )
 foreach ($key in $required) {
     if (-not $keys.ContainsKey($key)) { throw "Missing mandatory WPF token: $key" }
@@ -80,7 +86,7 @@ if ($toast -match 'GradientStop|LinearGradientBrush') {
 }
 $preview = Get-Content -LiteralPath (Join-Path $root "src/LocalClip.App/Views/DesignSystemPreviewWindow.xaml") -Raw
 if ($preview -notmatch '<components:FlickClipToast' -or
-    $preview -notmatch 'Flick.Input.Combo') {
+    $preview -notmatch 'Flick\.(Input\.Combo|ComboBox)') {
     throw "Design preview must exercise branded toast and reusable controls."
 }
 Write-Host "Flick GUI resources validated: $($keys.Count) unique tokens, full-logo asset, reusable toast and preview." -ForegroundColor Green

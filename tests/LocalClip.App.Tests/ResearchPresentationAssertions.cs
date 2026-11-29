@@ -69,18 +69,21 @@ internal static class ResearchPresentationAssertions
         vm.LibrarySort = "Recently Exported";
         Drain(window.Dispatcher);
         Assert.Equal(5, vm.ActiveLibraryFilterCount);
-        Assert.Equal("Filters (5)", Find<Button>(window, "BtnLibraryFilters").Content);
-        InvokeWindow(window, "ClearLibraryFilters_Click", Find<Button>(window, "BtnLibraryFilters"));
+        // Filters and chips live in the shelf toolbar (Task 10).
+        var filters = ShellParts.ShelfPart<Button>(window, "BtnLibraryFilters");
+        Assert.Equal("Filters (5)", filters.Content);
+        Assert.False(ShellParts.ShelfPart<RadioButton>(window, "RadioAllClips").IsChecked); // The Arena chip is selected.
+        ShellParts.CallShelf(window, "ClearLibraryFilters_Click", filters, new RoutedEventArgs());
         Drain(window.Dispatcher);
         Assert.False(vm.LibraryHasFilters);
-        Assert.Equal("Filters", Find<Button>(window, "BtnLibraryFilters").Content);
-        Assert.True(Find<RadioButton>(window, "RadioAllClips").IsChecked);
+        Assert.Equal("Filters", filters.Content);
+        Assert.True(ShellParts.ShelfPart<RadioButton>(window, "RadioAllClips").IsChecked);
         Assert.Equal("Newest", vm.LibrarySort);
         Assert.Equal(2, vm.FilteredClips.Count);
 
         vm.SearchQuery = "does not match";
         Drain(window.Dispatcher);
-        var empty = Find<StackPanel>(window, "LibraryEmptyState");
+        var empty = ShellParts.ShelfPart<StackPanel>(window, "LibraryEmptyState");
         Assert.Equal(Visibility.Visible, empty.Visibility);
         Assert.Equal("No matching clips", Assert.IsType<TextBlock>(empty.Children[0]).Text);
         clear.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -90,24 +93,25 @@ internal static class ResearchPresentationAssertions
         vm.SelectedClip = fixture.First;
         LibraryObservationAssertions.Settle(vm);
         Drain(window.Dispatcher);
-        var media = Find<MediaElement>(window, "VideoPlayer");
-        var poster = Find<Image>(window, "PlayerPoster");
+        var media = ShellParts.EditorPart<MediaElement>(window, "VideoPlayer");
+        var poster = ShellParts.EditorPart<Image>(window, "PlayerPoster");
         Assert.Null(media.Source);
-        Assert.False((bool)WindowField(window, "_playerIsPlaying")!);
+        Assert.False((bool)EditorField(window, "_playerIsPlaying")!);
         Assert.Equal(Visibility.Visible, poster.Visibility);
         BindingExpression posterBinding = Assert.IsType<BindingExpression>(poster.GetBindingExpression(AsyncThumbnail.PathProperty));
-        Assert.Equal("SelectedClip.ThumbnailPath", posterBinding.ParentBinding.Path.Path);
+        // Task 11: the editor binds to its EditorViewModel; the clip is Main.SelectedClip.
+        Assert.Equal("Main.SelectedClip.ThumbnailPath", posterBinding.ParentBinding.Path.Path);
         Assert.Equal(fixture.First.ThumbnailPath, AsyncThumbnail.GetPath(poster));
         Assert.Null(poster.Source); // The unshown fixture must not start a decorative decoder/load.
-        InvokeWindow(window, "ReleasePosterWhileHidden");
+        ShellParts.CallEditor(window, "ReleasePosterWhileHidden");
         Assert.Null(poster.GetBindingExpression(AsyncThumbnail.PathProperty));
         Assert.Empty(AsyncThumbnail.GetPath(poster));
-        InvokeWindow(window, "RestorePosterAfterShow");
+        ShellParts.CallEditor(window, "RestorePosterAfterShow");
         Drain(window.Dispatcher);
         Assert.NotNull(poster.GetBindingExpression(AsyncThumbnail.PathProperty));
         Assert.Equal(fixture.First.ThumbnailPath, AsyncThumbnail.GetPath(poster));
         Assert.Null(media.Source);
-        Assert.False((bool)WindowField(window, "_playerIsPlaying")!);
+        Assert.False((bool)EditorField(window, "_playerIsPlaying")!);
 
         fixture.SetClips([]);
         Drain(window.Dispatcher);
@@ -123,13 +127,22 @@ internal static class ResearchPresentationAssertions
         vm.IsExportReady = false;
         vm.IsExporting = false;
         Drain(window.Dispatcher);
-        var export = Find<Button>(window, "BtnExport");
-        var copy = Find<Button>(window, "BtnShareCopyFile");
-        var cancel = Find<Button>(window, "BtnShareCancel");
-        var tile = Find<TextBlock>(window, "TxtShareTileState");
+        var export = ShellParts.EditorPart<Button>(window, "BtnExport");
+        var copy = ShellParts.EditorPart<Button>(window, "BtnShareCopyFile");
+        var cancel = ShellParts.EditorPart<Button>(window, "BtnShareCancel");
+        // Task 11: the drag tile carries the share state. Its title reads "Exporting… n%" and then
+        // "Drag to Discord · n MB"; otherwise it shows main's tile state. While exporting, the
+        // detail line shows main's stage text (never a percentage).
+        var dragTile = ShellParts.EditorPart<LocalClip.App.Views.Components.DragTile>(window, "ShareDragTile");
+        var tileTitle = Assert.IsType<TextBlock>(dragTile.FindName("TxtTileTitle"));
+        var tile = Assert.IsType<TextBlock>(dragTile.FindName("TxtTileState"));
+        var band = Assert.IsType<LocalClip.App.Views.Components.HorizonBand>(dragTile.FindName("TileProgress"));
+        // Export & copy is the one primary action in every state; Copy file stays a quiet secondary.
         Assert.Same(window.FindResource("Flick.Button.Primary"), export.Style);
-        Assert.Same(window.FindResource("Flick.Button.Secondary"), copy.Style);
+        Assert.Same(window.FindResource("Flick.Button.Subtle"), copy.Style);
         Assert.False(copy.IsEnabled);
+        Assert.Equal(vm.ShareTileStateText, tileTitle.Text);
+        Assert.Equal(Visibility.Collapsed, band.Visibility);
 
         vm.IsExporting = true;
         vm.ExportProgress = 73; // A real encoding percentage must not masquerade as whole-operation completion.
@@ -149,8 +162,10 @@ internal static class ResearchPresentationAssertions
             Assert.Equal(expected, tile.Text);
             Assert.DoesNotContain("%", tile.Text);
             Assert.DoesNotContain("ETA", tile.Text, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("Exporting… 73%", tileTitle.Text);
             Assert.Empty(vm.ShareStatusSummary);
-            Assert.True(Find<ProgressBar>(window, "ShareExportProgress").IsIndeterminate);
+            Assert.Equal(Visibility.Visible, band.Visibility); // The sunset band is the export progress.
+            Assert.Equal(0.73, band.Progress, 6);
             Assert.False(copy.IsEnabled);
         }
         using var cancellation = new CancellationTokenSource();
@@ -168,7 +183,8 @@ internal static class ResearchPresentationAssertions
         vm.IsExporting = false;
         fixture.Set("_exportCancellation", null);
         Drain(window.Dispatcher);
-        Assert.Equal("Export cancelled", tile.Text);
+        Assert.Equal("Export cancelled", tileTitle.Text);
+        Assert.Equal(Visibility.Collapsed, band.Visibility);
 
         fixture.PrepareReadySentinel();
         vm.RecheckShareReadiness();
@@ -176,41 +192,41 @@ internal static class ResearchPresentationAssertions
         Drain(window.Dispatcher);
         Assert.True(vm.IsExportReady);
         Assert.True(copy.IsEnabled);
-        Assert.Equal("MP4 ready", tile.Text);
-        Assert.Same(window.FindResource("Flick.Button.Primary"), copy.Style);
-        Assert.Same(window.FindResource("Flick.Button.Secondary"), export.Style);
+        Assert.Equal("MP4 ready", vm.ShareTileStateText);
+        Assert.StartsWith("Drag to Discord", tileTitle.Text);
+        Assert.Equal(Path.GetFileName(vm.ReadyExportFilePath), tile.Text);
+        Assert.Same(window.FindResource("Flick.Button.Primary"), export.Style);
+        Assert.Same(window.FindResource("Flick.Button.Subtle"), copy.Style);
         // No Copy or Drag command is invoked: this is a last-mile metadata/file sentinel, not codec-valid video.
         File.Delete(fixture.First.ExportedFilePath);
         vm.RecheckShareReadiness();
         LibraryObservationAssertions.Settle(vm);
         Drain(window.Dispatcher);
         Assert.False(copy.IsEnabled);
-        Assert.NotEqual("MP4 ready", tile.Text);
+        Assert.DoesNotContain("Drag to Discord", tileTitle.Text);
         Assert.Same(window.FindResource("Flick.Button.Primary"), export.Style);
 
         vm.ExportStatusMessage = "Export failed: " + new string('x', 100);
         Drain(window.Dispatcher);
-        Assert.Equal("Export failed", tile.Text);
+        Assert.Equal("Export failed", tileTitle.Text);
         Assert.Contains("Details", vm.ShareStatusSummary);
         Assert.False(copy.IsEnabled);
         vm.SelectedClip = fixture.Offline;
         LibraryObservationAssertions.Settle(vm);
         Drain(window.Dispatcher);
-        Assert.Equal("Original offline", tile.Text);
+        Assert.Equal("Original offline", tileTitle.Text);
         Assert.Contains("Reconnect", vm.ShareTileHint);
         Assert.False(copy.IsEnabled);
         Assert.False(export.IsEnabled);
         vm.SelectedClip = null;
         Drain(window.Dispatcher);
-        Assert.Equal("No clip selected", tile.Text);
+        Assert.Equal("No clip selected", tileTitle.Text);
         Assert.False(copy.IsEnabled);
-        Assert.Null(Find<MediaElement>(window, "VideoPlayer").Source);
+        Assert.Null(ShellParts.EditorPart<MediaElement>(window, "VideoPlayer").Source);
     }
 
     private static T Find<T>(MainWindow window, string name) => Assert.IsType<T>(window.FindName(name));
-    private static object? WindowField(MainWindow window, string name) => typeof(MainWindow).GetField(name, Hidden)!.GetValue(window);
-    private static void InvokeWindow(MainWindow window, string name, object? sender = null) =>
-        typeof(MainWindow).GetMethod(name, Hidden)!.Invoke(window, sender == null ? null : [sender, new RoutedEventArgs()]);
+    private static object? EditorField(MainWindow window, string name) => ShellParts.EditorField(name).GetValue(ShellParts.Editor(window));
     private static void Drain(Dispatcher dispatcher)
     {
         for (int pass = 0; pass < 3; pass++)
@@ -276,7 +292,7 @@ internal static class ResearchPresentationAssertions
             vm.GameGroups.Clear(); vm.GameGroups.Add("All Games"); vm.GameGroups.Add("Arena"); vm.GameGroups.Add("Other");
             SetClips([First, Offline]);
             vm.ClearLibraryFilters(); vm.ClearLibrarySearch();
-            InvokeWindow(window, "RestorePosterAfterShow");
+            ShellParts.CallEditor(window, "RestorePosterAfterShow");
         }
         public void SetClips(List<ClipMetadata> clips) { Set("_allClips", clips); _vm.ApplyFilter(); }
         public void Set(string name, object? value) => typeof(MainViewModel).GetField(name, Hidden)!.SetValue(_vm, value);

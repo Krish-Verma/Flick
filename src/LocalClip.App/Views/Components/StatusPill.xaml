@@ -1,0 +1,72 @@
+<UserControl x:Class="LocalClip.App.Views.Components.StatusPill"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:services="clr-namespace:LocalClip.App.Services"
+             xmlns:local="clr-namespace:LocalClip.App.Views.Components"
+             Focusable="False" VerticalAlignment="Center"
+             WindowChrome.IsHitTestVisibleInChrome="True">
+    <!-- Spec 5.1 status pill: click toggles replay; the chevron opens capture source,
+         quality and Recording health. Tints come from the state colour in code, so a
+         high-contrast theme's brushes flow through. No timers, no animation. -->
+    <UserControl.Resources>
+        <Style x:Key="PillPart" TargetType="{x:Type Button}">
+            <Setter Property="OverridesDefaultStyle" Value="True"/>
+            <Setter Property="services:FlickHoverFeedback.Enabled" Value="True"/>
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource Flick.FocusVisual.Pill}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="{x:Type Button}">
+                        <Border Background="{TemplateBinding Background}" CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}">
+                            <Grid>
+                                <Border x:Name="PART_FlickHoverSurface" Background="White" Opacity="0" IsHitTestVisible="False" CornerRadius="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"/>
+                                <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" Focusable="False">
+                                    <ContentPresenter.Resources>
+                                        <Style TargetType="{x:Type TextBlock}"/>
+                                    </ContentPresenter.Resources>
+                                </ContentPresenter>
+                            </Grid>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Cursor" Value="Arrow"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+    <Border x:Name="PillChrome" Height="{StaticResource Flick.Size.Control}" CornerRadius="{StaticResource Flick.Radius.Pill}"
+            BorderThickness="1" SnapsToDevicePixels="True">
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <Button x:Name="BtnPillToggle" Style="{StaticResource PillPart}" Tag="8,0,0,8" Padding="10,0,10,0" Click="Toggle_Click"
+                    AutomationProperties.Name="Replay">
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse x:Name="CaptureStateDot" Width="8" Height="8" VerticalAlignment="Center" Margin="0,0,8,0"
+                             Fill="{DynamicResource Flick.Brush.TextMuted}"/>
+                    <TextBlock x:Name="TxtCaptureStatus" Text="Replay off" FontSize="{StaticResource Flick.FontSize.Control}" FontWeight="SemiBold"
+                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="220"/>
+                    <TextBlock x:Name="TxtReplayLength" FontSize="{StaticResource Flick.FontSize.Control}" Margin="5,0,0,0" VerticalAlignment="Center"
+                               Foreground="{DynamicResource Flick.Brush.Text2}" Typography.NumeralAlignment="Tabular" Visibility="Collapsed"/>
+                    <local:LevelMeter x:Name="Meters" Margin="8,0,0,0" Visibility="Collapsed"
+                                      AutomationProperties.Name="Game and mic levels"/>
+                </StackPanel>
+            </Button>
+            <Border x:Name="PillDivider" Grid.Column="1" Width="1" Margin="0,8" Background="{DynamicResource Flick.Brush.Divider}"/>
+            <Button x:Name="BtnPillMenu" Grid.Column="2" Style="{StaticResource PillPart}" Tag="0,8,8,0" Padding="7,0,9,0" Click="Menu_Click"
+                    ToolTip="Capture source, quality and recording health" AutomationProperties.Name="Replay options">
+                <ContentControl Style="{StaticResource Flick.Icon}" Width="12" Height="12" Foreground="{DynamicResource Flick.Brush.Text2}"
+                                Content="{StaticResource Flick.Icon.Geometry.ChevronDown}"/>
+            </Button>
+        </Grid>
+    </Border>
+</UserControl>
