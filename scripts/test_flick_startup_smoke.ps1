@@ -16,7 +16,12 @@ param(
     [string[]]$LaunchArguments = @(),
     # Launch Flick.exe a second time after this many seconds (0 = never), the way a user
     # opens Flick from Start while it already runs in the tray.
-    [int]$SecondLaunchAfterSeconds = 0
+    [int]$SecondLaunchAfterSeconds = 0,
+    # Run this Flick.exe (a source build) instead of the installed one.
+    [string]$ExePath = '',
+    # Fail unless the window's UI Automation names / flick.log contain these texts.
+    [string[]]$ExpectUiText = @(),
+    [string[]]$ExpectLogText = @()
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory $EvidenceDirectory -Force | Out-Null
@@ -34,6 +39,7 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 
 $installDirectory = Join-Path $env:LOCALAPPDATA 'Programs\Flick'
 $exe = Join-Path $installDirectory 'Flick.exe'
+if ($ExePath) { $exe = (Resolve-Path $ExePath).Path; $installDirectory = Split-Path $exe; $SkipInstall = $true }
 if (-not $SkipInstall) {
     $setupLog = Join-Path $EvidenceDirectory "$Label-setup.log"
     Write-Host "[$Label] Installing $SetupFile"
@@ -120,7 +126,7 @@ if ($process -and -not $process.HasExited -and $lastHwnd -ne [IntPtr]::Zero) {
         $element = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
         $all = $element.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
         $uiaCount = $all.Count
-        $names = @($all | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -First 60)
+        $names = @($all | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -First 200)
         $names | Set-Content (Join-Path $EvidenceDirectory "$Label-uia-names.txt")
     } catch { Write-Host "[$Label] UI Automation failed: $($_.Exception.Message)" }
     Write-Host "[$Label] UI Automation descendants: $uiaCount"
@@ -129,6 +135,11 @@ if ($process -and -not $process.HasExited -and $lastHwnd -ne [IntPtr]::Zero) {
 }
 elseif (-not $process -or $process.HasExited) { $verdict = 'EXITED' }
 else { $verdict = 'NO-WINDOW' }
+$logFile = Join-Path $env:LOCALAPPDATA 'LocalClip\logs\flick.log'
+$logText = if (Test-Path $logFile) { Get-Content $logFile -Raw } else { '' }
+$uiText = if (Test-Path (Join-Path $EvidenceDirectory "$Label-uia-names.txt")) { Get-Content (Join-Path $EvidenceDirectory "$Label-uia-names.txt") -Raw } else { '' }
+foreach ($text in $ExpectUiText) { if ($verdict -eq 'OK' -and -not $uiText.Contains($text)) { Write-Host "[$Label] Missing UI text: $text"; $verdict = 'MISSING-UI-TEXT' } }
+foreach ($text in $ExpectLogText) { if ($verdict -eq 'OK' -and -not $logText.Contains($text)) { Write-Host "[$Label] Missing log text: $text"; $verdict = 'MISSING-LOG-TEXT' } }
 Write-Host "[$Label] VERDICT: $verdict"
 Set-Content (Join-Path $EvidenceDirectory "$Label-verdict.txt") $verdict
 

@@ -23,7 +23,61 @@ permissions:
   contents: read
 
 jobs:
+  source:
+    name: Source build ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal, features, safe-display, tray-open]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Install diagnostics tool
+        shell: pwsh
+        run: dotnet tool install -g dotnet-stack
+      - name: Publish Flick from source
+        shell: pwsh
+        run: dotnet publish src/LocalClip.App/LocalClip.App.csproj -c Release -r win-x64 --self-contained true -o flick-app --nologo
+      - name: Launch and observe
+        shell: pwsh
+        run: |
+          $smoke = './scripts/test_flick_startup_smoke.ps1'
+          $common = @{ SetupFile = 'unused'; ExePath = 'flick-app/Flick.exe'; EvidenceDirectory = 'evidence'; Label = 'target' }
+          $profile = Join-Path $env:LOCALAPPDATA 'LocalClip'
+          switch ('${{ matrix.scenario }}') {
+            'normal' { & $smoke @common -ExpectLogText 'display normal', 'First frame after' }
+            'features' { & $smoke @common -SettingsPatch '{"HasCompletedFirstRun":true,"SoundModuleEnabled":true,"GamingModeEnabled":true}' -ExpectLogText 'First frame after' }
+            'safe-display' {
+              # A previous start that never drew its window.
+              New-Item -ItemType Directory $profile -Force | Out-Null
+              New-Item -ItemType File (Join-Path $profile 'display-start-pending') -Force | Out-Null
+              & $smoke @common -ExpectUiText 'safe display' -ExpectLogText 'display safe (the last start never drew)', 'First frame after'
+              if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'The pending marker was not cleared after the first frame' }
+              if (-not (Test-Path (Join-Path $profile 'display-safe-mode'))) { throw 'Safe display did not stay on' }
+            }
+            'tray-open' {
+              & $smoke @common -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true}' -ExpectLogText 'display normal'
+              if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'A tray launch left the pending marker behind' }
+            }
+          }
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-smoke-source-${{ matrix.scenario }}
+          path: evidence
+      - name: Require a drawn, responsive window
+        shell: pwsh
+        run: |
+          $verdict = (Get-Content evidence/target-verdict.txt).Trim()
+          if ($verdict -ne 'OK') { throw "Flick started in state $verdict" }
+
   published:
+    if: github.event_name != 'pull_request'
     name: Published ${{ matrix.scenario }}
     runs-on: windows-latest
     timeout-minutes: 30
