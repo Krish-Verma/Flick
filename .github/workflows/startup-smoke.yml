@@ -1,0 +1,70 @@
+name: Installed app startup smoke
+
+# Installs Flick the way a user does, launches the real app and fails unless the main
+# window draws content and keeps answering. Catches startup hangs and blank windows that
+# fixture renders (which never run the runtime startup path) cannot see.
+on:
+  pull_request:
+    paths:
+      - 'src/LocalClip.App/**'
+      - 'src/LocalClip.Core/**'
+      - 'installer/**'
+      - 'scripts/test_flick_startup_smoke.ps1'
+      - '.github/workflows/startup-smoke.yml'
+  push:
+    branches: ['diag/**']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Published release tag to smoke-test'
+        default: 'v1.1.0-preview.3'
+
+permissions:
+  contents: read
+
+jobs:
+  published:
+    name: Published ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ github.event.inputs.release || 'v1.1.0-preview.3' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install diagnostics tool
+        shell: pwsh
+        run: dotnet tool install -g dotnet-stack
+      - name: Download setups
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory setups -Force | Out-Null
+          gh release download $env:RELEASE -R Krish-Verma/Flick -p Flick-Setup.exe -O setups/target.exe
+          if ('${{ matrix.scenario }}' -eq 'upgrade') {
+            gh release download v1.1.0-preview.2 -R Krish-Verma/Flick -p Flick-Setup.exe -O setups/previous.exe
+          }
+      - name: Previous version first run
+        if: matrix.scenario == 'upgrade'
+        shell: pwsh
+        run: |
+          ./scripts/test_flick_startup_smoke.ps1 -SetupFile setups/previous.exe -EvidenceDirectory evidence -Label previous
+          Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 3
+      - name: Target version launch
+        shell: pwsh
+        run: ./scripts/test_flick_startup_smoke.ps1 -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-smoke-${{ matrix.scenario }}
+          path: evidence
+      - name: Require a drawn, responsive window
+        shell: pwsh
+        run: |
+          $verdict = (Get-Content evidence/target-verdict.txt).Trim()
+          if ($verdict -ne 'OK') { throw "Installed Flick started in state $verdict" }
