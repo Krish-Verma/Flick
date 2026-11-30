@@ -9,7 +9,14 @@ param(
     [Parameter(Mandatory)] [string]$EvidenceDirectory,
     [string]$Label = 'install',
     [int]$ObserveSeconds = 25,
-    [switch]$LaunchedBySetup
+    [switch]$LaunchedBySetup,
+    [switch]$SkipInstall,
+    # JSON object merged into settings.json before launch (e.g. '{"SoundModuleEnabled":true}').
+    [string]$SettingsPatch = '',
+    [string[]]$LaunchArguments = @(),
+    # Launch Flick.exe a second time after this many seconds (0 = never), the way a user
+    # opens Flick from Start while it already runs in the tray.
+    [int]$SecondLaunchAfterSeconds = 0
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory $EvidenceDirectory -Force | Out-Null
@@ -17,6 +24,8 @@ Add-Type -AssemblyName System.Drawing, System.Windows.Forms, UIAutomationClient,
 Add-Type -Namespace Native -Name User32 -MemberDefinition @'
 [DllImport("user32.dll", SetLastError=true)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);
 [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
@@ -25,33 +34,56 @@ public struct RECT { public int Left, Top, Right, Bottom; }
 
 $installDirectory = Join-Path $env:LOCALAPPDATA 'Programs\Flick'
 $exe = Join-Path $installDirectory 'Flick.exe'
-$setupLog = Join-Path $EvidenceDirectory "$Label-setup.log"
-Write-Host "[$Label] Installing $SetupFile"
-$setup = Start-Process -FilePath $SetupFile -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$setupLog`"")
-if (-not $setup.WaitForExit(300000)) { throw "[$Label] Setup did not finish in five minutes" }
-Write-Host "[$Label] Setup exit code $($setup.ExitCode)"
-if (-not (Test-Path $exe)) { throw "[$Label] Flick.exe missing after setup" }
+if (-not $SkipInstall) {
+    $setupLog = Join-Path $EvidenceDirectory "$Label-setup.log"
+    Write-Host "[$Label] Installing $SetupFile"
+    $setup = Start-Process -FilePath $SetupFile -PassThru -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$setupLog`"")
+    if (-not $setup.WaitForExit(300000)) { throw "[$Label] Setup did not finish in five minutes" }
+    Write-Host "[$Label] Setup exit code $($setup.ExitCode)"
+}
+if (-not (Test-Path $exe)) { throw "[$Label] Flick.exe missing" }
+
+if ($SettingsPatch) {
+    $settingsFile = Join-Path $env:LOCALAPPDATA 'LocalClip\settings.json'
+    New-Item -ItemType Directory (Split-Path $settingsFile) -Force | Out-Null
+    $settings = if (Test-Path $settingsFile) { Get-Content $settingsFile -Raw | ConvertFrom-Json -AsHashtable } else { @{} }
+    ($SettingsPatch | ConvertFrom-Json -AsHashtable).GetEnumerator() | ForEach-Object { $settings[$_.Key] = $_.Value }
+    $settings | ConvertTo-Json -Depth 20 | Set-Content $settingsFile -Encoding utf8
+    Write-Host "[$Label] Patched settings: $SettingsPatch"
+}
 
 if (-not $LaunchedBySetup) {
     Get-Process Flick -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "[$Label] Already running: $($_.Id)" }
-    Start-Process -FilePath $exe -WorkingDirectory $installDirectory | Out-Null
+    if ($LaunchArguments.Count) { Start-Process -FilePath $exe -WorkingDirectory $installDirectory -ArgumentList $LaunchArguments | Out-Null }
+    else { Start-Process -FilePath $exe -WorkingDirectory $installDirectory | Out-Null }
 }
 
 $samples = [System.Collections.Generic.List[object]]::new()
 $process = $null
+$lastHwnd = [IntPtr]::Zero
 for ($i = 0; $i -lt $ObserveSeconds; $i++) {
     Start-Sleep -Seconds 1
-    $process = Get-Process Flick -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending | Select-Object -First 1
+    if ($SecondLaunchAfterSeconds -gt 0 -and $i -eq $SecondLaunchAfterSeconds) {
+        Write-Host "[$Label] Second launch (opening Flick while it runs)"
+        Start-Process -FilePath $exe -WorkingDirectory $installDirectory | Out-Null
+    }
+    # The first instance owns the window; a second launch hands over and exits.
+    $process = Get-Process Flick -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
     if (-not $process) { $samples.Add([pscustomobject]@{ t = $i; alive = $false }); continue }
     $process.Refresh()
     $hwnd = $process.MainWindowHandle
+    if ($hwnd -eq [IntPtr]::Zero) {
+        # A hidden (tray) window has no MainWindowHandle; find it by title anyway.
+        $hwnd = [Native.User32]::FindWindow($null, 'Flick')
+    }
     $ok = $false; $hung = $null
     if ($hwnd -ne [IntPtr]::Zero) {
+        $lastHwnd = $hwnd
         $r = [IntPtr]::Zero
         $ok = [Native.User32]::SendMessageTimeout($hwnd, 0, [IntPtr]::Zero, [IntPtr]::Zero, 2, 2000, [ref]$r) -ne [IntPtr]::Zero
         $hung = [Native.User32]::IsHungAppWindow($hwnd)
     }
-    $samples.Add([pscustomobject]@{ t = $i; alive = $true; pid = $process.Id; hwnd = [int64]$hwnd; title = $process.MainWindowTitle; responds = $ok; hung = $hung; ws = [math]::Round($process.WorkingSet64 / 1MB); threads = $process.Threads.Count })
+    $samples.Add([pscustomobject]@{ t = $i; alive = $true; pid = $process.Id; hwnd = [int64]$hwnd; title = $process.MainWindowTitle; visible = ($hwnd -ne [IntPtr]::Zero -and [Native.User32]::IsWindowVisible($hwnd)); responds = $ok; hung = $hung; ws = [math]::Round($process.WorkingSet64 / 1MB); threads = $process.Threads.Count })
 }
 $samples | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
 $samples | ConvertTo-Json | Set-Content (Join-Path $EvidenceDirectory "$Label-samples.json")
@@ -65,8 +97,8 @@ $bitmap.Save((Join-Path $EvidenceDirectory "$Label-desktop.png"), [System.Drawin
 $graphics.Dispose(); $bitmap.Dispose()
 
 $verdict = 'unknown'
-if ($process -and -not $process.HasExited -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
-    $hwnd = $process.MainWindowHandle
+if ($process -and -not $process.HasExited -and $lastHwnd -ne [IntPtr]::Zero) {
+    $hwnd = $lastHwnd
     # Window-only capture (PW_RENDERFULLCONTENT) independent of what is on top.
     $rect = [Native.User32+RECT]::new()
     [void][Native.User32]::GetWindowRect($hwnd, [ref]$rect)
@@ -93,7 +125,7 @@ if ($process -and -not $process.HasExited -and $process.MainWindowHandle -ne [In
     } catch { Write-Host "[$Label] UI Automation failed: $($_.Exception.Message)" }
     Write-Host "[$Label] UI Automation descendants: $uiaCount"
     $last = $samples[$samples.Count - 1]
-    $verdict = if (-not $last.responds) { 'HUNG' } elseif ($colours.Count -lt 8 -or $uiaCount -lt 10) { 'BLANK' } else { 'OK' }
+    $verdict = if (-not $last.responds) { 'HUNG' } elseif (-not $last.visible) { 'HIDDEN' } elseif ($colours.Count -lt 8 -or $uiaCount -lt 10) { 'BLANK' } else { 'OK' }
 }
 elseif (-not $process -or $process.HasExited) { $verdict = 'EXITED' }
 else { $verdict = 'NO-WINDOW' }
