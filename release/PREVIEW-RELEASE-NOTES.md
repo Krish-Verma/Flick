@@ -1,6 +1,15 @@
-# Flick 1.1 Preview 3 — UNSIGNED SOUND & GAMING PREVIEW
+# Flick 1.1 Preview 4 — UNSIGNED SOUND & GAMING PREVIEW
 
-Flick 1.1.0 Preview 3 is a polish release. Everything below from Preview 2 is unchanged.
+Flick 1.1.0 Preview 4 fixes a window that could open as a blank grey screen. Everything else from Preview 3 is unchanged.
+
+- **The window draws first.** Flick now paints its window before it registers shortcuts, adds the tray icon, loads optional features and looks for capture sources, so none of those can leave the window blank while they run.
+- **Safe display.** If Flick's window ever fails to draw, the next start uses software rendering and a solid background instead of the Windows 11 glass effect. A banner tells you, with a **Use normal display** button to switch back. Starting Flick with `--safe-display` does the same for one session.
+- **Transparency effects.** Turning off Windows "Transparency effects" while Flick was open could leave the window without a background. It now switches to the solid background.
+- **Startup notes in the log.** `flick.log` records the render tier, whether glass is on, how long the first frame took, and which step was running if the window stopped responding at startup. Nothing is sent anywhere.
+
+## Preview 3: Connect button and polish
+
+Flick 1.1.0 Preview 3 was a polish release.
 
 - **Connect button.** On Settings → Sound, Connect appeared as a plain, clipped system button for headphones that weren't connected. It now matches the rest of Flick.
 - **Dialogs are solid.** Confirmation and rename dialogs no longer let the page behind show through their text.

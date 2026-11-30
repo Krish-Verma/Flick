@@ -1,10 +1,10 @@
 # Flick — User Guide (Development Build)
 
-> Flick v1.1.0-preview.3 is a publicly downloadable, **unsigned** developer preview. GitHub Latest identifies the newest preview, not trusted publisher status or completed physical Windows/GPU qualification. Source CI does not replace the owner's hardware acceptance.
+> Flick v1.1.0-preview.4 is a publicly downloadable, **unsigned** developer preview. GitHub Latest identifies the newest preview, not trusted publisher status or completed physical Windows/GPU qualification. Source CI does not replace the owner's hardware acceptance.
 
 Flick is a small, free, offline-first **Windows 11 x64** gameplay clipper. Save recent action, find it on a shelf grouped by day, trim it, adjust the audio in a share copy, and hand Discord a size-capped MP4 without a watermark. Replay stays manual unless you turn on automatic replay for games.
 
-This guide describes the **Flick 1.1 redesign**, shipped in the unsigned v1.1.0-preview.3 preview; the older 1.0.x previews use the previous single-window layout. Implemented features, automated checks and real-world hardware verification are separate.
+This guide describes the **Flick 1.1 redesign**, shipped in the unsigned v1.1.0-preview.4 preview; the older 1.0.x previews use the previous single-window layout. Implemented features, automated checks and real-world hardware verification are separate.
 
 ## 1. Install or run
 
