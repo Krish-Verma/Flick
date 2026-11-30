@@ -183,6 +183,7 @@ public partial class MainWindow : Window
         _idleWorkTimer.Tick += (_, _) => OnIdleWorkTick();
 
         Loaded += MainWindow_Loaded;
+        ContentRendered += OnFirstContentRendered;
         SizeChanged += (_, _) => UpdateResponsiveTitleBar();
         DpiChanged += (_, _) => UpdateMaximizedChrome();
         PreviewKeyDown += MainWindow_PreviewKeyDown;
@@ -218,30 +219,44 @@ public partial class MainWindow : Window
     {
         if (_runtimeInitialized) return;
         _runtimeInitialized = true;
+        var arguments = Environment.GetCommandLineArgs();
+        bool launchInTray = _vm.Settings.StartMinimizedToTray || arguments.Any(a =>
+            a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        _backgroundReplayContext = launchInTray || arguments.Any(a =>
+            a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
+        // Loaded runs before the first frame. A visible launch paints first, so nothing below
+        // (shortcuts, tray, optional modules, source discovery) can hold the window blank.
+        if (!launchInTray)
+        {
+            FlickStartupTrace.Step("drawing the first frame");
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
+            if (_isRealClosing || _quitInProgress) return;
+        }
+
         var hwnd = new WindowInteropHelper(this).Handle;
+        FlickStartupTrace.Step("registering shortcuts");
         _hotkeyManager.Initialize(hwnd);
 
         // Register default shortcuts
         RegisterHotkeys();
 
         // Setup Tray Icon
+        FlickStartupTrace.Step("creating the tray icon");
         SetupSystemTray();
         // Settings → Features: start only the modules the user turned on.
+        FlickStartupTrace.Step("starting optional features");
         ApplyFeatureModules();
 
-        var arguments = Environment.GetCommandLineArgs();
-        bool launchInTray = _vm.Settings.StartMinimizedToTray || arguments.Any(a =>
-            a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
-        _backgroundReplayContext = launchInTray || arguments.Any(a =>
-            a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
         // Create the tray icon first, then hide before source discovery. A
         // background launch should not flash an empty dashboard on screen.
-        if (launchInTray) { PrepareWindowForBackground(); Hide(); }
+        if (launchInTray) { FlickStartupTrace.StartedHidden(); PrepareWindowForBackground(); Hide(); }
 
         // Initialize targets
         // Recovered or repaired settings now raise a banner (VM startup checks), not a status line.
+        FlickStartupTrace.Step("finding capture sources");
         await _vm.InitializeAsync();
 
+        FlickStartupTrace.Step("starting background replay");
         await ApplyBackgroundReplayIntentAsync();
         if (_vm.Settings.StartWithWindows)
         {
@@ -249,7 +264,23 @@ public partial class MainWindow : Window
             if (startup.State != WindowsStartupRegistrationState.Registered)
                 _vm.StatusDetails = startup.Message;
         }
+        FlickStartupTrace.Step("ready");
+    }
 
+    public const string SafeDisplayBannerKey = "safe-display";
+
+    private void OnFirstContentRendered(object? sender, EventArgs e)
+    {
+        ContentRendered -= OnFirstContentRendered;
+        FlickStartupTrace.FirstFrame();
+        if (!FlickBackdropService.SafeDisplay) return;
+        _vm.BannerService.Post(SafeDisplayBannerKey, BannerKind.Info,
+            "Flick is using safe display (no glass effect) because its window didn't draw last time.",
+            "Use normal display", () =>
+            {
+                FlickStartupTrace.DrawGuard?.ClearSafeDisplay();
+                _vm.StatusDetails = "Normal display returns the next time Flick starts.";
+            });
     }
 
     private void InitializeWorkspacePresentation()

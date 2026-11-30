@@ -104,7 +104,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $PackageDir "Flick.exe"))) {
 
 # Generate User Readme
 $Readme = @'
-# Flick 1.1.0 Preview 3 — UNSIGNED
+# Flick 1.1.0 Preview 4 — UNSIGNED
 
 This Windows x64 preview is the Flick 1.1 redesign: one window with a clip shelf, a new editor, Rewind, instant-apply Settings and one-gesture sharing. Recordings, the library and existing settings are retained. Exact-source package and installer checks are required before publication; physical gameplay acceptance remains separate.
 

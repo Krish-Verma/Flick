@@ -1,10 +1,14 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 using LocalClip.App.Services;
+using LocalClip.Core.Diagnostics;
 using LocalClip.Core.Rules;
 
 namespace LocalClip.App;
@@ -46,6 +50,7 @@ public partial class App : System.Windows.Application
         // Designer-only opt-in: normal users still start the same qualified main window.
         if (designPreview)
             StartupUri = new Uri("Views/DesignSystemPreviewWindow.xaml", UriKind.Relative);
+        else StartDisplayGuard(e.Args);
 
         if (_singleInstanceActivation != null)
         {
@@ -81,6 +86,35 @@ public partial class App : System.Windows.Application
     }
 
     public const string RecoveredErrorBannerKey = "app-error";
+    public const string SafeDisplayArgument = "--safe-display";
+
+    /// <summary>
+    /// A start whose window never drew (blank grey window) switches the next start to safe
+    /// display: software rendering and no Mica. Must run before any window exists.
+    /// </summary>
+    private void StartDisplayGuard(string[] args)
+    {
+        try
+        {
+            var guard = new StartupDrawGuard(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalClip"));
+            bool safe = guard.SafeDisplay ||
+                args.Any(arg => arg.Equals(SafeDisplayArgument, StringComparison.OrdinalIgnoreCase));
+            if (safe)
+            {
+                RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+                FlickBackdropService.SafeDisplay = true;
+            }
+            FlickStartupTrace.Begin(guard, safe);
+            guard.BeginAttempt();
+            FlickStartupTrace.StartWatchdog(Dispatcher);
+        }
+        catch (Exception error)
+        {
+            // Diagnostics must never stop Flick from opening.
+            FlickLog.Error("Startup", error);
+        }
+    }
 
     // Spec 7 App #4: log every unhandled error and show a recoverable banner
     // instead of crashing or failing silently.

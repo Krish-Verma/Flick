@@ -176,9 +176,16 @@ public sealed class FlickVisualPreferences : IDisposable
         foreach (Window window in _app.Windows)
         {
             if (window is not MainWindow || !window.IsLoaded) continue;
-            if (CanUseTransparency)
-                _ = FlickBackdropService.TryApplyMica(window);
-            else FlickBackdropService.Reset(window);
+            // The client area is transparent only while Mica is really behind it; otherwise the
+            // style's solid canvas returns (a transparent window with no backdrop draws nothing).
+            if (CanUseTransparency && FlickBackdropService.TryApplyMica(window))
+                window.Background = System.Windows.Media.Brushes.Transparent;
+            else
+            {
+                FlickBackdropService.Reset(window);
+                window.ClearValue(Window.BackgroundProperty);
+                _ = FlickBackdropService.TryApplyDarkTitleBar(window);
+            }
         }
     }
 

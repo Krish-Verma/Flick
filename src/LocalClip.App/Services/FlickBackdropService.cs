@@ -68,10 +68,16 @@ public static class FlickBackdropService
         window.TryFindResource(key) is System.Windows.Media.Color color
             ? ColorRef(color.R, color.G, color.B) : ColorRef(r, g, b);
 
+    /// <summary>
+    /// Safe display (the last start never drew a frame): no Mica or Acrylic this session, so the
+    /// window keeps its solid background under software rendering.
+    /// </summary>
+    public static bool SafeDisplay { get; set; }
+
     public static bool TryApplyMica(Window window)
     {
         ArgumentNullException.ThrowIfNull(window);
-        if (!FlickVisualPreferences.CanUseTransparency ||
+        if (SafeDisplay || !FlickVisualPreferences.CanUseTransparency ||
             !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621))
             return false;
 
@@ -90,7 +96,7 @@ public static class FlickBackdropService
     }
 
     /// <summary>Windows 11 22H2+ with transparency effects on: the transient Acrylic backdrop is available.</summary>
-    public static bool CanUseAcrylic =>
+    public static bool CanUseAcrylic => !SafeDisplay &&
         FlickVisualPreferences.CanUseTransparency && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
 
     /// <summary>

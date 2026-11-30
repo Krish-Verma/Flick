@@ -1,0 +1,141 @@
+name: Installed app startup smoke
+
+# Installs Flick the way a user does, launches the real app and fails unless the main
+# window draws content and keeps answering. Catches startup hangs and blank windows that
+# fixture renders (which never run the runtime startup path) cannot see.
+on:
+  pull_request:
+    paths:
+      - 'src/LocalClip.App/**'
+      - 'src/LocalClip.Core/**'
+      - 'installer/**'
+      - 'scripts/test_flick_startup_smoke.ps1'
+      - '.github/workflows/startup-smoke.yml'
+  push:
+    branches: ['diag/**']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Published release tag to smoke-test'
+        default: 'v1.1.0-preview.3'
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Source build ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal, features, safe-display, tray-open]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Install diagnostics tool
+        shell: pwsh
+        run: dotnet tool install -g dotnet-stack
+      - name: Publish Flick from source
+        shell: pwsh
+        run: dotnet publish src/LocalClip.App/LocalClip.App.csproj -c Release -r win-x64 --self-contained true -o flick-app --nologo
+      - name: Launch and observe
+        shell: pwsh
+        run: |
+          $smoke = './scripts/test_flick_startup_smoke.ps1'
+          $common = @{ SetupFile = 'unused'; ExePath = 'flick-app/Flick.exe'; EvidenceDirectory = 'evidence'; Label = 'target' }
+          $profile = Join-Path $env:LOCALAPPDATA 'LocalClip'
+          switch ('${{ matrix.scenario }}') {
+            'normal' { & $smoke @common -ExpectLogText 'display normal', 'First frame after' }
+            'features' { & $smoke @common -SettingsPatch '{"HasCompletedFirstRun":true,"SoundModuleEnabled":true,"GamingModeEnabled":true}' -ExpectLogText 'First frame after' }
+            'safe-display' {
+              # A previous start that never drew its window.
+              New-Item -ItemType Directory $profile -Force | Out-Null
+              New-Item -ItemType File (Join-Path $profile 'display-start-pending') -Force | Out-Null
+              & $smoke @common -ExpectUiText 'safe display' -ExpectLogText 'display safe (the last start never drew)', 'First frame after'
+              if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'The pending marker was not cleared after the first frame' }
+              if (-not (Test-Path (Join-Path $profile 'display-safe-mode'))) { throw 'Safe display did not stay on' }
+            }
+            'tray-open' {
+              & $smoke @common -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true}' -ExpectLogText 'display normal'
+              if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'A tray launch left the pending marker behind' }
+            }
+          }
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-smoke-source-${{ matrix.scenario }}
+          path: evidence
+      - name: Require a drawn, responsive window
+        shell: pwsh
+        run: |
+          $verdict = (Get-Content evidence/target-verdict.txt).Trim()
+          if ($verdict -ne 'OK') { throw "Flick started in state $verdict" }
+
+  published:
+    if: github.event_name != 'pull_request'
+    name: Published ${{ matrix.scenario }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [fresh, upgrade, features, tray-open, startup-open]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: ${{ github.event.inputs.release || 'v1.1.0-preview.3' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install diagnostics tool
+        shell: pwsh
+        run: dotnet tool install -g dotnet-stack
+      - name: Download setups
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory setups -Force | Out-Null
+          gh release download $env:RELEASE -R Krish-Verma/Flick -p Flick-Setup.exe -O setups/target.exe
+          if ('${{ matrix.scenario }}' -eq 'upgrade') {
+            gh release download v1.1.0-preview.2 -R Krish-Verma/Flick -p Flick-Setup.exe -O setups/previous.exe
+          }
+      - name: Previous version first run
+        if: matrix.scenario == 'upgrade'
+        shell: pwsh
+        run: |
+          ./scripts/test_flick_startup_smoke.ps1 -SetupFile setups/previous.exe -EvidenceDirectory evidence -Label previous
+          Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep -Seconds 3
+      - name: Target version launch
+        shell: pwsh
+        run: |
+          $smoke = './scripts/test_flick_startup_smoke.ps1'
+          $features = '{"HasCompletedFirstRun":true,"SoundModuleEnabled":true,"GamingModeEnabled":true,"ShowAirPodsBattery":true,"SoundQuickPanelFromTray":true}'
+          switch ('${{ matrix.scenario }}') {
+            { $_ -in 'fresh', 'upgrade' } { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target }
+            default {
+              # A first run writes settings, then the user's setup is applied and Flick is reopened.
+              & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label first -ObserveSeconds 12
+              Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 3
+              switch ('${{ matrix.scenario }}') {
+                'features' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -SettingsPatch $features }
+                'tray-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
+                    -SettingsPatch '{"HasCompletedFirstRun":true,"StartMinimizedToTray":true,"SoundModuleEnabled":true,"GamingModeEnabled":true}' }
+                'startup-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
+                    -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true,"StartWithWindows":true}' }
+              }
+            }
+          }
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: startup-smoke-${{ matrix.scenario }}
+          path: evidence
+      - name: Require a drawn, responsive window
+        shell: pwsh
+        run: |
+          $verdict = (Get-Content evidence/target-verdict.txt).Trim()
+          if ($verdict -ne 'OK') { throw "Installed Flick started in state $verdict" }
