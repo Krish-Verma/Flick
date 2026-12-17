@@ -179,12 +179,28 @@ public class AppSettings
         return settings;
     }
 
-    public static string GetSettingsFilePath()
+    /// <summary>Returns the per-user Flick data directory, falling back to temp if LocalAppData is unavailable or read-only.</summary>
+    internal static string ResolveLocalDataDirectory()
     {
-        string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalClip");
-        Directory.CreateDirectory(dir);
-        return Path.Combine(dir, "settings.json");
+        string? localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(localAppData))
+        {
+            string primary = Path.Combine(localAppData, "LocalClip");
+            try
+            {
+                Directory.CreateDirectory(primary);
+                return primary;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) { }
+        }
+
+        string fallback = Path.Combine(Path.GetTempPath(), "LocalClip");
+        try { Directory.CreateDirectory(fallback); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException) { }
+        return fallback;
     }
+
+    public static string GetSettingsFilePath() => Path.Combine(ResolveLocalDataDirectory(), "settings.json");
 
     public static AppSettings Load() => Load(GetSettingsFilePath());
 
@@ -199,7 +215,15 @@ public class AppSettings
             return LoadExistingFile(path);
 
         var initial = CreateDefault();
-        initial.SaveToFile(path);
+        try
+        {
+            initial.SaveToFile(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException
+            or PathTooLongException or ArgumentException)
+        {
+            initial.LoadWarning = "Could not write initial settings (" + ex.Message + "). Using defaults for this session.";
+        }
         return initial;
     }
 

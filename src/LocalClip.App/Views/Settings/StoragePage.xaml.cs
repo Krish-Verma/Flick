@@ -197,6 +197,7 @@ public partial class StoragePage : SettingsPage
         var plan = _breakdown == null ? null : _capPlan;
         long used = plan?.UsedBytes ?? -1;
         RowCapSize.Help = used >= 0 ? StoragePresentation.CapUsage(used, S.StorageCapGb) : "Clips and exports together.";
+        TxtCapGb.SetResourceReference(ForegroundProperty, S.StorageCapEnabled ? "Flick.Brush.Text1" : "Flick.Brush.TextMuted");
         long cap = StorageAlerts.CapBytes(S.StorageCapGb);
         bool warn = S.StorageCapEnabled && plan != null && !StorageCapPlan.IsReachable(plan.UsedBytes, plan.MinimumReachableBytes, cap);
         CapWarning.Visibility = warn ? Visibility.Visible : Visibility.Collapsed;

@@ -62,7 +62,9 @@ public sealed class AirPodsBatteryWatcher : IDisposable
                 return true;
             }
             catch (Exception error) when (error is System.Runtime.InteropServices.COMException or UnauthorizedAccessException
-                or InvalidOperationException or TypeLoadException or PlatformNotSupportedException)
+                or InvalidOperationException or TypeLoadException or PlatformNotSupportedException
+                or System.IO.FileNotFoundException or DllNotFoundException or BadImageFormatException
+                or NotSupportedException)
             {
                 FlickLog.Write("Sound", "AirPods battery listening is unavailable: " + error.Message);
                 return false;

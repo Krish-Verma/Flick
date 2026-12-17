@@ -52,7 +52,7 @@
                     <MenuItem Header="Loading…" IsEnabled="False"/>
                 </MenuItem>
                 <MenuItem Tag="quality" Header="Quality">
-                    <MenuItem Header="Light · 720p 30" Tag="Light" IsCheckable="True" Click="QualityChoice_Click"/>
+                    <MenuItem Header="Performance · 720p 30" Tag="Light" IsCheckable="True" Click="QualityChoice_Click"/>
                     <MenuItem Header="Balanced · 1080p 30" Tag="Balanced" IsCheckable="True" Click="QualityChoice_Click"/>
                     <MenuItem Header="Smooth · 1080p 60" Tag="Smooth" IsCheckable="True" Click="QualityChoice_Click"/>
                 </MenuItem>
@@ -77,8 +77,8 @@
         <Grid x:Name="TitleBar" Grid.Row="0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
-                <ColumnDefinition x:Name="SearchColumn" Width="2*" MinWidth="140" MaxWidth="280"/>
-                <ColumnDefinition Width="*" MinWidth="12"/>
+                <ColumnDefinition x:Name="SearchColumn" Width="2*" MinWidth="0" MaxWidth="280"/>
+                <ColumnDefinition Width="*" MinWidth="6"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
@@ -251,7 +251,7 @@
                 <TextBlock x:Name="TxtStatusDetails" Text="{Binding StatusDetails}" ToolTip="{Binding StatusDetails}" Style="{StaticResource Flick.Text.Caption}"
                            TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>
                 <TextBlock Grid.Column="1" Text="{Binding SoftwareFallbackWarning}" ToolTip="{Binding SoftwareFallbackWarning}" Margin="16,0,0,0"
-                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxWidth="420" AutomationProperties.LiveSetting="Polite">
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite">
                     <TextBlock.Style>
                         <Style TargetType="{x:Type TextBlock}" BasedOn="{StaticResource Flick.Text.Caption}">
                             <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Warning}"/>
@@ -264,7 +264,7 @@
             </Grid>
         </Border>
     </Grid>
-    <Border x:Name="DialogLayer" Visibility="Collapsed" Panel.ZIndex="100" Background="{DynamicResource Flick.Brush.Frosted}" Padding="24" KeyboardNavigation.TabNavigation="Cycle">
+    <Border x:Name="DialogLayer" Visibility="Collapsed" Panel.ZIndex="100" Background="{DynamicResource Flick.Brush.Scrim}" Padding="24" KeyboardNavigation.TabNavigation="Cycle">
         <ContentControl x:Name="DialogContentHost" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520"/>
     </Border>
     </Grid>

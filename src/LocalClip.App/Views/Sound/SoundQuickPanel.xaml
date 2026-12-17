@@ -21,7 +21,7 @@
                 <TextBlock Text="Sound" Style="{StaticResource Flick.Text.Subtitle}" VerticalAlignment="Center"/>
                 <Button x:Name="BtnSettings" Grid.Column="1" Style="{StaticResource Flick.Button.Icon}" ToolTip="Sound settings"
                         AutomationProperties.Name="Sound settings" Click="Settings_Click">
-                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Settings}"/>
+                    <ContentControl Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Gear}"/>
                 </Button>
             </Grid>
 

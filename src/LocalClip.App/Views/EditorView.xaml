@@ -103,7 +103,7 @@
         <DataTemplate x:Key="Editor.AudioTrackRow">
             <Grid x:Name="TrackRow" MinHeight="36">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="72"/>
+                    <ColumnDefinition Width="108"/>
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="40"/>
@@ -224,8 +224,11 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
                 <Border x:Name="PreviewSurface" Grid.Row="0" Background="{DynamicResource Flick.Brush.Canvas}" BorderBrush="{DynamicResource Flick.Brush.Stroke}"
-                        BorderThickness="1" CornerRadius="{StaticResource Flick.Radius.Card}" ClipToBounds="True">
-                    <Grid>
+                        BorderThickness="1" CornerRadius="{StaticResource Flick.Radius.Card}" ClipToBounds="True" SizeChanged="PreviewSurface_SizeChanged">
+                    <Grid x:Name="PreviewSurfaceContent">
+                        <Grid.Clip>
+                            <RectangleGeometry x:Name="PreviewSurfaceClip" RadiusX="11" RadiusY="11"/>
+                        </Grid.Clip>
                         <MediaElement x:Name="VideoPlayer" LoadedBehavior="Manual" UnloadedBehavior="Stop" ScrubbingEnabled="True" Stretch="Uniform"
                                       MediaOpened="VideoPlayer_MediaOpened" MediaEnded="VideoPlayer_MediaEnded" MediaFailed="VideoPlayer_MediaFailed"
                                       MouseLeftButtonUp="VideoSurface_Click"/>
@@ -237,11 +240,22 @@
                                 Style="{StaticResource Flick.Button.Primary}" HorizontalAlignment="Center" VerticalAlignment="Center"
                                 Width="56" Height="56" Padding="0" Visibility="{Binding Visibility, ElementName=PlayerPosterHint}"
                                 ToolTip="Play (Space)" AutomationProperties.Name="Play clip"/>
-                        <Border x:Name="PlayerPosterHintChrome" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,14"
-                                Background="{DynamicResource Flick.Brush.SurfaceSolid}" CornerRadius="{StaticResource Flick.Radius.Inner}" Padding="8,2"
-                                Visibility="{Binding Visibility, ElementName=PlayerPosterHint}" IsHitTestVisible="False">
-                            <TextBlock x:Name="PlayerPosterHint" Style="{StaticResource Flick.Text.NumericCaption}" Visibility="Collapsed"/>
-                        </Border>
+                        <Grid IsHitTestVisible="False">
+                            <Grid.Style>
+                                <Style TargetType="Grid">
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsSnackbarVisible}" Value="True">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Grid.Style>
+                            <Border x:Name="PlayerPosterHintChrome" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,14"
+                                    Background="{DynamicResource Flick.Brush.SurfaceSolid}" CornerRadius="{StaticResource Flick.Radius.Inner}" Padding="8,2"
+                                    Visibility="{Binding Visibility, ElementName=PlayerPosterHint}" IsHitTestVisible="False">
+                                <TextBlock x:Name="PlayerPosterHint" Style="{StaticResource Flick.Text.NumericCaption}" Visibility="Collapsed"/>
+                            </Border>
+                        </Grid>
                         <StackPanel x:Name="PreviewFallbackPanel" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="320" Visibility="Collapsed" Margin="20">
                             <TextBlock x:Name="TxtPreviewIssue" Text="Windows couldn't play this video" Style="{StaticResource Flick.Text.Subtitle}"
                                        TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,6"/>
@@ -456,9 +470,9 @@
                                         </ComboBox.Style>
                                         <ComboBox.ItemTemplate>
                                             <DataTemplate>
-                                                <StackPanel MaxWidth="260">
+                                                <StackPanel MaxWidth="260" Margin="0,2">
                                                     <TextBlock Text="{Binding Title}" TextTrimming="CharacterEllipsis"/>
-                                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Flick.Text.NumericCaption}"/>
+                                                    <TextBlock Text="{Binding Detail}" Style="{StaticResource Flick.Text.NumericCaption}" TextTrimming="CharacterEllipsis"/>
                                                 </StackPanel>
                                             </DataTemplate>
                                         </ComboBox.ItemTemplate>

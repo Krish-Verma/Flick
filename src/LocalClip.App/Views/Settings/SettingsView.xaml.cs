@@ -34,10 +34,21 @@ public partial class SettingsView : UserControl
         // At the minimum window height the section list scrolls; whenever its size changes (first
         // layout, or the window shrinking) keep the open section visible.
         SettingsNavigationScroll.SizeChanged += (_, _) => KeepSectionInView();
+        SizeChanged += (_, _) => UpdateResponsiveSettings();
         _context.Service.Changed += OnSettingsChanged;
         PresentReview();
         PresentModules();
+        UpdateResponsiveSettings();
         ShowCategory("Recording");
+    }
+
+    private void UpdateResponsiveSettings()
+    {
+        double width = ActualWidth > 0 ? ActualWidth : Width;
+        if (!double.IsFinite(width) || width <= 0) return;
+        bool compact = width < 840;
+        NavColumn.Width = new GridLength(compact ? 176 : 220);
+        SettingsContentGrid.Margin = compact ? new Thickness(24, 20, 24, 28) : new Thickness(40, 28, 40, 40);
     }
 
     public const string ReviewBackupMessage = "Not saved yet. Flick restored your settings from a backup.";

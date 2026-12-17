@@ -85,7 +85,7 @@ public partial class ToastOverlayWindow : Window
         SourceInitialized += (_, _) =>
         {
             UsesAcrylic = _wantsAcrylic && FlickBackdropService.TryApplyAcrylic(this);
-            if (_wantsAcrylic && !UsesAcrylic) Background = (Brush)FindResource("Flick.Brush.Toast");
+            if (_wantsAcrylic && !UsesAcrylic) Background = (Brush)FindResource("Flick.Brush.SurfaceSolid");
             NotificationBody.UseAcrylicSurface(UsesAcrylic);
             ApplyExtendedStyle();
         };

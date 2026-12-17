@@ -19,7 +19,8 @@ public partial class MainViewModel
     private bool HasBlockingGamePause => AutoGameRecognizer.HasBlockingGamePause(
         DetectionModes, _settings.ApprovedGameProfiles, _gameSuppressed);
     public bool BackgroundReplayEnabled => _automaticReplaySession.BackgroundEnabled;
-    public bool IsAutomaticReplayPaused => _automaticReplaySession.BackgroundPaused ||
+    public bool IsAutomaticReplayPaused =>
+        (_automaticReplaySession.BackgroundEnabled && _automaticReplaySession.BackgroundPaused) ||
         (HasBlockingGamePause && (_automaticReplaySession.BackgroundEnabled ||
             _lastGameDetectionReason == GameDetectionReason.Suppressed));
     public bool HasAutomaticReplayStartFailure => _automaticReplaySession.ResourceLimitSuspended || _gameStateUnavailable || _backgroundReplayStartFailed ||

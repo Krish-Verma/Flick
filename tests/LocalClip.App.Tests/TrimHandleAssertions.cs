@@ -165,8 +165,8 @@ internal static class TrimHandleAssertions
         Assert.Equal(1d, band.Progress);
         Assert.Equal(28 + travel * 0.2, Canvas.GetLeft(selection), 6);
         Assert.Equal(travel * 0.6, selection.Width, 6);
-        Assert.Equal(travel * 0.2, Find<System.Windows.Shapes.Rectangle>(timeline, "OutsideBefore").Width, 6);
-        Assert.Equal(travel * 0.2, Find<System.Windows.Shapes.Rectangle>(timeline, "OutsideAfter").Width, 6);
+        Assert.Equal(travel * 0.2, Find<Border>(timeline, "OutsideBefore").Width, 6);
+        Assert.Equal(travel * 0.2, Find<Border>(timeline, "OutsideAfter").Width, 6);
 
         var first = new LocalClip.Core.Models.ClipMarker(5, "Marked moment");
         timeline.SetMarkers([first, new LocalClip.Core.Models.ClipMarker(11, "Past the end"), new LocalClip.Core.Models.ClipMarker(double.NaN, "")]);

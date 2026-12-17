@@ -93,10 +93,10 @@
                     <Rectangle Fill="{StaticResource Trim.Brush.FilmShade}" IsHitTestVisible="False"/>
                 </Grid>
             </Border>
-            <Rectangle x:Name="OutsideBefore" Canvas.Top="0" Height="56" RadiusX="8" RadiusY="8"
-                       Fill="{StaticResource Trim.Brush.Outside}" IsHitTestVisible="False"/>
-            <Rectangle x:Name="OutsideAfter" Canvas.Top="0" Height="56" RadiusX="8" RadiusY="8"
-                       Fill="{StaticResource Trim.Brush.Outside}" IsHitTestVisible="False"/>
+            <Border x:Name="OutsideBefore" Canvas.Top="0" Height="56" CornerRadius="8,0,0,8"
+                    Background="{StaticResource Trim.Brush.Outside}" IsHitTestVisible="False"/>
+            <Border x:Name="OutsideAfter" Canvas.Top="0" Height="56" CornerRadius="0,8,8,0"
+                    Background="{StaticResource Trim.Brush.Outside}" IsHitTestVisible="False"/>
             <!-- The selection: a 2 px sunset edge on top and the horizon band along the bottom. -->
             <Grid x:Name="SelectedTrack" Canvas.Top="0" Height="56" IsHitTestVisible="False">
                 <Border BorderBrush="{DynamicResource Trim.Brush.Start}" BorderThickness="0,2,0,0"/>

@@ -56,6 +56,7 @@ public partial class SettingsStagingTests
                 RunPhase(nameof(TrayGlobalAssertions), TrayGlobalAssertions.Run);
                 Assert.Same(baselineMain, app.MainWindow);
                 RunPhase(nameof(BugAuditUiAssertions), BugAuditUiAssertions.Run);
+                RunPhase(nameof(Preview5RegressionAssertions), Preview5RegressionAssertions.Run);
                 Assert.Same(baselineMain, app.MainWindow);
                 RunPhase(nameof(LibraryMutationAssertions), () => LibraryMutationAssertions.Run(name => Volatile.Write(ref phase, "Library mutation: " + name)));
                 RunPhase(nameof(SettingsInstantApplyAssertions), SettingsInstantApplyAssertions.Run);

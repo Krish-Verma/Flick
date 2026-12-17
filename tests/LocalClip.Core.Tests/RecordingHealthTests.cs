@@ -289,4 +289,22 @@ public class RecordingHealthTests
         Assert.Equal(0, ledger.Snapshot.PendingSaveCount);
         Assert.NotNull(ledger.Snapshot.LastValidatedClip);
     }
+
+    [Fact]
+    public void ClearSaveOutcomeClearsTransientSuccessForMatchingSessionOnly()
+    {
+        var (ledger, session) = Ready();
+        Assert.True(ledger.BeginSave(session, "save-1"));
+        Assert.True(ledger.AcknowledgeSave(session, "save-1", accepted: true));
+        Assert.True(ledger.MarkSaveValidating(session, "save-1"));
+        Assert.True(ledger.RecordValidatedClip(session, "save-1", "clip-1", 10));
+        Assert.Equal("Save successful", ledger.Snapshot.StatusText);
+
+        Assert.False(ledger.ClearSaveOutcome(Guid.NewGuid()));
+        Assert.Equal("Save successful", ledger.Snapshot.StatusText);
+
+        Assert.True(ledger.ClearSaveOutcome(session));
+        Assert.Equal("Replay ready", ledger.Snapshot.StatusText);
+        Assert.False(ledger.ClearSaveOutcome(session));
+    }
 }

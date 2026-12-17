@@ -475,7 +475,7 @@ internal static class SettingsInstantApplyAssertions
         var audio = view.Page<AudioPage>("Audio");
         // Showing the page started the read-only device refresh off the UI thread.
         PumpUntil(() => Find<Button>(audio, "BtnRefreshAudioDevices").IsEnabled);
-        Assert.Equal("1 outputs · 1 microphones", Find<SettingRow>(audio, "RowAudioDevices").Help);
+        Assert.Equal("1 output · 1 microphone", Find<SettingRow>(audio, "RowAudioDevices").Help);
         var output = Find<ComboBox>(audio, "CmbSystemAudioDevice");
         var mic = Find<ComboBox>(audio, "CmbMicrophoneDevice");
         // Remembered devices that are unplugged stay selected; nothing is silently replaced.

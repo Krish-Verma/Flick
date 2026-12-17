@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using LocalClip.Core.Media;
 using LocalClip.Core.Models;
@@ -166,8 +167,17 @@ public sealed class SpriteService : IDisposable
             byte[] bytes = File.ReadAllBytes(path);
             using var stream = new MemoryStream(bytes);
             var decoder = BitmapDecoder.Create(stream, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
-            BitmapSource frame = decoder.Frames[0];
-            if (frame.PixelWidth > SpriteStrip.StripWidth * 2 || frame.PixelHeight > SpriteStrip.FrameHeight * 4) return null;
+            BitmapSource decoded = decoder.Frames[0];
+            if (decoded.PixelWidth > SpriteStrip.StripWidth * 2 || decoded.PixelHeight > SpriteStrip.FrameHeight * 4) return null;
+            int width = decoded.PixelWidth;
+            int height = decoded.PixelHeight;
+            BitmapSource pixelSource = decoded.Format == PixelFormats.Bgra32
+                ? decoded
+                : new FormatConvertedBitmap(decoded, PixelFormats.Bgra32, null, 0);
+            int stride = width * 4;
+            byte[] pixels = new byte[stride * height];
+            pixelSource.CopyPixels(pixels, stride, 0);
+            BitmapSource frame = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, stride);
             frame.Freeze();
             lock (_cacheGate)
             {

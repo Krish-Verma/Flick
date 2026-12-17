@@ -29,6 +29,8 @@ public partial class EditorView : UserControl
     private SpriteService? _sprites;
     private Func<bool> _hostBusy = () => false;
     private readonly DispatcherTimer _playerTimer;
+    private readonly DispatcherTimer _previewOpenTimeout;
+    private ClipMetadata? _observedClip;
     private bool _updatingExportCap;
     private enum PlayerView { Original, Exported, LocalCopy, AudioMix }
     private PlayerView _playerView = PlayerView.Original;
@@ -56,6 +58,8 @@ public partial class EditorView : UserControl
         // Runs only while playing and visible (spec 6.1); 100 ms keeps the tenths clock honest.
         _playerTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = TimeSpan.FromMilliseconds(100) };
         _playerTimer.Tick += PlayerTimer_Tick;
+        _previewOpenTimeout = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher) { Interval = TimeSpan.FromSeconds(4) };
+        _previewOpenTimeout.Tick += PreviewOpenTimeout_Tick;
     }
 
     internal MediaElement Player => VideoPlayer;
@@ -92,6 +96,8 @@ public partial class EditorView : UserControl
         _vm.FilmstripFrames.CollectionChanged -= FilmstripFramesChanged;
         if (_sprites != null) _sprites.SpriteReady -= OnSpriteReady;
         _playerTimer.Stop();
+        _previewOpenTimeout.Stop();
+        AttachClipObserver(null);
         CancelFilmstripLoad();
         CancelPendingPreview();
         try { VideoPlayer.Stop(); VideoPlayer.Source = null; } catch { }
@@ -260,7 +266,11 @@ public partial class EditorView : UserControl
     {
         if (!_initialized) return;
         _vm.ClearFilmstrip();
-        if (clearSource) CancelPendingPreview();
+        if (clearSource)
+        {
+            _previewOpenTimeout.Stop();
+            CancelPendingPreview();
+        }
         _playerTimer.Stop();
         if (VideoPlayer is null) return;
         try
@@ -318,6 +328,7 @@ public partial class EditorView : UserControl
     {
         if (!_initialized) return;
         CancelPendingPreview();
+        _previewOpenTimeout.Stop();
         _playerTimer.Stop();
         _playerIsPlaying = false;
         VideoPlayer.Stop();
@@ -331,6 +342,7 @@ public partial class EditorView : UserControl
         UpdatePreviewModeSwitch();
 
         var clip = CurrentClip;
+        AttachClipObserver(clip);
         TrimTimeline.SetRange(clip?.DurationSeconds ?? 0, clip?.TrimStartSeconds ?? 0, clip?.TrimEndSeconds ?? 0);
         TrimTimeline.SetMarkers(_editor.IsRewind ? null : clip?.Markers);
         _playerPosition = 0;
@@ -360,9 +372,11 @@ public partial class EditorView : UserControl
             return;
         }
         _playerTimer.Stop();
+        _previewOpenTimeout.Stop();
         _playerIsPlaying = false;
         VideoPlayer.Stop();
-        PlayerPoster.Visibility = Visibility.Collapsed;
+        bool keepPoster = !_editor.IsRewind && CurrentClip?.IsAvailableForUi == true;
+        PlayerPoster.Visibility = keepPoster ? Visibility.Visible : Visibility.Collapsed;
         PlayerPosterHint.Visibility = Visibility.Collapsed;
         VideoPlayer.Source = new Uri(path);
         _playerPosition = 0;
@@ -382,10 +396,22 @@ public partial class EditorView : UserControl
         ApplySpeed();
         SetPlayContent("Pause");
         _playerTimer.Start();
+        if (!VideoPlayer.HasVideo || VideoPlayer.NaturalVideoWidth <= 0)
+        {
+            _previewOpenTimeout.Stop();
+            _previewOpenTimeout.Start();
+        }
+    }
+
+    private void PreviewSurface_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (PreviewSurfaceContent.ActualWidth > 0 && PreviewSurfaceContent.ActualHeight > 0)
+            PreviewSurfaceClip.Rect = new Rect(0, 0, PreviewSurfaceContent.ActualWidth, PreviewSurfaceContent.ActualHeight);
     }
 
     private void PausePlayback()
     {
+        _previewOpenTimeout.Stop();
         if (!_playerIsPlaying) return;
         try { VideoPlayer.Pause(); } catch (Exception) { }
         _playerIsPlaying = false;
@@ -417,9 +443,41 @@ public partial class EditorView : UserControl
 
     private void VideoPlayer_MediaOpened(object sender, RoutedEventArgs e)
     {
+        _previewOpenTimeout.Stop();
+        if (!VideoPlayer.HasVideo || VideoPlayer.NaturalVideoWidth <= 0)
+        {
+            ShowPlaybackFallback();
+            return;
+        }
+        PlayerPoster.Visibility = Visibility.Collapsed;
+        PlayerPosterHint.Visibility = Visibility.Collapsed;
         if (VideoPlayer.NaturalDuration.HasTimeSpan) _playerLength = VideoPlayer.NaturalDuration.TimeSpan.TotalSeconds;
         PreviewFallbackPanel.Visibility = Visibility.Collapsed;
         UpdateTransportClock();
+    }
+
+    private void PreviewOpenTimeout_Tick(object? sender, EventArgs e)
+    {
+        _previewOpenTimeout.Stop();
+        if (!_initialized || VideoPlayer.Source == null) return;
+        if (VideoPlayer.HasVideo && VideoPlayer.NaturalVideoWidth > 0) return;
+        ShowPlaybackFallback();
+    }
+
+    private void AttachClipObserver(ClipMetadata? clip)
+    {
+        if (ReferenceEquals(_observedClip, clip)) return;
+        if (_observedClip != null) _observedClip.PropertyChanged -= OnObservedClipPropertyChanged;
+        _observedClip = clip;
+        if (_observedClip != null) _observedClip.PropertyChanged += OnObservedClipPropertyChanged;
+    }
+
+    private void OnObservedClipPropertyChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(ClipMetadata.ThumbnailPath) || _editor?.IsRewind == true) return;
+        if (!Dispatcher.CheckAccess()) { _ = Dispatcher.BeginInvoke(() => OnObservedClipPropertyChanged(sender, args)); return; }
+        if (!_initialized || !ReferenceEquals(sender, CurrentClip) || VideoPlayer.Source != null) return;
+        UpdateSelectedAvailabilityUi(refreshPoster: true);
     }
 
     private void VideoPlayer_MediaEnded(object sender, RoutedEventArgs e)
@@ -550,10 +608,16 @@ public partial class EditorView : UserControl
         UpdatePreviewModeSwitch();
     }
 
-    private void VideoPlayer_MediaFailed(object sender, ExceptionRoutedEventArgs e)
+    private void VideoPlayer_MediaFailed(object sender, ExceptionRoutedEventArgs e) => ShowPlaybackFallback();
+
+    private void ShowPlaybackFallback()
     {
+        _previewOpenTimeout.Stop();
         _playerTimer.Stop();
         _playerIsPlaying = false;
+        try { VideoPlayer.Stop(); VideoPlayer.Source = null; } catch { }
+        PlayerPoster.Visibility = Visibility.Collapsed;
+        PlayerPosterHint.Visibility = Visibility.Collapsed;
         SetPlayContent("Play");
         PreviewFallbackPanel.Visibility = Visibility.Visible;
         BtnBuildPreview.Visibility = !_editor.IsRewind && (_playerView == PlayerView.Original ||

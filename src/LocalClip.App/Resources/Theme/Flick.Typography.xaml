@@ -153,11 +153,6 @@
         <Setter Property="SnapsToDevicePixels" Value="True"/>
         <Setter Property="UseLayoutRounding" Value="True"/>
         <Setter Property="RenderOptions.BitmapScalingMode" Value="HighQuality"/>
-        <Setter Property="Clip">
-            <Setter.Value>
-                <EllipseGeometry Center="19,19" RadiusX="19" RadiusY="19"/>
-            </Setter.Value>
-        </Setter>
     </Style>
     <Style x:Key="Flick.Icon.Line" TargetType="{x:Type Path}">
         <Setter Property="Stroke" Value="{DynamicResource Flick.Brush.Text2}"/>

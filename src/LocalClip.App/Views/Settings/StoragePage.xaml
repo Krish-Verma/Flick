@@ -19,7 +19,7 @@
                      window minimum instead of being cut mid-word by the next column. -->
                 <DockPanel>
                     <Border Width="8" Height="8" CornerRadius="2" Margin="0,0,6,0" VerticalAlignment="Center" Background="{Binding Swatch}"/>
-                    <TextBlock Text="{Binding Label}" Style="{StaticResource Flick.Text.Caption}" TextTrimming="CharacterEllipsis"
+                    <TextBlock Text="{Binding Label}" Style="{StaticResource Flick.Text.Caption}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                ToolTip="{Binding Label}"/>
                 </DockPanel>
                 <Grid>
@@ -109,7 +109,8 @@
                         <StackPanel Orientation="Horizontal">
                             <CheckBox x:Name="ChkIncludeSubfolders" Style="{StaticResource Flick.Toggle}" IsChecked="True"
                                       Content="Subfolders" Margin="0,0,16,0" AutomationProperties.Name="Include subfolders"/>
-                            <Button x:Name="BtnAddFolder" Content="Add folder…" Click="AddFolder_Click"/>
+                            <Button x:Name="BtnAddFolder" Content="Add folder…" Click="AddFolder_Click"
+                                    AutomationProperties.Name="Link a folder"/>
                         </StackPanel>
                     </components:SettingRow>
                 </components:SettingsCardPanel>

@@ -248,15 +248,16 @@ public sealed class FlickNotificationService : IDisposable
         _window.SetContent(request.Heading, request.Detail, request.Error,
             request.PrimaryAction == null ? "" : request.Primary,
             request.SecondaryAction == null ? "" : request.Secondary, request.CopyIcon);
+        bool canAnimateOpacity = FlickVisualPreferences.ShouldAnimate && !_window.IsAcrylicWindow;
         if (!_window.IsVisible)
         {
-            _window.Opacity = 0;
+            if (canAnimateOpacity) _window.Opacity = 0;
             _window.Show();
         }
 
         _window.PlaceOnForegroundDisplay();
         _window.BeginAnimation(Window.OpacityProperty, null);
-        if (FlickVisualPreferences.ShouldAnimate)
+        if (canAnimateOpacity)
         {
             _window.Opacity = 0;
             _window.BeginAnimation(Window.OpacityProperty,
@@ -304,7 +305,7 @@ public sealed class FlickNotificationService : IDisposable
         if (_window is null || _copyInProgress) return;
         var window = _window;
         int generation = _generation;
-        if (!FlickVisualPreferences.ShouldAnimate)
+        if (!FlickVisualPreferences.ShouldAnimate || window.IsAcrylicWindow)
         {
             _window = null;
             window.Close();

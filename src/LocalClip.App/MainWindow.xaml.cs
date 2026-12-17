@@ -161,7 +161,10 @@ public partial class MainWindow : Window
         {
             // First run has no search yet (prototype "First run").
             if (args.PropertyName == nameof(ShelfViewModel.ShowFirstRun))
+            {
                 SearchHost.Visibility = _shelf.ShowFirstRun ? Visibility.Collapsed : Visibility.Visible;
+                UpdateResponsiveTitleBar();
+            }
         };
         SearchHost.Visibility = _shelf.ShowFirstRun ? Visibility.Collapsed : Visibility.Visible;
         EditorPanel.Initialize(_vm, () => _quitInProgress || _updateInstallInProgress, _sprites);
@@ -215,6 +218,29 @@ public partial class MainWindow : Window
         InitializeWorkspacePresentation();
     }
 
+    internal bool ShouldLaunchInTray =>
+        _vm.Settings.StartMinimizedToTray ||
+        Environment.GetCommandLineArgs().Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+
+    internal async void StartHiddenInTray()
+    {
+        if (_runtimeInitialized || _isRealClosing || _quitInProgress) return;
+        _runtimeInitialized = true;
+        _backgroundReplayContext = true;
+        try
+        {
+            FlickStartupTrace.StartedHidden();
+            PrepareWindowForBackground();
+            UpdateBackgroundWorkVisibility();
+            var hwnd = new WindowInteropHelper(this).EnsureHandle();
+            await InitializeRuntimeCoreAsync(hwnd);
+        }
+        catch (Exception error)
+        {
+            HandleRuntimeInitializationError(error);
+        }
+    }
+
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
         if (_runtimeInitialized) return;
@@ -224,16 +250,36 @@ public partial class MainWindow : Window
             a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
         _backgroundReplayContext = launchInTray || arguments.Any(a =>
             a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
-        // Loaded runs before the first frame. A visible launch paints first, so nothing below
-        // (shortcuts, tray, optional modules, source discovery) can hold the window blank.
-        if (!launchInTray)
+        try
         {
-            FlickStartupTrace.Step("drawing the first frame");
-            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
-            if (_isRealClosing || _quitInProgress) return;
-        }
+            // Loaded runs before the first frame. A visible launch paints first, so nothing below
+            // (shortcuts, tray, optional modules, source discovery) can hold the window blank.
+            if (!launchInTray)
+            {
+                FlickStartupTrace.Step("drawing the first frame");
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
+                if (_isRealClosing || _quitInProgress) return;
+            }
 
-        var hwnd = new WindowInteropHelper(this).Handle;
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (launchInTray)
+            {
+                FlickStartupTrace.StartedHidden();
+                PrepareWindowForBackground();
+                Hide();
+                UpdateBackgroundWorkVisibility();
+            }
+
+            await InitializeRuntimeCoreAsync(hwnd);
+        }
+        catch (Exception error)
+        {
+            HandleRuntimeInitializationError(error);
+        }
+    }
+
+    private async System.Threading.Tasks.Task InitializeRuntimeCoreAsync(IntPtr hwnd)
+    {
         FlickStartupTrace.Step("registering shortcuts");
         _hotkeyManager.Initialize(hwnd);
 
@@ -243,18 +289,15 @@ public partial class MainWindow : Window
         // Setup Tray Icon
         FlickStartupTrace.Step("creating the tray icon");
         SetupSystemTray();
-        // Settings → Features: start only the modules the user turned on.
+        // Settings -> Features: start only the modules the user turned on.
         FlickStartupTrace.Step("starting optional features");
         ApplyFeatureModules();
-
-        // Create the tray icon first, then hide before source discovery. A
-        // background launch should not flash an empty dashboard on screen.
-        if (launchInTray) { FlickStartupTrace.StartedHidden(); PrepareWindowForBackground(); Hide(); }
 
         // Initialize targets
         // Recovered or repaired settings now raise a banner (VM startup checks), not a status line.
         FlickStartupTrace.Step("finding capture sources");
         await _vm.InitializeAsync();
+        if (_isRealClosing || _quitInProgress) return;
 
         FlickStartupTrace.Step("starting background replay");
         await ApplyBackgroundReplayIntentAsync();
@@ -265,6 +308,13 @@ public partial class MainWindow : Window
                 _vm.StatusDetails = startup.Message;
         }
         FlickStartupTrace.Step("ready");
+    }
+
+    private void HandleRuntimeInitializationError(Exception error)
+    {
+        FlickLog.Error("Startup", error);
+        _vm.BannerService.Post(App.RecoveredErrorBannerKey, BannerKind.Danger,
+            "Something went wrong while starting Flick. Check the log for details.", "Open log", FlickLog.Open);
     }
 
     public const string SafeDisplayBannerKey = "safe-display";
@@ -653,7 +703,7 @@ public partial class MainWindow : Window
         {
             // Nonessential overlays must never break capture or file persistence.
             if (_vm.Settings.ShowClipSavedOverlay)
-                _notifyIcon?.ShowBalloonTip(1800, "Clip Saved",
+                _notifyIcon?.ShowBalloonTip(1800, "Clip saved",
                     NotificationWaveRules.DurationText(clip.DurationSeconds),
                     System.Windows.Forms.ToolTipIcon.Info);
         }
@@ -875,6 +925,7 @@ public partial class MainWindow : Window
         if (_quitInProgress || _isRealClosing || _updateInstallInProgress) return;
         Show();
         WindowState = WindowState.Normal;
+        UpdateBackgroundWorkVisibility();
         if (_content == ShellContent.Editor)
         {
             EditorPanel.RestorePosterAfterShow();
@@ -1190,6 +1241,12 @@ public partial class MainWindow : Window
             _settingsPage = null;
             page.CloseRequested -= CloseSettingsPage;
             page.InstallUpdateRequested -= InstallUpdateAsync;
+            page.UninstallRequested -= OnUninstallRequested;
+            page.ShortcutEditingChanged -= OnSettingsShortcutEditingChanged;
+            page.PreviewNotificationRequested -= OnSettingsPreviewNotificationRequested;
+            page.MetersRequested -= OnSettingsMetersRequested;
+            page.RecordingHealthRequested -= OnSettingsRecordingHealthRequested;
+            page.DiagnosticsRequested -= OnSettingsDiagnosticsRequested;
             page.LeavePage(); // Changes are already applied; this only stops scans, downloads and meters.
             if (_meterDemand.Set(MeterDemand.AudioSettings, false)) UpdateMeters();
             _vm.RefreshConnectedFolders();
@@ -1214,7 +1271,7 @@ public partial class MainWindow : Window
         bool mainDisplay = target == null || target.Type == "Monitor" && target.MonitorIndex == 0;
         string? source = _vm.IsAutomaticGameCapture ? _vm.AutomaticGameSourceText : target?.DisplayName;
         ShelfPanel.FirstRunCard.Present(source, mainDisplay && !_vm.IsAutomaticGameCapture, _vm.Settings.SaveReplayHotkey,
-            _vm.Settings.ReplayDurationSeconds, _vm.CanControlReplay);
+            _vm.Settings.ReplayDurationSeconds, _vm.CanControlReplay, _vm.IsCaptureActive);
         _shelf.RefreshFirstRun();
     }
 
@@ -1258,7 +1315,9 @@ public partial class MainWindow : Window
             var item = new MenuItem
             {
                 Header = target.DisplayName, IsCheckable = true, IsChecked = ReferenceEquals(target, _vm.SelectedTarget),
-                IsEnabled = _vm.CanChangeCaptureSource && !_vm.IsAutomaticGameCapture, Tag = target
+                IsEnabled = _vm.CanChangeCaptureSource && !_vm.IsAutomaticGameCapture, Tag = target,
+                ToolTip = string.Equals(target.Type, "Monitor", StringComparison.OrdinalIgnoreCase)
+                    ? "Display capture can include notifications." : null
             };
             item.Click += (_, _) => { if (!ReferenceEquals(_vm.SelectedTarget, target)) _vm.SelectedTarget = target; };
             MenuCaptureSource.Items.Add(item);
@@ -1269,7 +1328,7 @@ public partial class MainWindow : Window
         var refresh = new MenuItem { Header = "Refresh sources" };
         refresh.Click += BtnRefreshTargets_Click;
         MenuCaptureSource.Items.Add(refresh);
-        MenuCaptureSource.ToolTip = "Display capture can include notifications.";
+        MenuCaptureSource.ToolTip = null;
         string preset = RecordingProfiles.Identify(_vm.Settings);
         foreach (var item in MenuQuality.Items.OfType<MenuItem>()) item.IsChecked = Equals(item.Tag, preset);
     }
@@ -1299,8 +1358,20 @@ public partial class MainWindow : Window
     private void UpdateResponsiveTitleBar()
     {
         double width = ActualWidth > 0 ? ActualWidth : Width;
-        TxtBrand.Visibility = width >= 900 ? Visibility.Visible : Visibility.Collapsed;
-        Brand.MinWidth = width >= 900 ? 92 : 0;
+        bool showBrandText = width >= 900;
+        TxtBrand.Visibility = showBrandText ? Visibility.Visible : Visibility.Collapsed;
+        Brand.MinWidth = showBrandText ? 92 : 0;
+        Brand.Margin = showBrandText ? new Thickness(14, 0, 12, 0) : new Thickness(12, 0, 8, 0);
+        if (_shelf.ShowFirstRun)
+        {
+            SearchColumn.MinWidth = 0;
+            SearchColumn.Width = new GridLength(0);
+        }
+        else
+        {
+            SearchColumn.MinWidth = width >= 820 ? 140 : 100;
+            SearchColumn.Width = new GridLength(2, GridUnitType.Star);
+        }
         // RAM/CPU (ShowResourceUsage) is a quiet title-bar caption when there is room,
         // otherwise part of the status pill's tooltip.
         bool roomForStats = width >= 1100 && _vm.ResourceStatsVisible;
@@ -1344,19 +1415,32 @@ public partial class MainWindow : Window
         settings.CloseRequested += CloseSettingsPage;
         settings.InstallUpdateRequested += InstallUpdateAsync;
         settings.UninstallRequested += OnUninstallRequested;
-        settings.ShortcutEditingChanged += editing => _hotkeyManager.IsShortcutEditing = editing;
-        settings.PreviewNotificationRequested += (sound, tone, path) =>
-        {
-            try { _notificationService.Preview(sound, tone, path); } catch { }
-        };
-        settings.MetersRequested += wanted => { if (_meterDemand.Set(MeterDemand.AudioSettings, wanted)) UpdateMeters(); };
-        settings.RecordingHealthRequested += () => BtnRecordingHealth_Click(this, new RoutedEventArgs());
-        settings.DiagnosticsRequested += () => BtnExportDiagnostics_Click(this, new RoutedEventArgs());
+        settings.ShortcutEditingChanged += OnSettingsShortcutEditingChanged;
+        settings.PreviewNotificationRequested += OnSettingsPreviewNotificationRequested;
+        settings.MetersRequested += OnSettingsMetersRequested;
+        settings.RecordingHealthRequested += OnSettingsRecordingHealthRequested;
+        settings.DiagnosticsRequested += OnSettingsDiagnosticsRequested;
         _settingsPage = settings;
         settings.SetWindowVisible(_windowPresent);
         ShowWorkspacePage(settings);
         if (category != null) settings.ShowCategory(category);
     }
+
+    private void OnSettingsShortcutEditingChanged(bool editing) => _hotkeyManager.IsShortcutEditing = editing;
+
+    private void OnSettingsPreviewNotificationRequested(bool sound, string tone, string path)
+    {
+        try { _notificationService.Preview(sound, tone, path); } catch { }
+    }
+
+    private void OnSettingsMetersRequested(bool wanted)
+    {
+        if (_meterDemand.Set(MeterDemand.AudioSettings, wanted)) UpdateMeters();
+    }
+
+    private void OnSettingsRecordingHealthRequested() => BtnRecordingHealth_Click(this, new RoutedEventArgs());
+
+    private void OnSettingsDiagnosticsRequested() => BtnExportDiagnostics_Click(this, new RoutedEventArgs());
 
     /// <summary>What the Settings pages may use: the settings service (the only write path) and the live app.</summary>
     internal Views.Settings.SettingsContext CreateSettingsContext() => new(_vm.SettingsService)
@@ -1542,6 +1626,12 @@ public partial class MainWindow : Window
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.System && e.SystemKey == Key.F4 && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            Close();
+            e.Handled = true;
+            return;
+        }
         if (FlickDialog.IsOpen) return;
         if (e.Key == Key.Escape && RecordingHealthPanel.Visibility == Visibility.Visible)
         {

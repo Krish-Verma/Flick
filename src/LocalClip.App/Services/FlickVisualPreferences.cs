@@ -43,6 +43,7 @@ public sealed class FlickVisualPreferences : IDisposable
             ["Flick.Brush.Raised"] = control,
             ["Flick.Brush.Hover"] = control,
             ["Flick.Brush.Frosted"] = window,
+            ["Flick.Brush.Scrim"] = window,
             ["Flick.Brush.Toast"] = window,
             ["Flick.Brush.TextPrimary"] = windowText,
             ["Flick.Brush.TextSecondary"] = windowText,
@@ -136,7 +137,8 @@ public sealed class FlickVisualPreferences : IDisposable
                     @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
                 return key?.GetValue("EnableTransparency") is not int enabled || enabled != 0;
             }
-            catch (Exception ex) when (ex is UnauthorizedAccessException or System.IO.IOException)
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.IO.IOException
+                or System.Security.SecurityException)
             {
                 return false; // Respect the more conservative opaque fallback.
             }

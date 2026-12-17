@@ -65,10 +65,10 @@ public static class FlickDialog
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 12) };
         DockPanel.SetDock(heading, Dock.Top);
         layout.Children.Add(heading);
-        var panel = new StackPanel();
+        var panel = new StackPanel { Margin = new Thickness(0, 0, 12, 6) };
         panel.Children.Add(new TextBlock { Text = message,
             Style = (Style)main.FindResource("Flick.Text.Control"),
-            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 18) });
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 16) });
         TextBox? input = null;
         if (initial != null)
         {
@@ -106,6 +106,7 @@ public static class FlickDialog
         var scroll = new ScrollViewer { Content = panel,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Margin = new Thickness(0, 0, 0, 12),
             Focusable = false };
         layout.Children.Add(scroll);
         // Opaque: the glass card brush suits cards on the Mica backdrop, but a dialog sits over page

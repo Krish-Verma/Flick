@@ -21,8 +21,61 @@ public partial class StatusPill : UserControl
 {
     private readonly Dictionary<string, (Brush Fill, Brush Stroke)> _tints = new();
     private string _tone = "";
+    private string _lastDetail = "";
+    private string _lastToggleHint = "";
+    private bool _menuOpen;
+    private ContextMenu? _attachedMenu;
 
-    public StatusPill() => InitializeComponent();
+    public StatusPill()
+    {
+        InitializeComponent();
+        Loaded += (_, _) => AttachMenuHandlers(ContextMenu);
+        Unloaded += (_, _) => AttachMenuHandlers(null);
+    }
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+        if (e.Property == ContextMenuProperty && IsLoaded) AttachMenuHandlers(ContextMenu);
+    }
+
+    private void AttachMenuHandlers(ContextMenu? menu)
+    {
+        if (ReferenceEquals(_attachedMenu, menu)) return;
+        if (_attachedMenu != null)
+        {
+            _attachedMenu.Opened -= OnContextMenuOpened;
+            _attachedMenu.Closed -= OnContextMenuClosed;
+        }
+        _attachedMenu = menu;
+        if (_attachedMenu != null)
+        {
+            _attachedMenu.Opened += OnContextMenuOpened;
+            _attachedMenu.Closed += OnContextMenuClosed;
+        }
+    }
+
+    private void OnContextMenuOpened(object sender, RoutedEventArgs e)
+    {
+        _menuOpen = true;
+        ToolTipService.SetIsEnabled(BtnPillToggle, false);
+        ToolTipService.SetIsEnabled(BtnPillMenu, false);
+        ApplyToggleToolTip();
+    }
+
+    private void OnContextMenuClosed(object sender, RoutedEventArgs e)
+    {
+        _menuOpen = false;
+        ToolTipService.SetIsEnabled(BtnPillToggle, true);
+        ToolTipService.SetIsEnabled(BtnPillMenu, true);
+        ApplyToggleToolTip();
+    }
+
+    private void ApplyToggleToolTip()
+    {
+        if (_menuOpen) { BtnPillToggle.ToolTip = null; return; }
+        BtnPillToggle.ToolTip = string.IsNullOrWhiteSpace(_lastDetail) ? _lastToggleHint : _lastDetail + "\n" + _lastToggleHint;
+    }
 
     /// <summary>The pill body was clicked: start or stop replay.</summary>
     public event Action? ToggleRequested;
@@ -40,10 +93,12 @@ public partial class StatusPill : UserControl
         TxtCaptureStatus.Text = text;
         TxtReplayLength.Text = lengthCaption;
         TxtReplayLength.Visibility = string.IsNullOrEmpty(lengthCaption) ? Visibility.Collapsed : Visibility.Visible;
-        BtnPillToggle.ToolTip = string.IsNullOrWhiteSpace(detail) ? toggleHint : detail + "\n" + toggleHint;
+        _lastDetail = detail ?? "";
+        _lastToggleHint = toggleHint ?? "";
+        ApplyToggleToolTip();
         BtnPillToggle.IsEnabled = canToggle;
         AutomationProperties.SetName(BtnPillToggle, text + (string.IsNullOrEmpty(lengthCaption) ? "" : " " + lengthCaption));
-        AutomationProperties.SetHelpText(BtnPillToggle, toggleHint);
+        AutomationProperties.SetHelpText(BtnPillToggle, _lastToggleHint);
         if (tone == _tone) return;
         _tone = tone;
         string key = tone is "Success" or "Warning" or "Danger" ? "Flick.Brush." + tone : "Flick.Brush.TextMuted";
@@ -79,7 +134,7 @@ public partial class StatusPill : UserControl
         _tints.Clear();
         string tone = _tone;
         _tone = "";
-        Present(TxtCaptureStatus.Text, tone, TxtReplayLength.Text, "", "", BtnPillToggle.IsEnabled);
+        Present(TxtCaptureStatus.Text, tone, TxtReplayLength.Text, _lastDetail, _lastToggleHint, BtnPillToggle.IsEnabled);
     }
 
     /// <summary>Shows the game/mic meters (only while replay is on and the window is visible).</summary>

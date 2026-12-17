@@ -461,6 +461,27 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 ? DiagnosticErrorCode.HotkeyConflict : DiagnosticErrorCode.None));
     }
 
+    private DispatcherTimer? _saveStatusResetTimer;
+
+    private void ScheduleSaveStatusReset(Guid sessionId)
+    {
+        if (_pollTimer?.Dispatcher is not { } dispatcher || dispatcher.HasShutdownStarted) return;
+        _saveStatusResetTimer?.Stop();
+        var timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+        {
+            Interval = TimeSpan.FromSeconds(4)
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (_diagnosticsDisposed || _isPreparingToQuit) return;
+            if (_health.ClearSaveOutcome(sessionId)) PublishHealth();
+            if (StatusDetails == "Clip saved") StatusDetails = "";
+        };
+        _saveStatusResetTimer = timer;
+        timer.Start();
+    }
+
     private void PublishHealth()
     {
         PublishCapturePresentation();
@@ -1201,7 +1222,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             _health.ObserveEngine(_healthSession, RecordingEngineState.Stopped);
             _health.ObserveHost(_healthSession, CaptureHostHealth.Exited);
             BufferedDurationText = $"0.0s / {_settings.ReplayDurationSeconds}.0s";
-            if (stopped) StatusDetails = "Capture stopped; native helper exited.";
+            if (stopped) StatusDetails = "";
             else RecordCaptureFailure("forced-stop", "Capture was force-terminated. Check the previous clip before restarting.", false);
             PublishHealth();
         }
@@ -1482,12 +1503,13 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                         _health.RecordValidatedClip(context.Session, saveId, clip.Id, clip.DurationSeconds);
                         _saveContexts.Remove(saveId);
                         RecordDiagnostic(DiagnosticEventKind.SaveValidated);
-                        StatusDetails = "Clip Saved";
+                        StatusDetails = "Clip saved";
+                        ScheduleSaveStatusReset(context.Session);
                         PublishHealth();
                         try { ClipSavedConfirmed?.Invoke(clip); }
                         catch (Exception notificationError)
                         {
-                            StatusDetails = "Clip Saved. A notification could not be shown: " + notificationError.Message;
+                            StatusDetails = "Clip saved. A notification could not be shown: " + notificationError.Message;
                         }
                         _shareService.QueueAutoPrepare(clip);
                         _ = RunPostSaveStorageAsync(clip);

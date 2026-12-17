@@ -19,7 +19,7 @@ internal static partial class Program
             reachedIdle = true;
             frame.Continue = false;
         }));
-        var guard = new DispatcherTimer(DispatcherPriority.Send, dispatcher) { Interval = TimeSpan.FromSeconds(3) };
+        var guard = new DispatcherTimer(DispatcherPriority.Send, dispatcher) { Interval = TimeSpan.FromSeconds(10) };
         guard.Tick += (_, _) => frame.Continue = false;
         guard.Start();
         try { Dispatcher.PushFrame(frame); }

@@ -42,12 +42,22 @@ public partial class SoundQuickPanel : Window
                 UseAeroCaptionButtons = false, CornerRadius = new CornerRadius(0)
             });
         }
+        else AllowsTransparency = true;
         SourceInitialized += (_, _) =>
         {
             if (!(acrylic && FlickBackdropService.TryApplyAcrylic(this)))
             {
-                Background = (Brush)FindResource("Flick.Brush.SurfaceSolid");
-                PanelRoot.BorderBrush = (Brush)FindResource("Flick.Brush.Border");
+                if (!acrylic)
+                {
+                    Background = System.Windows.Media.Brushes.Transparent;
+                    PanelRoot.CornerRadius = (CornerRadius)FindResource("Flick.Radius.Card");
+                }
+                else
+                {
+                    Background = (Brush)FindResource("Flick.Brush.SurfaceSolid");
+                }
+                PanelRoot.Background = (Brush)FindResource("Flick.Brush.SurfaceSolid");
+                PanelRoot.BorderBrush = (Brush)FindResource("Flick.Brush.BorderStrong");
                 PanelRoot.BorderThickness = new Thickness(1);
             }
         };
@@ -92,11 +102,14 @@ public partial class SoundQuickPanel : Window
     private void PlaceNearTray()
     {
         var area = SystemParameters.WorkArea;
+        MaxHeight = Math.Max(260, Math.Min(640, area.Height - 24));
         double screenHeight = SystemParameters.PrimaryScreenHeight;
         double screenWidth = SystemParameters.PrimaryScreenWidth;
         const double gap = 12;
-        Left = area.Left > 0 && area.Right >= screenWidth ? area.Left + gap : area.Right - ActualWidth - gap;
-        Top = area.Top > 0 && area.Bottom >= screenHeight ? area.Top + gap : area.Bottom - ActualHeight - gap;
+        double left = area.Left > 0 && area.Right >= screenWidth ? area.Left + gap : area.Right - ActualWidth - gap;
+        double top = area.Top > 0 && area.Bottom >= screenHeight ? area.Top + gap : area.Bottom - ActualHeight - gap;
+        Left = Math.Max(area.Left + gap, Math.Min(left, area.Right - ActualWidth - gap));
+        Top = Math.Max(area.Top + gap, Math.Min(top, area.Bottom - ActualHeight - gap));
     }
 
     private void OnSnapshot()
@@ -168,8 +181,9 @@ public partial class SoundQuickPanel : Window
         string iconKey, string noun, LatestValueSender sender)
     {
         slider.IsEnabled = mute.IsEnabled = level != null;
-        if (level is not { } value) { text.Text = ""; return; }
+        if (level is not { } value) { slider.Opacity = 0.55; text.Text = ""; return; }
         if (!sender.IsSending) slider.Value = SoundDeviceModel.Percent(value.Volume);
+        slider.Opacity = value.Muted ? 0.55 : 1;
         text.Text = value.Muted ? "Muted" : SoundDeviceModel.Percent(value.Volume) + "%";
         icon.Content = FindResource(value.Muted ? "Flick.Icon.Geometry.Mute" : iconKey);
         System.Windows.Automation.AutomationProperties.SetName(mute, (value.Muted ? "Unmute " : "Mute ") + noun);
@@ -242,9 +256,17 @@ public partial class SoundQuickPanel : Window
             for (int i = 0; i < rows.Count; i++)
             {
                 rows[i].Tag = apps[i];
-                if (rows[i].Children[1] is Slider slider && !slider.IsMouseCaptureWithin && !slider.IsKeyboardFocusWithin)
-                    slider.Value = SoundDeviceModel.Percent(apps[i].Volume);
-                rows[i].Children[0].Opacity = apps[i].Muted ? 0.6 : 1;
+                if (rows[i].Children[0] is TextBlock title)
+                {
+                    title.Text = apps[i].Name;
+                    title.Opacity = apps[i].Muted ? 0.6 : 1;
+                }
+                if (rows[i].Children[1] is Slider slider)
+                {
+                    if (!slider.IsMouseCaptureWithin && !slider.IsKeyboardFocusWithin)
+                        slider.Value = SoundDeviceModel.Percent(apps[i].Volume);
+                    slider.Opacity = apps[i].Muted ? 0.55 : 1;
+                }
             }
             return;
         }
@@ -264,9 +286,10 @@ public partial class SoundQuickPanel : Window
             {
                 Style = (Style)FindResource("Flick.Slider"), Minimum = 0, Maximum = 100, Value = SoundDeviceModel.Percent(app.Volume),
                 VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), Tag = app,
+                Opacity = app.Muted ? 0.55 : 1,
             };
             System.Windows.Automation.AutomationProperties.SetName(slider, app.Name + " volume");
-            var sender = new LatestValueSender(value => _module.SetAppVolumeAsync(app, value));
+            var sender = new LatestValueSender(value => _module.SetAppVolumeAsync((grid.Tag as AudioAppSession) ?? app, value));
             slider.ValueChanged += (_, e) => { if (!_presenting) sender.Post((float)(e.NewValue / 100d)); };
             Grid.SetColumn(slider, 1);
             grid.Children.Add(name);
