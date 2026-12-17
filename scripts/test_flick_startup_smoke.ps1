@@ -35,6 +35,26 @@ Add-Type -Namespace Native -Name User32 -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdc, uint flags);
 [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+public static IntPtr FindProcessWindow(int targetPid)
+{
+    IntPtr visible = IntPtr.Zero;
+    IntPtr fallback = IntPtr.Zero;
+    EnumWindows((hWnd, lParam) =>
+    {
+        uint pid;
+        GetWindowThreadProcessId(hWnd, out pid);
+        if (pid == (uint)targetPid)
+        {
+            if (IsWindowVisible(hWnd)) { visible = hWnd; return false; }
+            if (fallback == IntPtr.Zero) fallback = hWnd;
+        }
+        return true;
+    }, IntPtr.Zero);
+    return visible != IntPtr.Zero ? visible : fallback;
+}
 public struct RECT { public int Left, Top, Right, Bottom; }
 '@
 try { [void][Native.User32]::SetProcessDpiAwarenessContext([IntPtr](-4)) } catch {}
@@ -91,8 +111,11 @@ for ($i = 0; $i -lt $ObserveSeconds; $i++) {
     $process.Refresh()
     $hwnd = $process.MainWindowHandle
     if ($hwnd -eq [IntPtr]::Zero) {
-        # A hidden (tray) window has no MainWindowHandle; find it by title anyway.
+        # A hidden (tray) window has no MainWindowHandle; find it by title or process ID.
         $hwnd = [Native.User32]::FindWindow($null, 'Flick')
+        if ($hwnd -eq [IntPtr]::Zero) {
+            $hwnd = [Native.User32]::FindProcessWindow($process.Id)
+        }
     }
     $ok = $false; $hung = $null
     if ($hwnd -ne [IntPtr]::Zero) {
@@ -143,14 +166,19 @@ if ($process -and -not $process.HasExited -and $lastHwnd -ne [IntPtr]::Zero) {
     } catch { Write-Host "[$Label] UI Automation failed: $($_.Exception.Message)" }
     Write-Host "[$Label] UI Automation descendants: $uiaCount"
     $last = $samples[$samples.Count - 1]
+    $anyVisible = @($samples | Where-Object { $_.visible }).Count -gt 0
     if ($ExpectHidden) {
-        $verdict = if (-not $last.responds) { 'HUNG' } elseif ($last.visible) { 'VISIBLE-WHEN-HIDDEN' } else { 'OK' }
+        $verdict = if ($anyVisible) { 'VISIBLE-WHEN-HIDDEN' } elseif (-not $last.responds) { 'HUNG' } else { 'OK' }
     }
     else {
         $verdict = if (-not $last.responds) { 'HUNG' } elseif (-not $last.visible) { 'HIDDEN' } elseif ($colours.Count -lt 8 -or $uiaCount -lt 10) { 'BLANK' } else { 'OK' }
     }
 }
 elseif (-not $process -or $process.HasExited) { $verdict = 'EXITED' }
+elseif ($ExpectHidden) {
+    $anyVisible = @($samples | Where-Object { $_.visible }).Count -gt 0
+    $verdict = if ($anyVisible) { 'VISIBLE-WHEN-HIDDEN' } else { 'OK' }
+}
 else { $verdict = 'NO-WINDOW' }
 $logFile = Join-Path $env:LOCALAPPDATA 'LocalClip\logs\flick.log'
 $logText = if (Test-Path $logFile) { Get-Content $logFile -Raw } else { '' }

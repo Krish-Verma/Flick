@@ -85,7 +85,9 @@ internal static class Preview5RegressionAssertions
             var settings = AppSettings.CreateDefault();
             settings.AutoStartReplayForGames = false;
             settings.GameDetectionEnabled = false;
-            using var vm = new MainViewModel(settings, root);
+            var ctor = typeof(MainViewModel).GetConstructor(Hidden, null, [typeof(AppSettings), typeof(string)], null)
+                ?? throw new InvalidOperationException("Owned MainViewModel(AppSettings, metadataDirectory) constructor is missing.");
+            using var vm = (MainViewModel)ctor.Invoke([settings, root]);
             Assert.False(vm.BackgroundReplayEnabled);
             Assert.False(vm.IsAutomaticReplayPaused);
 
