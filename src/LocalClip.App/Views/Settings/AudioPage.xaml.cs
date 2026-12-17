@@ -226,7 +226,7 @@ public partial class AudioPage : SettingsPage
             _outputs = found.Outputs;
             _inputs = found.Inputs;
             Reload();
-            RowAudioDevices.Help = $"{_outputs.Count} outputs · {_inputs.Count} microphones";
+            RowAudioDevices.Help = $"{_outputs.Count} {(_outputs.Count == 1 ? "output" : "outputs")} · {_inputs.Count} {(_inputs.Count == 1 ? "microphone" : "microphones")}";
         }
         catch (Exception)
         {

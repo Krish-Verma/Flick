@@ -17,7 +17,7 @@ on:
     inputs:
       release:
         description: 'Published release tag to smoke-test'
-        default: 'v1.1.0-preview.3'
+        default: 'v1.1.0-preview.5'
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [normal, features, safe-display, tray-open]
+        scenario: [normal, features, safe-display, tray-only, tray-open]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -58,6 +58,10 @@ jobs:
               & $smoke @common -ExpectUiText 'safe display' -ExpectLogText 'display safe (the last start never drew)', 'First frame after'
               if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'The pending marker was not cleared after the first frame' }
               if (-not (Test-Path (Join-Path $profile 'display-safe-mode'))) { throw 'Safe display did not stay on' }
+            }
+            'tray-only' {
+              & $smoke @common -ExpectHidden -ObserveSeconds 15 -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true,"StartMinimizedToTray":true}' -ExpectLogText 'display normal'
+              if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'A hidden tray launch left the pending marker behind' }
             }
             'tray-open' {
               & $smoke @common -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true}' -ExpectLogText 'display normal'
@@ -87,7 +91,7 @@ jobs:
         scenario: [fresh, upgrade, features, tray-open, startup-open]
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE: ${{ github.event.inputs.release || 'v1.1.0-preview.3' }}
+      RELEASE: ${{ github.event.inputs.release || 'v1.1.0-preview.5' }}
     steps:
       - uses: actions/checkout@v4
       - name: Install diagnostics tool
@@ -121,7 +125,11 @@ jobs:
               Get-Process Flick -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Seconds 3
               switch ('${{ matrix.scenario }}') {
                 'features' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -SettingsPatch $features }
-                'tray-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
+                'tray-only' {
+              & $smoke @common -ExpectHidden -ObserveSeconds 15 -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true,"StartMinimizedToTray":true}' -ExpectLogText 'display normal'
+              if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'A hidden tray launch left the pending marker behind' }
+            }
+            'tray-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
                     -SettingsPatch '{"HasCompletedFirstRun":true,"StartMinimizedToTray":true,"SoundModuleEnabled":true,"GamingModeEnabled":true}' }
                 'startup-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
                     -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true,"StartWithWindows":true}' }

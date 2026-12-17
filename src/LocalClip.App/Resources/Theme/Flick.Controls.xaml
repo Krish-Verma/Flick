@@ -305,6 +305,8 @@
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextMuted}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
+                            <Setter TargetName="ToggleTrack" Property="Background" Value="{DynamicResource Flick.Brush.ControlFill}"/>
+                            <Setter TargetName="ToggleTrack" Property="BorderBrush" Value="{DynamicResource Flick.Brush.Stroke}"/>
                             <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource Flick.Brush.TextMuted}"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -428,6 +430,8 @@
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsEnabled" Value="False">
                             <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextMuted}"/>
+                            <Setter TargetName="Pill" Property="Background" Value="{DynamicResource Flick.Brush.TrackFill}"/>
+                            <Setter TargetName="Pill" Property="BorderBrush" Value="{DynamicResource Flick.Brush.Stroke}"/>
                             <Setter Property="Cursor" Value="Arrow"/>
                         </Trigger>
                     </ControlTemplate.Triggers>
@@ -440,6 +444,13 @@
                 <Setter Property="BorderBrush" Value="{DynamicResource Flick.Brush.AccentStroke}"/>
                 <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextOnSelected}"/>
             </Trigger>
+            <MultiTrigger>
+                <MultiTrigger.Conditions>
+                    <Condition Property="IsChecked" Value="True"/>
+                    <Condition Property="IsEnabled" Value="False"/>
+                </MultiTrigger.Conditions>
+                <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.TextMuted}"/>
+            </MultiTrigger>
         </Style.Triggers>
     </Style>
 
@@ -1218,7 +1229,7 @@
         <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Text}"/>
         <Setter Property="FontSize" Value="{StaticResource Flick.Font.Dense}"/>
         <Setter Property="Cursor" Value="Hand"/>
-        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Padding" Value="8,4"/>
         <Setter Property="Margin" Value="0,0,0,4"/>
         <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
         <Setter Property="FocusVisualStyle" Value="{StaticResource Flick.FocusVisual}"/>
@@ -1232,7 +1243,7 @@
                             CornerRadius="{StaticResource Flick.Radius.Control}">
                         <Grid>
                             <Border x:Name="PART_FlickHoverSurface" Background="White" Opacity="0" IsHitTestVisible="False" CornerRadius="{StaticResource Flick.Radius.Inner}"/>
-                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                            <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
                         </Grid>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -1311,8 +1322,8 @@
                                            Style="{StaticResource Flick.Text.BodyStrong}" TextWrapping="Wrap"/>
                                 <!-- One help line: trimmed with an ellipsis, the full text in a tooltip. -->
                                 <TextBlock x:Name="HelpText" Text="{TemplateBinding Help}" Margin="0,2,0,0"
-                                           Style="{StaticResource Flick.Text.Caption}" TextWrapping="NoWrap"
-                                           TextTrimming="CharacterEllipsis" ToolTip="{TemplateBinding Help}"/>
+                                           Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap"
+                                           ToolTip="{TemplateBinding Help}"/>
                                 <TextBlock x:Name="ErrorText" Text="{TemplateBinding Error}" Margin="0,2,0,0" Visibility="Collapsed"
                                            Style="{StaticResource Flick.Text.Caption}" TextWrapping="Wrap"
                                            Foreground="{DynamicResource Flick.Brush.Danger}"

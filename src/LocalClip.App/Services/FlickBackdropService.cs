@@ -44,15 +44,21 @@ public static class FlickBackdropService
         try
         {
             int darkMode = 1;
-            int bg = ResourceColorRef(window, "Flick.Color.Surface", 21, 22, 34);
+            bool hasWindowChrome = System.Windows.Shell.WindowChrome.GetWindowChrome(window) != null;
+            int bg = hasWindowChrome
+                ? unchecked((int)0xFFFFFFFE) // DWMWA_COLOR_NONE: let WindowChrome + Mica draw without an opaque DWM caption bar or native glyphs.
+                : ResourceColorRef(window, "Flick.Color.Surface", 21, 22, 34);
             int fg = ResourceColorRef(window, "Flick.Color.TextPrimary", 242, 239, 249);
             int edge = ResourceColorRef(window, "Flick.Color.Divider", 37, 35, 50);
             bool dark = DwmSetWindowAttribute(
                 hwnd, DwmwaUseImmersiveDarkMode, ref darkMode, sizeof(int)) >= 0;
             bool caption = DwmSetWindowAttribute(
                 hwnd, DwmwaCaptionColor, ref bg, sizeof(int)) >= 0;
-            _ = DwmSetWindowAttribute(
-                hwnd, DwmwaTextColor, ref fg, sizeof(int));
+            if (!hasWindowChrome)
+            {
+                _ = DwmSetWindowAttribute(
+                    hwnd, DwmwaTextColor, ref fg, sizeof(int));
+            }
             _ = DwmSetWindowAttribute(
                 hwnd, DwmwaBorderColor, ref edge, sizeof(int));
             return dark && caption;

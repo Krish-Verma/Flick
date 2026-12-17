@@ -171,4 +171,19 @@ public sealed class SettingsRecoveryTests
         }
         finally { try { File.Delete(path); } catch { } }
     }
+
+    [Fact]
+    public void FirstRunWithUnwritablePathFailsSoftWithLoadWarning()
+    {
+        string blockerFile = Path.Combine(Path.GetTempPath(), "flick-blocker-" + Guid.NewGuid().ToString("N"));
+        File.WriteAllText(blockerFile, "not a directory");
+        string unwritablePath = Path.Combine(blockerFile, "settings.json");
+        try
+        {
+            var loaded = AppSettings.Load(unwritablePath);
+            Assert.False(string.IsNullOrWhiteSpace(loaded.LoadWarning));
+            Assert.Equal(30, loaded.ReplayDurationSeconds);
+        }
+        finally { try { File.Delete(blockerFile); } catch { } }
+    }
 }

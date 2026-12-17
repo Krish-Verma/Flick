@@ -83,14 +83,31 @@ public sealed class ClipStorage
         string? metadataDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        string root = metadataDirectory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalClip");
-        Directory.CreateDirectory(root);
+        string root = metadataDirectory ?? AppSettings.ResolveLocalDataDirectory();
+        try
+        {
+            Directory.CreateDirectory(root);
+            _thumbnailsDir = Path.Combine(root, "Thumbnails");
+            Directory.CreateDirectory(_thumbnailsDir);
+        }
+        catch (Exception ex) when (metadataDirectory == null && ex is IOException or UnauthorizedAccessException
+            or NotSupportedException or ArgumentException)
+        {
+            root = Path.Combine(Path.GetTempPath(), "LocalClip");
+            _thumbnailsDir = Path.Combine(root, "Thumbnails");
+            try
+            {
+                Directory.CreateDirectory(root);
+                Directory.CreateDirectory(_thumbnailsDir);
+            }
+            catch (Exception fallbackEx) when (fallbackEx is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                LastLoadWarning = "Clip library directory could not be initialized: " + fallbackEx.Message;
+            }
+        }
         _metadataFile = Path.Combine(root, "clips_index.json");
         _sourcesFile = Path.Combine(root, "connected_sources.json");
         _root = root;
-        _thumbnailsDir = Path.Combine(root, "Thumbnails");
-        Directory.CreateDirectory(_thumbnailsDir);
         _prober = prober ?? new MediaProber();
         LoadIndex();
         LoadSources();

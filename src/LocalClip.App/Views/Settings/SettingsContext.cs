@@ -114,6 +114,7 @@ public sealed class SettingsContext
 
     /// <summary>Library games from the view model's clips (exe file name and game name).</summary>
     public static IEnumerable<(string Exe, string Name)> GamesOf(IEnumerable<ClipMetadata> clips) =>
-        clips.Where(clip => !string.IsNullOrWhiteSpace(clip.GameExe) && !string.IsNullOrWhiteSpace(clip.GameName))
+        clips.Where(clip => !string.IsNullOrWhiteSpace(clip.GameExe) && !string.IsNullOrWhiteSpace(clip.GameName)
+                && !LocalClip.Core.GameDetection.DetectedGames.IsSelfExecutable(clip.GameExe))
             .Select(clip => (clip.GameExe, clip.GameName));
 }

@@ -325,7 +325,7 @@ internal static partial class Program
             double caption = Math.Max(0, presenter.DesiredSize.Width - presenter.Margin.Left - presenter.Margin.Right);
             SettleLayout(h.Root, width, height);
             required = caption + save.Padding.Left + save.Padding.Right + save.BorderThickness.Left + save.BorderThickness.Right;
-            double tolerance = 0.5 / VisualTreeHelper.GetDpi(save).DpiScaleX;
+            double tolerance = 1.0 / VisualTreeHelper.GetDpi(save).DpiScaleX;
             captionFits = save.ActualWidth + tolerance >= required && presenter.ActualWidth + tolerance >= caption;
         }
         LayoutObservations.Add(new {

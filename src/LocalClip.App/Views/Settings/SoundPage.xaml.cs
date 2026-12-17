@@ -65,7 +65,11 @@ public partial class SoundPage : SettingsPage
         for (int i = 2; i < PageRoot.Children.Count; i++)
         {
             var child = PageRoot.Children[i];
-            if (ReferenceEquals(child, BtnRestoreDefaults)) continue;
+            if (ReferenceEquals(child, BtnRestoreDefaults))
+            {
+                child.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+                continue;
+            }
             bool offPart = ReferenceEquals(child, OffHeading) || ReferenceEquals(child, OffCard);
             child.Visibility = offPart != on ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -102,6 +106,7 @@ public partial class SoundPage : SettingsPage
         _module.Changed -= OnModuleSnapshot;
         _module.RemoveViewer(ViewerKey);
         _module = null;
+        _appVolume.Clear();
     }
 
     private void OnModuleSnapshot()
@@ -235,6 +240,10 @@ public partial class SoundPage : SettingsPage
 
     private void PresentApps(SoundSnapshot snapshot)
     {
+        var activeKeys = snapshot.Apps.Select(app => app.IsSystemSounds ? -1 : app.ProcessId).ToHashSet();
+        foreach (int staleKey in _appVolume.Keys.Where(key => !activeKeys.Contains(key)).ToList())
+            _appVolume.Remove(staleKey);
+
         // Same apps as on screen: update levels in place, so a slider being dragged isn't replaced.
         var rows = AppsList.Children.OfType<SettingRow>().Where(row => row.Content is StackPanel).ToList();
         if (rows.Count == snapshot.Apps.Count && rows.Count > 0 &&
@@ -265,7 +274,8 @@ public partial class SoundPage : SettingsPage
             var slider = new Slider
             {
                 Style = (Style)FindResource("Flick.Slider"), Width = 200, Minimum = 0, Maximum = 100,
-                Value = SoundDeviceModel.Percent(app.Volume), VerticalAlignment = VerticalAlignment.Center, Tag = app
+                Value = SoundDeviceModel.Percent(app.Volume), VerticalAlignment = VerticalAlignment.Center,
+                Tag = app, Opacity = app.Muted ? 0.55 : 1
             };
             AutomationPropertiesHelper.SetName(slider, app.Name + " volume");
             slider.ValueChanged += AppVolume_ValueChanged;
@@ -283,6 +293,7 @@ public partial class SoundPage : SettingsPage
         if (row.Content is not StackPanel { Children: [Button mute, Slider slider] }) return;
         mute.Tag = app;
         slider.Tag = app;
+        slider.Opacity = app.Muted ? 0.55 : 1;
         ((ContentControl)mute.Content).Content = FindResource(app.Muted ? "Flick.Icon.Geometry.Mute" : "Flick.Icon.Geometry.Speaker");
         AutomationPropertiesHelper.SetName(mute, (app.Muted ? "Unmute " : "Mute ") + app.Name);
         bool interacting = slider.IsMouseCaptureWithin || slider.IsKeyboardFocusWithin;

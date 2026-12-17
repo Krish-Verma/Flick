@@ -1,6 +1,15 @@
-# Flick 1.1 Preview 4 — UNSIGNED SOUND & GAMING PREVIEW
+# Flick 1.1 Preview 5 — UNSIGNED SOUND & GAMING PREVIEW
 
-Flick 1.1.0 Preview 4 fixes a window that could open as a blank grey screen. Everything else from Preview 3 is unchanged.
+Flick 1.1.0 Preview 5 fixes Windows startup, tray-launch, Windows 11 Mica titlebar compositing, high-DPI display reporting, and verified UI layout issues:
+- Launches minimized-to-tray sessions cleanly without showing or flashing an empty window while preserving second-instance activation, global hotkeys, first-run folder/registry fallbacks, and an explicit startup error dialog if initialization fails.
+- Clears DWM's native caption paint behind Flick's WindowChrome glass frame on Windows 11 so custom titlebar buttons never double up or leave a 32 px seam under Mica.
+- Enables PerMonitorV2 DPI awareness in both Flick and the native capture host so capture sources report physical screen resolution cleanly.
+- Fixes cross-thread SpriteService filmstrip strip caching, keeps the editor poster visible until video playback opens with bounded fallback for unplayable MKVs, excludes Flick's own executables from Detected Games, and corrects stopped/saved replay status state.
+- Resolves layout clipping, tooltip collisions, modal backdrop bleed, disabled control contrast, Audio/Sound/Settings responsive layout glitches, and toast acrylic fallbacks.
+
+### Earlier in Preview 4
+
+Flick 1.1.0 Preview 4 fixed a window that could open as a blank grey screen. Everything else from Preview 3 remained unchanged.
 
 - **The window draws first.** Flick now paints its window before it registers shortcuts, adds the tray icon, loads optional features and looks for capture sources, so none of those can leave the window blank while they run.
 - **Safe display.** If Flick's window ever fails to draw, the next start uses software rendering and a solid background instead of the Windows 11 glass effect. A banner tells you, with a **Use normal display** button to switch back. Starting Flick with `--safe-display` does the same for one session.

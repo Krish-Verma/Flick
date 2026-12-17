@@ -36,8 +36,12 @@
                     <TextBlock x:Name="TxtGamingState" Style="{StaticResource Flick.Text.Caption}" VerticalAlignment="Center"/>
                 </components:SettingRow>
                 <components:SettingRow x:Name="RowSoundStatus" Title="Sound &amp; Bluetooth" Help="">
-                    <Button x:Name="BtnOpenSound" Content="Open Sound" Style="{StaticResource Flick.Button.Subtle}"
-                            Click="OpenSound_Click"/>
+                    <Grid>
+                        <Button x:Name="BtnOpenSound" Content="Open Sound" Style="{StaticResource Flick.Button.Subtle}"
+                                Click="OpenSound_Click"/>
+                        <TextBlock x:Name="TxtSoundState" Text="Off" Style="{StaticResource Flick.Text.Caption}"
+                                   VerticalAlignment="Center" HorizontalAlignment="Right" Visibility="Collapsed"/>
+                    </Grid>
                 </components:SettingRow>
             </components:SettingsCardPanel>
         </Border>

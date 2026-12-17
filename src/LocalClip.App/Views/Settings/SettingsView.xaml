@@ -15,7 +15,7 @@
     </UserControl.Resources>
     <Grid>
         <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="220"/>
+            <ColumnDefinition x:Name="NavColumn" Width="220"/>
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
@@ -102,7 +102,7 @@
                       VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
             <!-- Every page fills the content column up to 680 and stays left-aligned. A left-aligned
                  ContentControl with only MaxWidth would size each card to its content instead. -->
-            <Grid Margin="40,28,40,40">
+            <Grid x:Name="SettingsContentGrid" Margin="40,28,40,40">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" MaxWidth="680"/>
                     <ColumnDefinition Width="0"/>

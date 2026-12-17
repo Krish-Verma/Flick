@@ -49,11 +49,11 @@
                             </ComboBox>
                         </components:SettingRow>
                         <components:SettingRow x:Name="RowGameAudio" Title="Game app" Help="Recorded on the game track in separate app audio.">
-                            <ComboBox x:Name="CmbGameAudio" Style="{StaticResource Flick.ComboBox}" Width="220"
+                            <ComboBox x:Name="CmbGameAudio" Style="{StaticResource Flick.ComboBox}" Width="260"
                                       DisplayMemberPath="Label" SelectionChanged="AppSource_SelectionChanged"/>
                         </components:SettingRow>
                         <components:SettingRow x:Name="RowVoiceAudio" Title="Voice app" Help="Recorded on its own voice track.">
-                            <ComboBox x:Name="CmbVoiceAudio" Style="{StaticResource Flick.ComboBox}" Width="220"
+                            <ComboBox x:Name="CmbVoiceAudio" Style="{StaticResource Flick.ComboBox}" Width="260"
                                       DisplayMemberPath="Label" SelectionChanged="AppSource_SelectionChanged"/>
                         </components:SettingRow>
                         <components:SettingRow x:Name="RowAudioSources" Title="Running apps" Help="Refresh after an app restarts.">
@@ -61,7 +61,7 @@
                         </components:SettingRow>
                         <components:SettingRow x:Name="RowSystemDevice" Title="Playback device"
                                                Help="Recorded in system audio mode. Your Windows output doesn't change.">
-                            <ComboBox x:Name="CmbSystemAudioDevice" Style="{StaticResource Flick.ComboBox}" Width="220"
+                            <ComboBox x:Name="CmbSystemAudioDevice" Style="{StaticResource Flick.ComboBox}" Width="260"
                                       DisplayMemberPath="Label" SelectionChanged="SystemDevice_SelectionChanged"/>
                         </components:SettingRow>
                     </StackPanel>
@@ -78,7 +78,7 @@
                               Checked="Microphone_Changed" Unchecked="Microphone_Changed"/>
                 </components:SettingRow>
                 <components:SettingRow x:Name="RowMicrophoneDevice" Title="Microphone device" Help="Windows default follows your system setting.">
-                    <ComboBox x:Name="CmbMicrophoneDevice" Style="{StaticResource Flick.ComboBox}" Width="220"
+                    <ComboBox x:Name="CmbMicrophoneDevice" Style="{StaticResource Flick.ComboBox}" Width="260"
                               DisplayMemberPath="Label" SelectionChanged="MicrophoneDevice_SelectionChanged"/>
                 </components:SettingRow>
                 <components:SettingRow x:Name="RowAudioDevices" Title="Audio devices" Help="Refresh to find connected devices.">

@@ -59,10 +59,23 @@ public static class DetectedGames
         (ignored ?? []).Select(ExecutableName).Where(name => name.Length > 0 && name.Length <= 260 && !name.Any(char.IsControl))
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxIgnored).ToList();
 
+    /// <summary>True when an executable belongs to Flick itself and must never appear as a detected game.</summary>
+    public static bool IsSelfExecutable(string? pathOrName)
+    {
+        string exe = ExecutableName(pathOrName);
+        if (exe.Length == 0) return false;
+        if (string.Equals(exe, "Flick.exe", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(exe, "LocalClip.App.exe", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(exe, "LocalClip.CaptureHost.exe", StringComparison.OrdinalIgnoreCase))
+            return true;
+        string currentExe = ExecutableName(Environment.ProcessPath);
+        return currentExe.Length > 0 && string.Equals(exe, currentExe, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Load clamp: complete entries only, one per executable, newest first, at most <see cref="MaxHistory"/>.</summary>
     public static List<DetectedGame> CleanHistory(IEnumerable<DetectedGame?>? history) =>
         (history ?? []).Where(game => game != null && !string.IsNullOrWhiteSpace(game.Name) &&
-                ExecutableName(game.ExecutableName).Length > 0)
+                ExecutableName(game.ExecutableName).Length > 0 && !IsSelfExecutable(game.ExecutableName))
             .Select(game => game! with { ExecutableName = ExecutableName(game.ExecutableName), Name = game.Name.Trim() })
             .OrderByDescending(game => game.LastSeenUtc)
             .DistinctBy(game => game.ExecutableName, StringComparer.OrdinalIgnoreCase)
@@ -78,7 +91,7 @@ public static class DetectedGames
         ArgumentNullException.ThrowIfNull(game);
         if (game.Source == GameRecognitionSource.ApprovedProfile || string.IsNullOrWhiteSpace(game.Name)) return null;
         string exe = ExecutableName(game.ExecutablePath);
-        if (exe.Length == 0) return null;
+        if (exe.Length == 0 || IsSelfExecutable(exe)) return null;
         var current = CleanHistory(history);
         var existing = current.FirstOrDefault(entry => string.Equals(entry.ExecutableName, exe, StringComparison.OrdinalIgnoreCase));
         string name = game.Name.Trim();
@@ -110,7 +123,7 @@ public static class DetectedGames
         foreach (var (rawExe, rawName) in library ?? [])
         {
             string exe = ExecutableName(rawExe), name = (rawName ?? "").Trim();
-            if (exe.Length == 0 || name.Length == 0 || rows.ContainsKey(exe)) continue;
+            if (exe.Length == 0 || name.Length == 0 || IsSelfExecutable(exe) || rows.ContainsKey(exe)) continue;
             rows[exe] = new(name, exe, "", IsIgnored(exe, ignored), HasOverride(exe), true);
         }
         return rows.Values.OrderBy(row => row.Name, StringComparer.CurrentCultureIgnoreCase)

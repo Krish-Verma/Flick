@@ -15,6 +15,8 @@
     <Color x:Key="Flick.Color.Surface">#FF16121F</Color>
     <!-- 72% surface, for panels that sit over a Mica-backed window. -->
     <Color x:Key="Flick.Color.SurfaceGlass">#B816121F</Color>
+    <!-- 86% Canvas for modal backdrops so page text underneath never bleeds through. -->
+    <Color x:Key="Flick.Color.Scrim">#DB0D0A14</Color>
     <Color x:Key="Flick.Color.Raised">#FF221B2E</Color>
     <Color x:Key="Flick.Color.Hover">#FF2C2339</Color>
     <Color x:Key="Flick.Color.Pressed">#FF352A44</Color>
@@ -188,6 +190,7 @@
     <Color x:Key="Flick.Color.Indigo">#FF5A27D9</Color>
 
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Frosted" Color="{StaticResource Flick.Color.SurfaceGlass}"/>
+    <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.Scrim" Color="{StaticResource Flick.Color.Scrim}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextPrimary" Color="{StaticResource Flick.Color.Text1}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextSecondary" Color="{StaticResource Flick.Color.Text2}"/>
     <SolidColorBrush po:Freeze="True" x:Key="Flick.Brush.TextMuted" Color="{StaticResource Flick.Color.Text3}"/>

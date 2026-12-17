@@ -32,6 +32,7 @@ public partial class FeaturesPage : SettingsPage
             ? "On. Left-click Flick's tray icon for the quick panel."
             : "Off. Nothing is loaded and no devices are watched.";
         BtnOpenSound.Visibility = S.SoundModuleEnabled ? Visibility.Visible : Visibility.Collapsed;
+        TxtSoundState.Visibility = S.SoundModuleEnabled ? Visibility.Collapsed : Visibility.Visible;
         RowSoundModule.Error = "";
         RowGamingMode.Error = "";
     }

@@ -25,7 +25,8 @@ public partial class FirstRunCard : UserControl
     public bool AutoStartForGames => ChkAutoStartReplay.IsChecked == true;
 
     /// <summary>Shows the current source, save shortcut and replay length.</summary>
-    public void Present(string? sourceName, bool isMainDisplay, string saveChord, int replaySeconds, bool canStart)
+    public void Present(string? sourceName, bool isMainDisplay, string saveChord, int replaySeconds, bool canStart,
+        bool replayActive = false)
     {
         bool hasSource = !string.IsNullOrWhiteSpace(sourceName);
         TxtSourceTitle.Text = !hasSource ? "Pick what to record" : isMainDisplay ? "Record your main display" : "Record " + sourceName;
@@ -37,7 +38,9 @@ public partial class FirstRunCard : UserControl
         SaveChordKeys.ItemsSource = (saveChord ?? "").Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToArray();
         System.Windows.Automation.AutomationProperties.SetName(SaveChordKeys, "Save shortcut " + saveChord);
         TxtLede.Text = ShellPresentation.FirstRunLede(replaySeconds);
-        BtnFirstRunStart.IsEnabled = canStart;
+        BtnFirstRunStart.Content = replayActive ? "Finish setup" : "Start replay";
+        BtnFirstRunStart.ToolTip = replayActive ? "Replay is already running. Save setup and open your library." : null;
+        BtnFirstRunStart.IsEnabled = replayActive || canStart;
     }
 
     private static System.Windows.Media.Brush Frozen(System.Windows.Media.Color color, double opacity)

@@ -199,6 +199,30 @@ public sealed class GameDetectionTests
         Assert.NotSame(manual.ApprovedGameProfiles, plan.Settings.ApprovedGameProfiles);
     }
 
+    [Fact]
+    public void SelfExecutablesAreExcludedFromDetectedGamesHistoryAndRows()
+    {
+        Assert.True(DetectedGames.IsSelfExecutable("Flick.exe"));
+        Assert.True(DetectedGames.IsSelfExecutable(@"C:\Users\Test\AppData\Local\Programs\Flick\LocalClip.App.exe"));
+        Assert.True(DetectedGames.IsSelfExecutable("LocalClip.CaptureHost.exe"));
+        Assert.False(DetectedGames.IsSelfExecutable("Valorant.exe"));
+
+        var utc = DateTime.UtcNow;
+        Assert.Null(DetectedGames.Record([], new RecognizedGame("Flick", @"C:\Apps\Flick\Flick.exe", GameRecognitionSource.KnownTitle), utc));
+        Assert.Null(DetectedGames.Record([], new RecognizedGame("Capture", @"C:\Apps\Flick\LocalClip.CaptureHost.exe", GameRecognitionSource.LauncherLibrary), utc));
+
+        var cleaned = DetectedGames.CleanHistory([
+            new DetectedGame { Name = "Flick", ExecutableName = "Flick.exe", ExecutablePath = @"C:\Apps\Flick.exe", LastSeenUtc = utc },
+            new DetectedGame { Name = "Valorant", ExecutableName = "VALORANT-Win64-Shipping.exe", ExecutablePath = @"C:\Games\VALORANT.exe", LastSeenUtc = utc },
+        ]);
+        Assert.Single(cleaned);
+        Assert.Equal("Valorant", cleaned[0].Name);
+
+        var rows = DetectedGames.Rows(cleaned, [("Flick.exe", "Flick"), ("cs2.exe", "Counter-Strike 2")], null, null);
+        Assert.DoesNotContain(rows, row => row.ExecutableName.Equals("Flick.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(2, rows.Count);
+    }
+
     private sealed class SpyEnumerator : IGameWindowEnumerator
     {
         public int Scans;

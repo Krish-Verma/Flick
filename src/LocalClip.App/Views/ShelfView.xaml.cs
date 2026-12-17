@@ -440,7 +440,10 @@ public partial class ShelfView : UserControl
         _quickLookItem = item;
         int generation = ++_quickLookGeneration;
         QuickLookTitle.Text = item.Title;
-        QuickLookSubtitle.Text = item.Subtitle + " · " + item.DurationText;
+        QuickLookSubtitle.Text = string.IsNullOrWhiteSpace(item.DurationText) ||
+            item.Subtitle.StartsWith(item.DurationText, StringComparison.Ordinal)
+            ? item.Subtitle
+            : item.Subtitle + " · " + item.DurationText;
         QuickLookImage.Source = null;
         QuickLookScrub.Visibility = Visibility.Collapsed;
         _quickLookBrush = null;
@@ -483,6 +486,12 @@ public partial class ShelfView : UserControl
             return image;
         }
         catch (Exception) { return null; }
+    }
+
+    private void QuickLookFrame_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (QuickLookFrame.ActualWidth > 0 && QuickLookFrame.ActualHeight > 0)
+            QuickLookClip.Rect = new Rect(0, 0, QuickLookFrame.ActualWidth, QuickLookFrame.ActualHeight);
     }
 
     private void QuickLookFrame_MouseMove(object sender, MouseEventArgs e)

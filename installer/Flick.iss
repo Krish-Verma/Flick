@@ -8,8 +8,8 @@ AppId={{F3C41F96-EF62-4CB1-A292-91EF3F6C18E8}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 VersionInfoProductName=Flick
-VersionInfoProductTextVersion=1.1.0-preview.4
-AppVerName=Flick 1.1.0 Preview 4 — UNSIGNED Sound & Gaming Preview
+VersionInfoProductTextVersion=1.1.0-preview.5
+AppVerName=Flick 1.1.0 Preview 5 — UNSIGNED Sound & Gaming Preview
 AppPublisher=Flick Contributors
 AppPublisherURL=https://github.com/Krish-Verma/Flick
 AppSupportURL=https://github.com/Krish-Verma/Flick/issues
@@ -38,7 +38,7 @@ SolidCompression=yes
 CloseApplications=no
 RestartApplications=no
 AppMutex=LocalClip_SingleInstance_UserLock
-MinVersion=10.0
+MinVersion=10.0.19041
 ; Only native Windows x64 is supported. ARM and 32-bit Windows cannot
 ; execute the current x64 capture host and bundled encoder runtime.
 ArchitecturesAllowed=x64os
@@ -56,9 +56,9 @@ Name: "{autoprograms}\Uninstall Flick"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Flick"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch Flick"; Flags: nowait postinstall skipifsilent; Check: IsNormalInstall
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch Flick"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: IsNormalInstall
 
-Filename: "{app}\{#MyAppExeName}"; Flags: nowait; Check: IsFlickUpdate
+Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; Flags: nowait; Check: IsFlickUpdate
 
 [Code]
 var

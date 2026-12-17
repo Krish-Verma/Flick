@@ -52,13 +52,13 @@
         </ContextMenu>
 
         <DataTemplate DataType="{x:Type vm:ShelfHeaderRow}">
-            <StackPanel Orientation="Horizontal" Margin="0,28,0,12">
+            <StackPanel Orientation="Horizontal" Margin="6,28,6,12">
                 <TextBlock Text="{Binding Header}" Style="{StaticResource Flick.Text.Title}" VerticalAlignment="Bottom"/>
                 <TextBlock Text="{Binding CountText}" Style="{StaticResource Flick.Text.Caption}" Margin="10,0,0,5" VerticalAlignment="Bottom"/>
             </StackPanel>
         </DataTemplate>
         <DataTemplate DataType="{x:Type vm:ShelfCardRow}">
-            <ItemsControl ItemsSource="{Binding Items}" Focusable="False" Margin="0,0,-16,16">
+            <ItemsControl ItemsSource="{Binding Items}" Focusable="False" Margin="6,0,-10,20">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
                         <UniformGrid Rows="1" Columns="{Binding Columns}"/>
@@ -179,7 +179,7 @@
                       SizeChanged="ShelfRows_SizeChanged" AutomationProperties.Name="Your clips">
             <ItemsControl.Template>
                 <ControlTemplate TargetType="{x:Type ItemsControl}">
-                    <ScrollViewer x:Name="ShelfScroll" Focusable="False" CanContentScroll="True" Padding="24,0,12,24"
+                    <ScrollViewer x:Name="ShelfScroll" Focusable="False" CanContentScroll="True" Padding="18,0,18,24"
                                   HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
                         <ItemsPresenter/>
                     </ScrollViewer>
@@ -277,10 +277,10 @@
         <!-- Quick look (Space): a large still with hover scrub; Enter opens, Space or Esc closes. -->
         <Grid x:Name="QuickLookLayer" Grid.RowSpan="2" Visibility="Collapsed" Background="{StaticResource Scrim}"
               MouseLeftButtonDown="QuickLookBackdrop_MouseLeftButtonDown" KeyboardNavigation.TabNavigation="Cycle">
-            <Border x:Name="QuickLookCard" Style="{StaticResource Flick.Card.Solid}" MaxWidth="720" Margin="48" HorizontalAlignment="Center" VerticalAlignment="Center"
+            <Border x:Name="QuickLookCard" Style="{StaticResource Flick.Card.Solid}" MinWidth="520" MaxWidth="720" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Center"
                     MouseLeftButtonDown="QuickLookCard_MouseLeftButtonDown">
                 <StackPanel>
-                    <Grid x:Name="QuickLookFrame" Height="360" MouseMove="QuickLookFrame_MouseMove" MouseLeave="QuickLookFrame_MouseLeave">
+                    <Grid x:Name="QuickLookFrame" Height="360" SizeChanged="QuickLookFrame_SizeChanged" MouseMove="QuickLookFrame_MouseMove" MouseLeave="QuickLookFrame_MouseLeave">
                         <Grid.Clip>
                             <RectangleGeometry x:Name="QuickLookClip" RadiusX="12" RadiusY="12" Rect="0,0,640,360"/>
                         </Grid.Clip>

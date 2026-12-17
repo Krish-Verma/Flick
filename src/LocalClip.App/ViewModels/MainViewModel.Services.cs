@@ -161,7 +161,9 @@ public partial class MainViewModel
         var markers = takeMarkers ? _markMoments.TakeForClip(requestedUtc, clip.DurationSeconds) : new List<ClipMarker>();
         bool trim = SaveLengthTrim.Trims(clip.DurationSeconds, trimToLastSeconds);
         string exe = Path.GetFileName((info.TargetExe ?? "").Replace('\\', '/'));
-        string game = exe.Length == 0 ? "" : GameNameResolver.Resolve(exe, info.TargetTitle ?? "");
+        string game = exe.Length == 0 || LocalClip.Core.GameDetection.DetectedGames.IsSelfExecutable(exe)
+            ? ""
+            : GameNameResolver.Resolve(exe, info.TargetTitle ?? "");
         bool gameKnown = game.Length > 0 && clip.GameName.Length == 0;
         if (markers.Count == 0 && !trim && !gameKnown) return;
         var range = SaveLengthTrim.ForLastSeconds(clip.DurationSeconds, trimToLastSeconds);

@@ -526,8 +526,8 @@ public static class CoreAudio
 
     private static bool IsInteropFailure(Exception error) =>
         error is COMException or InvalidCastException or InvalidComObjectException or UnauthorizedAccessException
-            or ArgumentException or FileNotFoundException or NotSupportedException or EntryPointNotFoundException
-            or SEHException or MarshalDirectiveException;
+            or ArgumentException or FileNotFoundException or DllNotFoundException or NotSupportedException
+            or EntryPointNotFoundException or SEHException or MarshalDirectiveException;
 
     private static void Release(object? item)
     {

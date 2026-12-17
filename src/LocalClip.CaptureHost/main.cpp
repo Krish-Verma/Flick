@@ -1382,6 +1382,16 @@ static json get_current_status() {
 
 // Main entry point
 int main(int argc, char **argv) {
+    if (HMODULE user32 = GetModuleHandleW(L"user32.dll")) {
+        using SetProcessDpiAwarenessContextFn = BOOL(WINAPI *)(HANDLE);
+        if (auto setDpi = reinterpret_cast<SetProcessDpiAwarenessContextFn>(
+                GetProcAddress(user32, "SetProcessDpiAwarenessContext"))) {
+            setDpi(reinterpret_cast<HANDLE>(static_cast<intptr_t>(-4))); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        } else {
+            SetProcessDPIAware();
+        }
+    }
+
     HDESK hDefaultDesk = OpenDesktopW(L"default", 0, FALSE, GENERIC_ALL);
     if (hDefaultDesk) {
         SetThreadDesktop(hDefaultDesk);

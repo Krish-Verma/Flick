@@ -12,13 +12,13 @@
             <components:SettingsCardPanel>
                 <components:SettingRow x:Name="RowShareSize" Title="Default size" Help="Exports are made to fit. Your server may allow less.">
                     <StackPanel Orientation="Horizontal">
-                        <StackPanel x:Name="ShareCustomPanel" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,12,0">
-                            <TextBox x:Name="TxtShareCustomMb" Style="{StaticResource Flick.Settings.NumberBox}" MaxLength="3"
+                        <StackPanel x:Name="ShareCustomPanel" Orientation="Horizontal" Visibility="Collapsed" Margin="0,0,8,0">
+                            <TextBox x:Name="TxtShareCustomMb" Style="{StaticResource Flick.Settings.NumberBox}" Width="64" MaxLength="3"
                                      AutomationProperties.Name="Custom size in megabytes"
                                      LostKeyboardFocus="CustomSize_Commit" KeyDown="CustomSize_KeyDown"/>
-                            <TextBlock Text="MB" Style="{StaticResource Flick.Text.Secondary}" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="MB" Style="{StaticResource Flick.Text.Secondary}" Margin="6,0,0,0" VerticalAlignment="Center"/>
                         </StackPanel>
-                        <ComboBox x:Name="CmbShareSize" Style="{StaticResource Flick.ComboBox}" Width="200"
+                        <ComboBox x:Name="CmbShareSize" Style="{StaticResource Flick.ComboBox}" Width="168"
                                   SelectionChanged="ShareSize_SelectionChanged">
                             <ComboBoxItem Content="10 MB"/>
                             <ComboBoxItem Content="20 MB · recommended"/>

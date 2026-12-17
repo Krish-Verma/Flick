@@ -278,6 +278,18 @@ public sealed class RecordingHealthLedger
         }
     }
 
+    /// <summary>Clears a transient Succeeded pill outcome so the pill returns to live replay state after confirmation.</summary>
+    public bool ClearSaveOutcome(Guid sessionId)
+    {
+        lock (_gate)
+        {
+            if (!IsCurrentSession(sessionId) || _saveOutcome != ReplaySaveState.Succeeded) return false;
+            _saveOutcome = ReplaySaveState.Idle;
+            _revision++;
+            return true;
+        }
+    }
+
     private bool IsCurrentSession(Guid sessionId) => sessionId != Guid.Empty && sessionId == _sessionId;
 
     private bool TryGetSave(Guid sessionId, string saveId, out PendingSave save)
