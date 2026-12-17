@@ -27,8 +27,18 @@ public partial class MainWindow
     private const int HtMaxButton = 9;
     private const int SmCxPaddedBorder = 92;
 
+    private const int WmStyleChanging = 0x007C;
+    private const int GwlStyle = -16;
+    private const int WsSysMenu = 0x00080000;
     private const int SmCxFrame = 32;
     private const int SmCyFrame = 33;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StyleStruct
+    {
+        public int StyleOld;
+        public int StyleNew;
+    }
 
     [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int index, uint dpi);
 
@@ -69,6 +79,18 @@ public partial class MainWindow
                 _maximizePressed = false;
                 SetMaximizeVisual(null);
                 break;
+            case WmStyleChanging when unchecked((int)wParam.ToInt64()) == GwlStyle &&
+                lParam != IntPtr.Zero &&
+                Services.FlickBackdropService.ShouldSuppressNativeCaptionChrome:
+            {
+                var styles = Marshal.PtrToStructure<StyleStruct>(lParam);
+                if ((styles.StyleNew & WsSysMenu) != 0)
+                {
+                    styles.StyleNew &= ~WsSysMenu;
+                    Marshal.StructureToPtr(styles, lParam, false);
+                }
+                break;
+            }
         }
         return IntPtr.Zero;
     }

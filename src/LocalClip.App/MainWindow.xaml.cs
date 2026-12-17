@@ -1626,6 +1626,12 @@ public partial class MainWindow : Window
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        if (e.Key == Key.System && e.SystemKey == Key.F4 && Keyboard.Modifiers == ModifierKeys.Alt)
+        {
+            Close();
+            e.Handled = true;
+            return;
+        }
         if (FlickDialog.IsOpen) return;
         if (e.Key == Key.Escape && RecordingHealthPanel.Visibility == Visibility.Visible)
         {

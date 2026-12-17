@@ -1,10 +1,12 @@
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -20,11 +22,20 @@ internal static class Preview5RegressionAssertions
 {
     private const BindingFlags Hidden = BindingFlags.Instance | BindingFlags.NonPublic;
 
+    private const int GwlStyle = -16;
+    private const int WsSysMenu = 0x00080000;
+    private const int WsThickFrame = 0x00040000;
+    private const int WsMaximizeBox = 0x00010000;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong(IntPtr hwnd, int index);
+
     public static void Run()
     {
         StatusPillResetTintsPreservesToolTipAndHelpText();
         SpriteServiceLoadProducesCrossThreadFrozenBitmap();
         ManualPauseDoesNotReportReplayPausedWhenBackgroundReplayOff();
+        WindowChromeDarkTitleBarSuppressesNativeSysMenuOnWindows11();
     }
 
     private static void StatusPillResetTintsPreservesToolTipAndHelpText()
@@ -108,6 +119,45 @@ internal static class Preview5RegressionAssertions
         finally
         {
             try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    private static void WindowChromeDarkTitleBarSuppressesNativeSysMenuOnWindows11()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) || SystemParameters.HighContrast) return;
+
+        var window = new Window
+        {
+            Width = 320,
+            Height = 200,
+            ShowInTaskbar = false,
+            WindowStyle = WindowStyle.SingleBorderWindow,
+            ResizeMode = ResizeMode.CanResize
+        };
+        System.Windows.Shell.WindowChrome.SetWindowChrome(
+            window,
+            new System.Windows.Shell.WindowChrome
+            {
+                CaptionHeight = 52,
+                GlassFrameThickness = new Thickness(-1),
+                UseAeroCaptionButtons = false
+            });
+
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(window).EnsureHandle();
+            Assert.NotEqual(0, GetWindowLong(hwnd, GwlStyle) & WsSysMenu);
+
+            Assert.True(FlickBackdropService.TryApplyDarkTitleBar(window));
+
+            int updated = GetWindowLong(hwnd, GwlStyle);
+            Assert.Equal(0, updated & WsSysMenu);
+            Assert.NotEqual(0, updated & WsThickFrame);
+            Assert.NotEqual(0, updated & WsMaximizeBox);
+        }
+        finally
+        {
+            window.Close();
         }
     }
 }
