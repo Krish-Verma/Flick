@@ -61,7 +61,9 @@ public sealed class SpriteService : IDisposable
     /// <summary>A card for this clip is on screen: make a strip for it when Flick is next idle.</summary>
     public void Request(ClipMetadata clip)
     {
-        if (_disposed || clip == null || clip.DurationSeconds <= 0 || _failed.Contains(clip.Id)) return;
+        if (_disposed || clip == null || clip.DurationSeconds <= 0) return;
+        lock (_cacheGate)
+            if (_failed.Contains(clip.Id)) return;
         var node = _queue.Find(clip.Id);
         if (node != null) _queue.Remove(node);
         _queue.AddFirst(clip.Id);
@@ -110,7 +112,7 @@ public sealed class SpriteService : IDisposable
             if (!needed) return;
             bool made = await _prober().GenerateSpriteStripAsync(original, target, duration, job.Token).ConfigureAwait(true);
             if (made && !_disposed) SpriteReady?.Invoke(clip.Id);
-            else if (!made) _failed.Add(clip.Id);
+            else if (!made) lock (_cacheGate) _failed.Add(clip.Id);
         }
         catch (OperationCanceledException)
         {
@@ -119,7 +121,7 @@ public sealed class SpriteService : IDisposable
         }
         catch (Exception error)
         {
-            _failed.Add(clip.Id); // An optional preview; the still thumbnail stays.
+            lock (_cacheGate) _failed.Add(clip.Id); // An optional preview; the still thumbnail stays.
             FlickLog.Write("Sprites", "Sprite strip failed: " + error.Message);
         }
         finally
@@ -190,10 +192,14 @@ public sealed class SpriteService : IDisposable
         catch (Exception) { return null; }
     }
 
-    /// <summary>Drops decoded strips (the window was hidden).</summary>
+    /// <summary>Drops decoded strips and transient failure marks (window hidden or previews cleared).</summary>
     public void ClearCache()
     {
-        lock (_cacheGate) _cache.Clear();
+        lock (_cacheGate)
+        {
+            _cache.Clear();
+            _failed.Clear();
+        }
     }
 
     public void Dispose()

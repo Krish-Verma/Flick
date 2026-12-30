@@ -16,11 +16,22 @@
 #include <ksmedia.h>
 #include <tlhelp32.h>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <thread>
 #include <vector>
 #include "obs.h"
+
+#ifndef AUDCLNT_S_BUFFER_EMPTY
+#define AUDCLNT_S_BUFFER_EMPTY static_cast<HRESULT>(0x08890001L)
+#endif
+#ifndef AUDCLNT_E_DEVICE_INVALIDATED
+#define AUDCLNT_E_DEVICE_INVALIDATED static_cast<HRESULT>(0x88890004L)
+#endif
+#ifndef AUDCLNT_E_RESOURCES_INVALIDATED
+#define AUDCLNT_E_RESOURCES_INVALIDATED static_cast<HRESULT>(0x88890026L)
+#endif
 
 namespace flick::audio {
 inline std::wstring wide(const std::string &text) {
@@ -30,8 +41,14 @@ inline std::wstring wide(const std::string &text) {
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), count)) return {};
     return result;
 }
-inline bool process_matches(HANDLE process, uint64_t birth, const std::wstring &path) {
-    if (!process || WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return false;
+inline bool process_matches(HANDLE process, uint64_t birth, const std::wstring &path, bool has_synchronize = true) {
+    if (!process) return false;
+    if (has_synchronize) {
+        if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return false;
+    } else {
+        DWORD exit_code = 0;
+        if (GetExitCodeProcess(process, &exit_code) == FALSE || exit_code != STILL_ACTIVE) return false;
+    }
     FILETIME created{}, exited{}, kernel{}, user{};
     wchar_t image[32768]; DWORD size = 32768;
     if (!GetProcessTimes(process, &created, &exited, &kernel, &user) || !QueryFullProcessImageNameW(process, 0, image, &size)) return false;
@@ -94,16 +111,25 @@ class ProcessSource {
     HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE process = nullptr;
+    bool has_synchronize = true;
     std::thread worker;
     DWORD pid;
     uint64_t birth;
     std::wstring path;
+    static bool is_transient_invalidation(HRESULT hr) {
+        return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED;
+    }
 public:
     std::atomic<bool> attached{false}, failed{false}, signal{false};
     ProcessSource(obs_source_t *source_, DWORD pid_, uint64_t birth_, std::wstring path_)
         : source(source_), pid(pid_), birth(birth_), path(std::move(path_)) {
+        has_synchronize = true;
         process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
-        if (!stop || !ready || !process_matches(process, birth, path)) { failed = true; return; }
+        if (!process && GetLastError() == ERROR_ACCESS_DENIED) {
+            has_synchronize = false;
+            process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        }
+        if (!stop || !ready || !process_matches(process, birth, path, has_synchronize)) { failed = true; return; }
         worker = std::thread([this] { run(); });
         if (WaitForSingleObject(ready, 10000) != WAIT_OBJECT_0) { failed = true; SetEvent(stop); }
     }
@@ -119,70 +145,150 @@ private:
         const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         static HMODULE module = LoadLibraryW(L"Mmdevapi.dll");
         auto activate = module ? reinterpret_cast<ActivateAudio>(GetProcAddress(module, "ActivateAudioInterfaceAsync")) : nullptr;
-        auto *completion = new Activation();
-        IActivateAudioInterfaceAsyncOperation *operation = nullptr;
-        IAudioClient *client = nullptr; IAudioCaptureClient *capture = nullptr;
         HANDLE samples = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        bool started = false;
-        do {
-            if (FAILED(com) || !activate || !completion->done || !samples || !supported()) break;
-            ActivationParameters parameters{};
-            parameters.type = 1; // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
-            parameters.process.target_process_id = pid;
-            parameters.process.mode = 0; // PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
-            PROPVARIANT variant{}; variant.vt = VT_BLOB;
-            variant.blob.cbSize = sizeof(parameters); variant.blob.pBlobData = reinterpret_cast<BYTE*>(&parameters);
-            HRESULT result = activate(L"VAD\\Process_Loopback", audio_client_iid, &variant, completion, &operation);
-            if (FAILED(result)) break;
-            HANDLE waits[] = {stop, completion->done};
-            if (WaitForMultipleObjects(2, waits, FALSE, 8000) != WAIT_OBJECT_0 + 1) break;
-            client = completion->take();
-            if (!client || !process_matches(process, birth, path)) break;
-            WAVEFORMATEXTENSIBLE format{};
-            format.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE; format.Format.nChannels = 2;
-            format.Format.nSamplesPerSec = 48000; format.Format.wBitsPerSample = 32;
-            format.Format.nBlockAlign = 8; format.Format.nAvgBytesPerSec = 384000;
-            format.Format.cbSize = sizeof(format) - sizeof(WAVEFORMATEX);
-            format.Samples.wValidBitsPerSample = 32; format.dwChannelMask = 3;
-            format.SubFormat = {0x00000003,0x0000,0x0010,{0x80,0x00,0x00,0xaa,0x00,0x38,0x9b,0x71}};
-            result = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                                       0, 0, &format.Format, nullptr);
-            if (FAILED(result) || FAILED(client->SetEventHandle(samples)) ||
-                FAILED(client->GetService(capture_client_iid, reinterpret_cast<void**>(&capture))) || FAILED(client->Start())) break;
-            started = true; attached = true; SetEvent(ready);
-            HANDLE events[] = {stop, samples};
-            while (WaitForMultipleObjects(2, events, FALSE, 250) != WAIT_OBJECT_0) {
-                if (!process_matches(process, birth, path)) break;
-                UINT32 packet = 0;
-                HRESULT packet_result = capture->GetNextPacketSize(&packet);
-                if (FAILED(packet_result)) break;
-                while (packet) {
-                    BYTE *data = nullptr; UINT32 frames = 0; DWORD flags = 0; UINT64 position = 0, qpc = 0;
-                    packet_result = capture->GetBuffer(&data, &frames, &flags, &position, &qpc);
-                    if (FAILED(packet_result)) break;
-                    std::vector<float> silence;
-                    if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || !data) { silence.resize(static_cast<size_t>(frames) * 2); data = reinterpret_cast<BYTE*>(silence.data()); }
-                    const auto *values = reinterpret_cast<float*>(data);
-                    if (!signal) for (size_t i = 0; i < static_cast<size_t>(frames) * 2; ++i) if (std::abs(values[i]) > 0.00001f) { signal = true; break; }
-                    obs_source_audio audio{}; audio.data[0] = data; audio.frames = frames;
-                    audio.speakers = SPEAKERS_STEREO; audio.format = AUDIO_FORMAT_FLOAT;
-                    audio.samples_per_sec = 48000; audio.timestamp = qpc * 100;
-                    obs_source_output_audio(source, &audio);
-                    capture->ReleaseBuffer(frames);
-                    packet_result = capture->GetNextPacketSize(&packet);
-                    if (FAILED(packet_result)) break;
-                }
-                if (FAILED(packet_result)) break;
+        std::vector<float> silence;
+        constexpr int kMaxInvalidationRetries = 2;
+        int invalidation_retries = 0;
+        bool recovering = false;
+
+        if (SUCCEEDED(com) && activate && samples && supported()) {
+            for (;;) {
+                auto *completion = new Activation();
+                IActivateAudioInterfaceAsyncOperation *operation = nullptr;
+                IAudioClient *client = nullptr;
+                IAudioCaptureClient *capture = nullptr;
+                bool started = false;
+                bool should_retry = false;
+
+                auto release_session = [&] {
+                    if (started && client) client->Stop();
+                    started = false;
+                    if (capture) { capture->Release(); capture = nullptr; }
+                    if (client) { client->Release(); client = nullptr; }
+                    if (operation) { operation->Release(); operation = nullptr; }
+                    if (completion) { completion->Release(); completion = nullptr; }
+                };
+
+                do {
+                    if (!completion->done || !process_matches(process, birth, path, has_synchronize)) break;
+                    ResetEvent(samples);
+                    ActivationParameters parameters{};
+                    parameters.type = 1; // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
+                    parameters.process.target_process_id = pid;
+                    parameters.process.mode = 0; // PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE
+                    PROPVARIANT variant{}; variant.vt = VT_BLOB;
+                    variant.blob.cbSize = sizeof(parameters); variant.blob.pBlobData = reinterpret_cast<BYTE*>(&parameters);
+                    HRESULT result = activate(L"VAD\\Process_Loopback", audio_client_iid, &variant, completion, &operation);
+                    if (FAILED(result)) {
+                        should_retry = recovering || (attached.load() && is_transient_invalidation(result));
+                        break;
+                    }
+                    HANDLE waits[] = {stop, completion->done};
+                    if (WaitForMultipleObjects(2, waits, FALSE, 8000) != WAIT_OBJECT_0 + 1) break;
+                    client = completion->take();
+                    if (!client || !process_matches(process, birth, path, has_synchronize)) {
+                        should_retry = recovering && process_matches(process, birth, path, has_synchronize);
+                        break;
+                    }
+                    WAVEFORMATEXTENSIBLE format{};
+                    format.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE; format.Format.nChannels = 2;
+                    format.Format.nSamplesPerSec = 48000; format.Format.wBitsPerSample = 32;
+                    format.Format.nBlockAlign = 8; format.Format.nAvgBytesPerSec = 384000;
+                    format.Format.cbSize = sizeof(format) - sizeof(WAVEFORMATEX);
+                    format.Samples.wValidBitsPerSample = 32; format.dwChannelMask = 3;
+                    format.SubFormat = {0x00000003,0x0000,0x0010,{0x80,0x00,0x00,0xaa,0x00,0x38,0x9b,0x71}};
+                    result = client->Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                                               0, 0, &format.Format, nullptr);
+                    if (FAILED(result)) {
+                        should_retry = recovering || (attached.load() && is_transient_invalidation(result));
+                        break;
+                    }
+                    result = client->SetEventHandle(samples);
+                    if (FAILED(result)) {
+                        should_retry = recovering || (attached.load() && is_transient_invalidation(result));
+                        break;
+                    }
+                    result = client->GetService(capture_client_iid, reinterpret_cast<void**>(&capture));
+                    if (FAILED(result)) {
+                        should_retry = recovering || (attached.load() && is_transient_invalidation(result));
+                        break;
+                    }
+                    result = client->Start();
+                    if (FAILED(result)) {
+                        should_retry = recovering || (attached.load() && is_transient_invalidation(result));
+                        break;
+                    }
+                    started = true;
+                    attached = true;
+                    recovering = false;
+                    SetEvent(ready);
+                    const auto session_started_at = std::chrono::steady_clock::now();
+
+                    auto mark_invalidation = [&](HRESULT hr) {
+                        if (!is_transient_invalidation(hr)) return;
+                        if (std::chrono::steady_clock::now() - session_started_at >= std::chrono::seconds(2))
+                            invalidation_retries = 0;
+                        should_retry = true;
+                    };
+
+                    HANDLE events[] = {stop, samples};
+                    while (WaitForMultipleObjects(2, events, FALSE, 250) != WAIT_OBJECT_0) {
+                        if (!process_matches(process, birth, path, has_synchronize)) break;
+                        UINT32 packet = 0;
+                        HRESULT packet_result = capture->GetNextPacketSize(&packet);
+                        if (packet_result == AUDCLNT_S_BUFFER_EMPTY) continue;
+                        if (FAILED(packet_result)) { mark_invalidation(packet_result); break; }
+                        while (packet) {
+                            BYTE *data = nullptr; UINT32 frames = 0; DWORD flags = 0; UINT64 position = 0, qpc = 0;
+                            packet_result = capture->GetBuffer(&data, &frames, &flags, &position, &qpc);
+                            if (packet_result == AUDCLNT_S_BUFFER_EMPTY) {
+                                packet_result = S_OK;
+                                break;
+                            }
+                            if (FAILED(packet_result)) { mark_invalidation(packet_result); break; }
+                            if (frames > 0) {
+                                const size_t sample_count = static_cast<size_t>(frames) * 2;
+                                const bool is_silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || !data;
+                                const uint8_t *audio_data = data;
+                                if (is_silent) {
+                                    if (silence.size() < sample_count) silence.assign(sample_count, 0.0f);
+                                    audio_data = reinterpret_cast<const uint8_t*>(silence.data());
+                                } else if (!signal) {
+                                    const auto *values = reinterpret_cast<const float*>(data);
+                                    for (size_t i = 0; i < sample_count; ++i) {
+                                        if (std::abs(values[i]) > 0.00001f) { signal = true; break; }
+                                    }
+                                }
+                                obs_source_audio audio{}; audio.data[0] = audio_data; audio.frames = frames;
+                                audio.speakers = SPEAKERS_STEREO; audio.format = AUDIO_FORMAT_FLOAT;
+                                audio.samples_per_sec = 48000; audio.timestamp = qpc * 100;
+                                obs_source_output_audio(source, &audio);
+                            }
+                            packet_result = capture->ReleaseBuffer(frames);
+                            if (FAILED(packet_result)) { mark_invalidation(packet_result); break; }
+                            packet_result = capture->GetNextPacketSize(&packet);
+                            if (packet_result == AUDCLNT_S_BUFFER_EMPTY) {
+                                packet_result = S_OK;
+                                break;
+                            }
+                            if (FAILED(packet_result)) { mark_invalidation(packet_result); break; }
+                        }
+                        if (FAILED(packet_result)) break;
+                    }
+                } while (false);
+
+                release_session();
+
+                if (!should_retry || invalidation_retries >= kMaxInvalidationRetries) break;
+                if (WaitForSingleObject(stop, 0) == WAIT_OBJECT_0 || !process_matches(process, birth, path, has_synchronize)) break;
+                ++invalidation_retries;
+                recovering = true;
+                if (WaitForSingleObject(stop, 150) == WAIT_OBJECT_0) break;
             }
-        } while (false);
+        }
         attached = false;
         if (WaitForSingleObject(stop, 0) != WAIT_OBJECT_0) failed = true;
         SetEvent(ready);
-        if (started) client->Stop();
-        if (capture) capture->Release();
-        if (client) client->Release();
-        if (operation) operation->Release();
-        completion->Release();
         if (samples) CloseHandle(samples);
         // Keep Mmdevapi loaded: a late async activation callback can complete
         // after our bounded wait, independently owning its completion object.

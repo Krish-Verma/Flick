@@ -527,10 +527,16 @@ public sealed class ShelfViewModel : ShelfBindable, IDisposable
         _deleteBatch.Clear();
         _deleteBatch.AddRange(clips.Select(clip => clip.Id));
         int count = clips.Count;
-        bool imported = clips.All(clip => clip.IsImported);
-        string text = imported
-            ? (count == 1 ? "Clip removed from Flick. The file stays in its folder." : $"{count} clips removed from Flick. The files stay in their folders.")
-            : (count == 1 ? "Clip moved to the Recycle Bin." : $"{count} clips moved to the Recycle Bin.");
+        int importedCount = clips.Count(clip => clip.IsImported);
+        int flickCount = count - importedCount;
+        string text = (flickCount, importedCount) switch
+        {
+            (0, 1) => "Clip removed from Flick. The file stays in its folder.",
+            (0, _) => $"{importedCount} clips removed from Flick. The files stay in their folders.",
+            (1, 0) => "Clip moved to the Recycle Bin.",
+            (_, 0) => $"{flickCount} clips moved to the Recycle Bin.",
+            _ => $"{flickCount} moved to the Recycle Bin; {importedCount} removed from Flick (files kept)."
+        };
         // Pick the next card before the rows change, so the keyboard keeps a place.
         var next = NextAfter(clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal));
         Rebuild();

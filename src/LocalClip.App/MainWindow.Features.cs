@@ -5,6 +5,7 @@ using System.Windows.Threading;
 using LocalClip.App.Services;
 using LocalClip.App.Services.Sound;
 using LocalClip.App.Views.Sound;
+using LocalClip.Core.GameDetection;
 
 namespace LocalClip.App;
 
@@ -34,7 +35,9 @@ public partial class MainWindow
             () => _vm.IsAutomaticGameCapture,
             () => _vm.CaptureHost.HostProcessId,
             () => !IsVisible || WindowState == WindowState.Minimized,
-            () => _vm.Settings.ApprovedGameProfiles.ToArray());
+            () => _vm.Settings.ApprovedGameProfiles.Count == 0
+                ? Array.Empty<ApprovedGameProfile>()
+                : _vm.Settings.ApprovedGameProfiles.ToArray());
         _gaming.ActiveChanged += OnGamingModeChanged;
         Activated += (_, _) => _gaming?.NotifyFlickActivated();
         _hotkeyManager.OnMicMuteHotkeyPressed += () =>

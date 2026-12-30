@@ -1,5 +1,6 @@
 using System.IO;
 using System.Text.Json;
+using System.Threading;
 using System.Windows.Threading;
 using LocalClip.App.Services;
 using LocalClip.Core.Audio;
@@ -25,11 +26,13 @@ public partial class MainViewModel
     private bool _manualReplayReserved;
     private CancellationTokenSource? _gameOperationCancellation;
     private bool _gameAutomationBusy, _gameAutomationDisposed, _gameStateUnavailable;
+    public const string ProtectedGameBannerKey = "protected-game-detected";
+    public const string AutomaticGameAudioBannerKey = "automatic-game-audio-fallback";
+
     private GameWindowObservation? _automaticGame;
     private ApprovedGameProfile? _automaticGameProfile; // Only when an approved profile matched.
     private RecognizedGame? _automaticRecognition;
-    private bool _automaticGameUsedMonitorFallback;
-    private bool _automaticGameSawArmed;
+    private readonly HashSet<string> _notifiedProtectedGames = new(StringComparer.OrdinalIgnoreCase);
     // The game preferences the live automatic session started under. Its continuation is
     // decided against these, so a Games-page edit to this game waits until the game ends.
     private GamePreferences? _sessionGamePreferences;
@@ -187,16 +190,26 @@ public partial class MainViewModel
             (CaptureActive && !_backgroundReplayOwned) || _stopCaptureTask != null || IsReplaySavePending ||
             IsImporting || IsExporting || IsBackgroundWorkActive)) return;
         if (_backgroundReplayOwned && !CaptureActive) _backgroundReplayOwned = false;
+        bool shouldRunGameTick = _automaticGame != null ||
+            AutoGameRecognizer.ShouldPoll(DetectionModes, _settings.ApprovedGameProfiles, false);
+        if (!shouldRunGameTick)
+        {
+            if (CanTryBackgroundReplayNow())
+                await TryStartBackgroundReplayAsync();
+            return;
+        }
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cancellation = new CancellationTokenSource();
         _gameOperationTask = completion.Task;
         _gameOperationCancellation = cancellation;
         _gameAutomationBusy = true;
         PublishGameAutomation();
-        try { await RunGameTickAsync(cancellation.Token); }
-        catch (OperationCanceledException) { }
+        bool suppressBackgroundStart = false;
+        try { suppressBackgroundStart = await RunGameTickAsync(cancellation.Token); }
+        catch (OperationCanceledException) { suppressBackgroundStart = true; }
         catch (Exception)
         {
+            suppressBackgroundStart = true;
             _gameStateUnavailable = true;
             if (_automaticGame != null)
             {
@@ -214,11 +227,37 @@ public partial class MainViewModel
             PublishGameAutomation();
         }
         // Starting the saved source here avoids self-awaiting the game-operation
-        // reservation through StartCaptureAsync's normal quiesce path.
-        await TryStartBackgroundReplayAsync();
+        // reservation through StartCaptureAsync's normal quiesce path. Never start
+        // background replay on the same tick an automatic game session failed.
+        if (!suppressBackgroundStart && CanTryBackgroundReplayNow())
+            await TryStartBackgroundReplayAsync();
     }
 
-    private async Task RunGameTickAsync(CancellationToken token)
+    private static string ProtectedGameMessage(string gameName) =>
+        $"Detected {gameName} (protected anti-cheat process). Select Display capture or run Flick as Administrator to clip protected games.";
+
+    private static string ProtectedWindowCaptureMessage(string gameName) =>
+        $"Couldn't capture {gameName} directly (protected anti-cheat window). Select Display capture or run Flick as Administrator to clip protected games.";
+
+    private static bool IsProtectedWindowCaptureFailure(string? message) =>
+        !string.IsNullOrWhiteSpace(message) &&
+        (message.Contains("protected or anti-cheat", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("window_init_failed", StringComparison.OrdinalIgnoreCase) ||
+         message.Contains("could not be captured directly", StringComparison.OrdinalIgnoreCase));
+
+    private void NotifyProtectedGameOnce(GameProcessIdentity process, string message)
+    {
+        if (!process.IsComplete) return;
+        if (_notifiedProtectedGames.Count >= GameSuppressionStore.MaximumEntries)
+            _notifiedProtectedGames.Clear();
+        if (!_notifiedProtectedGames.Add(process.Key)) return;
+        FlickLog.Write("GameAutomation", message);
+        StatusDetails = message;
+        _banners?.Post(ProtectedGameBannerKey, BannerKind.Info, message,
+            "Recording settings", () => SettingsPageRequested?.Invoke("Recording"));
+    }
+
+    private async Task<bool> RunGameTickAsync(CancellationToken token)
     {
         if (_automaticGame != null)
         {
@@ -239,60 +278,43 @@ public partial class MainViewModel
             if (configured && fromProfile) current = await Task.Run(() => _gameEnumerator.Revalidate(active), token);
             else if (configured) presence = await Task.Run(() => _gameEnumerator.Probe(active.Process), token);
             token.ThrowIfCancellationRequested();
-            if (CaptureStatus == "Armed") _automaticGameSawArmed = true;
             bool sameChoice = configured && AutoGameRecognizer.CanContinue(recognized!, _automaticGameProfile, active, current, presence);
             // Only treat a Faulted/Off helper as a game failure when the game itself is still
             // running and valid — a normal game exit (!sameChoice) must never blacklist the game.
             bool helperFailed = configured && sameChoice && CaptureStatus is ("Faulted" or "Off");
-            if (helperFailed && !_automaticGameSawArmed && !_automaticGameUsedMonitorFallback &&
-                !fromProfile && ForegroundGameProbe.TryGetMonitorDeviceForWindow(active.Hwnd, out string fallbackMonitor))
-            {
-                // Exact window capture can fail asynchronously during Buffering on kernel
-                // anti-cheat / protected windows (e.g. Marvel Rivals, Valorant, EAC). Fall back
-                // once to the display containing that game's window before declaring failure.
-                FlickLog.Write("GameAutomation",
-                    $"Exact window capture for {recognized!.Name} faulted before arming; retrying display {fallbackMonitor}.");
-                _automaticGameUsedMonitorFallback = true;
-                await StopCaptureManagedAsync();
-                token.ThrowIfCancellationRequested();
-                try
-                {
-                    var fallbackPlan = GameCapturePlan.CreateAutomatic(_settings, recognized!, active);
-                    await StartAutomaticCaptureWithPlanAsync(fallbackPlan, active, recognized!, null, fallbackMonitor, token);
-                    return;
-                }
-                catch (Exception error)
-                {
-                    await StopCaptureManagedAsync(); ClearAutomaticGame();
-                    if (error is not OperationCanceledException)
-                    {
-                        _automaticReplaySession.RecordGameFailure(active.Process);
-                        _gameReplayWaitingHint = "Start replay to retry";
-                        RecordCaptureFailure("automatic-start-failed", "Game replay couldn't start: " + error.Message);
-                    }
-                    PublishGameAutomation("Game replay couldn't start. Start replay to retry.");
-                    return;
-                }
-            }
             if (!configured || !sameChoice || helperFailed)
             {
+                string? failureReason = helperFailed && _health.Snapshot.LastRecordingIssue is { } issue &&
+                    issue.SessionId == _healthSession ? issue.Message : null;
                 if (helperFailed) _automaticReplaySession.RecordGameFailure(active.Process);
                 await StopCaptureManagedAsync(); ClearAutomaticGame();
-                _gameReplayWaitingHint = helperFailed ? "Start replay to retry" : "Waiting for game window";
-                PublishGameAutomation(helperFailed ? "Game replay couldn't continue. Start replay to retry."
-                    : "Waiting for the game window.");
+                if (helperFailed && IsProtectedWindowCaptureFailure(failureReason))
+                {
+                    string message = ProtectedWindowCaptureMessage(recognized!.Name);
+                    _gameReplayWaitingHint = "Protected game window";
+                    StatusDetails = message;
+                    NotifyProtectedGameOnce(active.Process, message);
+                    PublishGameAutomation(message);
+                }
+                else
+                {
+                    _gameReplayWaitingHint = helperFailed ? "Start replay to retry" : "Waiting for game window";
+                    PublishGameAutomation(helperFailed ? "Game replay couldn't continue. Start replay to retry."
+                        : "Waiting for the game window.");
+                }
+                return helperFailed;
             }
-            return;
+            return false;
         }
         var profiles = _settings.ApprovedGameProfiles.Count == 0
             ? Array.Empty<ApprovedGameProfile>() : _settings.ApprovedGameProfiles.ToArray();
         // Off while Flick is idle: the probe never runs unless auto-start is on.
-        if (!AutoGameRecognizer.ShouldPoll(DetectionModes, profiles, false)) return;
+        if (!AutoGameRecognizer.ShouldPoll(DetectionModes, profiles, false)) return false;
         var foreground = await Task.Run(() => _foregroundProbe.Probe(), token);
         token.ThrowIfCancellationRequested();
         var modes = DetectionModes;
         if (!modes.Any || _isPreparingToQuit || (CaptureActive && !_backgroundReplayOwned) || _isRecordingDiagnosticRunning ||
-            DiagnosticReservationAllowed?.Invoke() == false || !profiles.SequenceEqual(_settings.ApprovedGameProfiles)) return;
+            DiagnosticReservationAllowed?.Invoke() == false || !profiles.SequenceEqual(_settings.ApprovedGameProfiles)) return false;
 
         // Absence from window enumeration is NOT exit. Probe each previously
         // approved instance; inaccessible processes remain suppressed.
@@ -316,6 +338,21 @@ public partial class MainViewModel
         var decision = AutoGameRecognizer.Evaluate(modes, profiles, foreground, checked((uint)Environment.ProcessId),
             Environment.ProcessPath ?? "", _gameSuppressed, ignoredExes);
         _lastGameDetectionReason = decision.Reason;
+        if (decision.Reason == GameDetectionReason.Ineligible &&
+            decision.Window is { } ineligibleWindow &&
+            decision.Game is { } protectedGame &&
+            AutoGameRecognizer.IsProtectedGameWindow(ineligibleWindow))
+        {
+            // Keep detection separate from automatic recording authorization: never
+            // auto-record a process whose elevation cannot be verified (PRIVACY.md),
+            // and never fail silently (PRODUCT.md).
+            RecordDetectedGame(protectedGame);
+            string protectedMessage = ProtectedGameMessage(protectedGame.Name);
+            _gameReplayWaitingHint = "Protected game detected";
+            PublishGameAutomation(protectedMessage);
+            NotifyProtectedGameOnce(ineligibleWindow.Process, protectedMessage);
+            return false;
+        }
         _gameReplayWaitingHint = decision.Reason switch
         {
             GameDetectionReason.Suppressed => "Replay paused for game",
@@ -327,13 +364,13 @@ public partial class MainViewModel
             _ => "Waiting for game"
         };
         PublishGameAutomation(decision.StatusText);
-        if (decision.Reason != GameDetectionReason.Eligible || decision.Window == null || decision.Game is not { } game) return;
+        if (decision.Reason != GameDetectionReason.Eligible || decision.Window == null || decision.Game is not { } game) return false;
         RecordDetectedGame(game);
         if (!_automaticReplaySession.CanTryGame(decision.Window.Process))
         {
             _gameReplayWaitingHint = "Start replay to retry";
             PublishGameAutomation("Game replay couldn't start. Start replay to retry.");
-            return;
+            return false;
         }
         var candidate = await Task.Run(() => _gameEnumerator.Revalidate(decision.Window), token);
         token.ThrowIfCancellationRequested();
@@ -341,7 +378,7 @@ public partial class MainViewModel
             candidate.Width < AutoGameRecognizer.MinimumWidth || candidate.Height < AutoGameRecognizer.MinimumHeight ||
             !candidate.Process.Matches(decision.Window.Process) || DetectionModes != modes ||
             (CaptureActive && !_backgroundReplayOwned) || _isPreparingToQuit ||
-            DiagnosticReservationAllowed?.Invoke() == false || !profiles.SequenceEqual(_settings.ApprovedGameProfiles)) return;
+            DiagnosticReservationAllowed?.Invoke() == false || !profiles.SequenceEqual(_settings.ApprovedGameProfiles)) return false;
         GameCapturePlan plan;
         try
         {
@@ -352,7 +389,7 @@ public partial class MainViewModel
         {
             _gameReplayWaitingHint = "Review game audio";
             PublishGameAutomation("Automatic replay is waiting. " + error.Message);
-            return; // No helper, fallback or new process-audio consent is created.
+            return true; // No helper, fallback or new process-audio consent is created.
         }
         // A successful/failed start is not a manual pause. Durable suppression
         // is written only by PauseAutomaticReplayAsync after a real user Stop.
@@ -364,39 +401,13 @@ public partial class MainViewModel
         }
         token.ThrowIfCancellationRequested();
         _automaticGame = candidate; _automaticGameProfile = decision.Profile; _automaticRecognition = game;
-        _automaticGameUsedMonitorFallback = false;
-        _automaticGameSawArmed = false;
         _sessionGamePreferences = GamePreferences.From(_settings);
         _gamePreferencesDeferred = false;
         PublishGameAutomation("Starting replay · " + game.Name);
         try
         {
-            await StartAutomaticCaptureWithPlanAsync(plan, candidate, game, decision.Profile, monitorFallbackDevice: null, token);
-        }
-        catch (Exception error) when (error is not OperationCanceledException &&
-            decision.Profile == null && !_automaticGameUsedMonitorFallback &&
-            ForegroundGameProbe.TryGetMonitorDeviceForWindow(candidate.Hwnd, out string fallbackMonitor))
-        {
-            FlickLog.Write("GameAutomation",
-                $"Exact window capture failed for {game.Name} ({error.Message}); falling back to display {fallbackMonitor}.");
-            _automaticGameUsedMonitorFallback = true;
-            await StopCaptureManagedAsync();
-            token.ThrowIfCancellationRequested();
-            try
-            {
-                await StartAutomaticCaptureWithPlanAsync(plan, candidate, game, decision.Profile, fallbackMonitor, token);
-            }
-            catch (Exception fallbackError)
-            {
-                await StopCaptureManagedAsync(); ClearAutomaticGame();
-                if (fallbackError is not OperationCanceledException)
-                {
-                    _automaticReplaySession.RecordGameFailure(candidate.Process);
-                    _gameReplayWaitingHint = "Start replay to retry";
-                    RecordCaptureFailure("automatic-start-failed", "Game replay couldn't start: " + fallbackError.Message);
-                }
-                PublishGameAutomation("Game replay couldn't start. Start replay to retry.");
-            }
+            await StartAutomaticCaptureWithPlanAsync(plan, candidate, game, decision.Profile, token);
+            return false;
         }
         catch (Exception error)
         {
@@ -404,81 +415,112 @@ public partial class MainViewModel
             if (error is not OperationCanceledException)
             {
                 _automaticReplaySession.RecordGameFailure(candidate.Process);
-                _gameReplayWaitingHint = "Start replay to retry";
-                RecordCaptureFailure("automatic-start-failed", "Game replay couldn't start: " + error.Message);
+                if (IsProtectedWindowCaptureFailure(error.Message))
+                {
+                    string message = ProtectedWindowCaptureMessage(game.Name);
+                    _gameReplayWaitingHint = "Protected game window";
+                    RecordCaptureFailure("automatic-start-failed", message);
+                    NotifyProtectedGameOnce(candidate.Process, message);
+                    PublishGameAutomation(message);
+                }
+                else
+                {
+                    _gameReplayWaitingHint = "Start replay to retry";
+                    RecordCaptureFailure("automatic-start-failed", "Game replay couldn't start: " + error.Message);
+                    PublishGameAutomation("Game replay couldn't start. Start replay to retry.");
+                }
             }
-            PublishGameAutomation("Game replay couldn't start. Start replay to retry.");
+            else
+            {
+                PublishGameAutomation("Game replay couldn't start. Start replay to retry.");
+            }
+            return true;
         }
     }
 
     private async Task StartAutomaticCaptureWithPlanAsync(
         GameCapturePlan plan, GameWindowObservation candidate, RecognizedGame game,
-        ApprovedGameProfile? profile, string? monitorFallbackDevice, CancellationToken token)
+        ApprovedGameProfile? profile, CancellationToken token)
     {
         var settings = plan.Settings;
         var sourceOptions = plan.SourceOptions;
-        string sourceKind = "Window";
-        if (!string.IsNullOrWhiteSpace(monitorFallbackDevice))
-        {
-            settings = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(plan.Settings))!;
-            settings.TargetType = "Monitor";
-            settings.MonitorDevice = monitorFallbackDevice;
-            settings.MonitorIndex = 0;
-            settings.WindowHwnd = 0;
-            sourceOptions = new CaptureStartOptions(ExpectedMonitorId: monitorFallbackDevice);
-            sourceKind = "Monitor";
-        }
         _importCancellation?.Cancel(); _thumbnailCancellation?.Cancel();
-        _captureEpoch++;
-        _healthSession = _health.BeginSession(new RecordingSource(sourceKind, game.Name + " (automatic)", settings.WindowExecutable));
+        int startEpoch = ++_captureEpoch;
+        var host = _captureHost;
+        int[] startActive = { 1 };
+        _healthSession = _health.BeginSession(new RecordingSource("Window", game.Name + " (automatic)", settings.WindowExecutable));
         SetCaptureProfile(null); CaptureStatus = "Starting";
         PublishHealth();
         bool started = false;
-        using var interrupt = token.Register(() => _ = Task.Run(() => _captureHost.Dispose()));
-        var capabilities = await _captureHost.GetCapabilitiesAsync();
-        token.ThrowIfCancellationRequested();
-        if (string.IsNullOrWhiteSpace(monitorFallbackDevice))
+        using var interrupt = token.Register(() => _ = Task.Run(() =>
         {
+            if (Volatile.Read(ref startActive[0]) == 1 &&
+                Volatile.Read(ref _captureEpoch) == startEpoch &&
+                ReferenceEquals(_captureHost, host))
+                host.Dispose();
+        }));
+        try
+        {
+            var capabilities = await _captureHost.GetCapabilitiesAsync();
+            token.ThrowIfCancellationRequested();
             if (!capabilities.ExactWindowBinding) throw new InvalidOperationException("The helper cannot bind an approved game exactly.");
-        }
-        else if (!capabilities.SourceIdentityBinding)
-        {
-            throw new InvalidOperationException("The helper cannot bind the game display safely.");
-        }
-        // Automatic game audio is a session-only upgrade on a further copy;
-        // neither plan.Settings nor saved preferences change.
-        var automaticAudio = profile != null && _settings.GameAudioSource != null ? null
-            : await Task.Run(() => AutomaticGameAudioSettings(settings, candidate, game, capabilities.ExactProcessAudio), token);
-        token.ThrowIfCancellationRequested();
-        if (automaticAudio == null) started = await _captureHost.StartCaptureAsync(settings, sourceOptions);
-        else
-        {
-            string? audioFailure = null;
-            try
+            // Automatic game audio is a session-only upgrade on a further copy;
+            // neither plan.Settings nor saved preferences change.
+            var automaticAudio = profile != null && _settings.GameAudioSource != null ? null
+                : await Task.Run(() => AutomaticGameAudioSettings(settings, candidate, game, capabilities.ExactProcessAudio), token);
+            token.ThrowIfCancellationRequested();
+            if (automaticAudio == null) started = await _captureHost.StartCaptureAsync(settings, sourceOptions);
+            else
             {
-                started = await _captureHost.StartCaptureAsync(automaticAudio, sourceOptions);
-                if (!started) audioFailure = _captureHost.LastStartError;
-            }
-            catch (Exception error) when (error is not OperationCanceledException &&
-                AudioCapturePolicy.IsAudioStartFailure(error.Message))
-            {
-                audioFailure = error.Message;
+                string? audioFailure = null;
+                try
+                {
+                    started = await _captureHost.StartCaptureAsync(automaticAudio, sourceOptions);
+                    if (!started) audioFailure = _captureHost.LastStartError;
+                }
+                catch (Exception error) when (error is not OperationCanceledException &&
+                    AudioCapturePolicy.IsAudioStartFailure(error.Message))
+                {
+                    audioFailure = error.Message;
+                }
+                token.ThrowIfCancellationRequested();
+                if (started)
+                {
+                    _banners?.Remove(AutomaticGameAudioBannerKey);
+                }
+                else
+                {
+                    // Exact-process capture failed closed for that attempt. Only
+                    // an audio failure falls back to the user's own audio setup;
+                    // anything else surfaces through the normal failure path.
+                    if (!AudioCapturePolicy.IsAudioStartFailure(audioFailure))
+                        throw new InvalidOperationException(audioFailure ?? _captureHost.LastStartError);
+                    if (AudioCapturePolicy.IsSeparated(settings) && settings.GameAudioSource == null)
+                    {
+                        string noGameAudio = $"Couldn't attach separate game audio for {game.Name}, and your Audio settings have no fallback game audio source. Select System Audio or pick the game in Settings → Audio.";
+                        _health.RecordRecordingIssue(_healthSession, "automatic-game-audio-failed",
+                            noGameAudio + " " + audioFailure, true);
+                        StatusDetails = noGameAudio;
+                        _banners?.Post(AutomaticGameAudioBannerKey, BannerKind.Warning, noGameAudio,
+                            "Audio settings", () => SettingsPageRequested?.Invoke("Audio"));
+                        throw new InvalidOperationException(noGameAudio);
+                    }
+                    string fallbackNotice = $"Game audio for {game.Name} couldn't be recorded separately, so Flick used your audio settings.";
+                    _health.RecordRecordingIssue(_healthSession, "automatic-game-audio-failed",
+                        fallbackNotice + " " + audioFailure, false);
+                    StatusDetails = fallbackNotice;
+                    _banners?.Post(AutomaticGameAudioBannerKey, BannerKind.Warning, fallbackNotice,
+                        "Audio settings", () => SettingsPageRequested?.Invoke("Audio"));
+                    started = await _captureHost.StartCaptureAsync(settings, sourceOptions);
+                }
             }
             token.ThrowIfCancellationRequested();
-            if (!started)
-            {
-                // Exact-process capture failed closed for that attempt. Only
-                // an audio failure falls back to the user's own audio setup;
-                // anything else surfaces through the normal failure path.
-                if (!AudioCapturePolicy.IsAudioStartFailure(audioFailure))
-                    throw new InvalidOperationException(audioFailure ?? _captureHost.LastStartError);
-                _health.RecordRecordingIssue(_healthSession, "automatic-game-audio-failed",
-                    "Game audio couldn't be recorded separately, so Flick used your audio settings. " + audioFailure, false);
-                started = await _captureHost.StartCaptureAsync(settings, sourceOptions);
-            }
+            if (!started) throw new InvalidOperationException(_captureHost.LastStartError);
         }
-        token.ThrowIfCancellationRequested();
-        if (!started) throw new InvalidOperationException(_captureHost.LastStartError);
+        finally
+        {
+            Volatile.Write(ref startActive[0], 0);
+        }
     }
 
     /// <summary>
@@ -530,7 +572,6 @@ public partial class MainViewModel
     private void ClearAutomaticGame()
     {
         _automaticGame = null; _automaticGameProfile = null; _automaticRecognition = null;
-        _automaticGameUsedMonitorFallback = false; _automaticGameSawArmed = false;
         _sessionGamePreferences = null;
         bool deferred = _gamePreferencesDeferred;
         _gamePreferencesDeferred = false;

@@ -1,8 +1,10 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using LocalClip.Core.Media;
 using LocalClip.Core.Models;
 using LocalClip.Core.Storage;
 using Xunit;
@@ -234,6 +236,159 @@ public sealed class ConnectedFolderTests
         Assert.True(db.DeleteClip(imported.Id));
         Assert.True(File.Exists(original));
         Assert.Empty(db.GetAllClips());
+    }
+
+    [Theory]
+    [InlineData("{CORRUPT JSON")]
+    [InlineData("")]
+    public void CorruptOrEmptyLinkedFolderRegistryRecoversFromBackup(string damagedPrimary)
+    {
+        using var env = new Sandbox();
+        string second = Path.Combine(env.Root, "Second Folder");
+        Directory.CreateDirectory(second);
+        var db = env.Storage();
+        var firstFolder = db.ConnectFolder(env.Media);
+        db.ConnectFolder(second); // Creates connected_sources.json.bak containing firstFolder.
+
+        string sourcesPath = Path.Combine(env.Metadata, "connected_sources.json");
+        Assert.True(File.Exists(DurableJson.BackupPath(sourcesPath)));
+        File.WriteAllText(sourcesPath, damagedPrimary);
+
+        var recovered = env.Storage();
+        var restoredFolder = Assert.Single(recovered.GetConnectedFolders());
+        Assert.Equal(firstFolder.Id, restoredFolder.Id);
+        Assert.Contains("backup", recovered.LastLoadWarning, StringComparison.OrdinalIgnoreCase);
+
+        // Primary was repaired from the validated backup so new links can still be persisted.
+        var readded = recovered.ConnectFolder(second);
+        Assert.Equal(2, env.Storage().GetConnectedFolders().Count);
+        Assert.Equal(second, readded.Path);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{\"Folders\":null,\"IgnoredImportedPaths\":[]}")]
+    [InlineData("{\"Folders\":[null],\"IgnoredImportedPaths\":[]}")]
+    [InlineData("{\"Folders\":[],\"IgnoredImportedPaths\":[null]}")]
+    public void NullEntriesInLinkedFolderRegistryAreRejectedAndPreserved(string badJson)
+    {
+        using var env = new Sandbox();
+        string sourcesPath = Path.Combine(env.Metadata, "connected_sources.json");
+        File.WriteAllText(sourcesPath, badJson);
+
+        var db = env.Storage();
+        Assert.Empty(db.GetConnectedFolders());
+        Assert.Contains("preserved", db.LastLoadWarning, StringComparison.OrdinalIgnoreCase);
+        Assert.Throws<InvalidDataException>(() => db.ConnectFolder(env.Media));
+        Assert.Equal(badJson, File.ReadAllText(sourcesPath));
+    }
+
+    [Fact]
+    public async Task DisconnectingParentFolderPreservesIgnoredTombstonesCoveredByRemainingNestedFolder()
+    {
+        using var env = new Sandbox();
+        string nestedDir = Path.Combine(env.Media, "Valorant");
+        string siblingDir = Path.Combine(env.Media, "Other");
+        Directory.CreateDirectory(nestedDir);
+        Directory.CreateDirectory(siblingDir);
+
+        string nestedClipFile = Path.Combine(nestedDir, "ace.mkv");
+        string otherClipFile = Path.Combine(siblingDir, "clutch.mkv");
+        File.WriteAllBytes(nestedClipFile, [1, 2, 3, 4]);
+        File.WriteAllBytes(otherClipFile, [1, 2, 3, 4]);
+
+        var db = env.Storage();
+        var parentFolder = db.ConnectFolder(env.Media, includeSubfolders: true);
+        var nestedFolder = db.ConnectFolder(nestedDir, includeSubfolders: true);
+
+        var nestedClip = new ClipMetadata
+        {
+            OriginalFilePath = nestedClipFile,
+            SourceKind = "Imported",
+            ConnectedFolderId = nestedFolder.Id
+        };
+        var otherClip = new ClipMetadata
+        {
+            OriginalFilePath = otherClipFile,
+            SourceKind = "Imported",
+            ConnectedFolderId = parentFolder.Id
+        };
+        db.AddOrUpdateClip(nestedClip);
+        db.AddOrUpdateClip(otherClip);
+        Assert.True(db.DeleteClip(nestedClip.Id));
+        Assert.True(db.DeleteClip(otherClip.Id));
+
+        Assert.True(db.DisconnectFolder(parentFolder.Id));
+
+        var restarted = env.Storage();
+        var scan = await restarted.ScanConnectedFolderAsync(nestedFolder.Id);
+        Assert.Equal(1, scan.TotalDiscovered);
+        Assert.Equal(1, scan.Ignored);
+        Assert.Equal(0, scan.Imported);
+
+        string sourcesPath = Path.Combine(env.Metadata, "connected_sources.json");
+        using var doc = JsonDocument.Parse(File.ReadAllText(sourcesPath));
+        var ignored = doc.RootElement.GetProperty("IgnoredImportedPaths")
+            .EnumerateArray().Select(e => e.GetString()).ToList();
+        Assert.Single(ignored);
+        Assert.Equal(ClipLibraryPaths.Normalize(nestedClipFile), ignored[0], ignoreCase: true);
+    }
+
+    [Fact]
+    public void ReconnectingFolderWithDifferentIncludeSubfoldersUpdatesAndPersists()
+    {
+        using var env = new Sandbox();
+        var db = env.Storage();
+        var initial = db.ConnectFolder(env.Media, includeSubfolders: false);
+        Assert.False(initial.IncludeSubfolders);
+
+        var updated = db.ConnectFolder(env.Media, includeSubfolders: true);
+        Assert.Equal(initial.Id, updated.Id);
+        Assert.True(updated.IncludeSubfolders);
+
+        var restarted = env.Storage();
+        var persisted = Assert.Single(restarted.GetConnectedFolders());
+        Assert.Equal(initial.Id, persisted.Id);
+        Assert.True(persisted.IncludeSubfolders);
+    }
+
+    [Fact]
+    public async Task RescanMediaFolderSkipsCorruptFileAndRegistersValidOnes()
+    {
+        using var env = new Sandbox();
+        string badPath = env.Video("01_bad.mkv");
+        string goodPath = env.Video("02_good.mkv");
+        var storage = new ClipStorage(AppSettings.CreateDefault(),
+            new SelectiveTestProber(goodPath), metadataDirectory: env.Metadata);
+
+        await storage.RescanMediaFolderAsync(env.Media);
+
+        var registered = Assert.Single(storage.GetAllClips());
+        Assert.Equal(ClipLibraryPaths.Normalize(goodPath), registered.OriginalFilePath, ignoreCase: true);
+        Assert.True(File.Exists(badPath));
+    }
+
+    private sealed class SelectiveTestProber(string validPath) : MediaProber("unused-ffprobe", "unused-ffmpeg")
+    {
+        public override Task<ProbeResult> ProbeFileAsync(string filePath, CancellationToken cancellationToken = default)
+        {
+            if (ClipLibraryPaths.FileComparer.Equals(ClipLibraryPaths.Normalize(filePath), ClipLibraryPaths.Normalize(validPath)))
+            {
+                return Task.FromResult(new ProbeResult
+                {
+                    IsValid = true,
+                    DurationSeconds = 10,
+                    Width = 1920,
+                    Height = 1080,
+                    Fps = 60,
+                    VideoCodec = "h264"
+                });
+            }
+            return Task.FromResult(new ProbeResult { IsValid = false, ErrorMessage = "corrupt fixture" });
+        }
+
+        public override Task<string> GenerateThumbnailAsync(string videoPath, string outputThumbnailPath,
+            double positionSec = 1.0, CancellationToken cancellationToken = default) => Task.FromResult("");
     }
 
 }

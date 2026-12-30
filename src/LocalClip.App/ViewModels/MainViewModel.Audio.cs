@@ -27,10 +27,15 @@ public partial class MainViewModel
     }
     private async Task<string> RunOwnedPlaybackPreviewAsync(Func<CancellationToken, Task<string>> worker, CancellationToken cancellationToken)
     {
-        if (IsCaptureActive || IsImporting || IsExporting || IsBackgroundWorkActive || _isPreparingToQuit)
+        if (IsCaptureActive || IsImporting || IsExporting || HasBlockingBackgroundWorkForPreview || _isPreparingToQuit)
             throw new InvalidOperationException("Finish active work before creating a playback preview.");
         SetBuildingAudioPreview(true); // Both preview routes reserve this single worker before the first await.
-        try { return await _audioPreviewOperation.StartAsync(worker, cancellationToken); }
+        try
+        {
+            if (_thumbnailOperations.Count > 0 && !await StopSelectedThumbnailAsync())
+                throw new InvalidOperationException("Thumbnail work is still stopping. Wait before creating a playback preview.");
+            return await _audioPreviewOperation.StartAsync(worker, cancellationToken);
+        }
         finally { SetBuildingAudioPreview(false); }
     }
     public Task<bool> CancelAudioPreviewAndWaitAsync(bool allowSettledShutdown = false) =>

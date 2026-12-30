@@ -52,6 +52,7 @@ public partial class EditorView
     /// <summary>Esc and Back: a library clip returns to the shelf; Rewind discards (with Undo) first.</summary>
     private void RequestBack()
     {
+        if (TrimTimeline.CancelPendingKeyboardRange()) return;
         if (_editor.IsKeepingRewind) return; // Keep is copying the snapshot: stay until it finishes.
         if (_editor.IsRewind) DiscardOpenRewind();
         BackRequested?.Invoke();
@@ -62,12 +63,14 @@ public partial class EditorView
     {
         CancelPendingPreview();
         SuspendPlayback(clearSource: true);
+        ReleaseVideoPlayer();
         var session = _editor.LeaveRewind();
         if (session != null) Discard(session);
     }
 
     private void Discard(RewindSession session)
     {
+        ReleaseVideoPlayer();
         if (RewindDiscardRequested != null) RewindDiscardRequested(session);
         else _ = Task.Run(() => MainViewModel.DeleteRewindSnapshot(session.Path));
     }
@@ -79,6 +82,7 @@ public partial class EditorView
         // The player must let go of the snapshot before it is copied and deleted.
         CancelPendingPreview();
         SuspendPlayback(clearSource: true);
+        ReleaseVideoPlayer();
         var clip = await _editor.KeepRewindAsync(start, end);
         if (clip == null)
         {

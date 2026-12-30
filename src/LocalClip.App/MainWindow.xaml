@@ -23,7 +23,7 @@
             <Setter Property="Background" Value="{DynamicResource Flick.Brush.TrackFill}"/>
             <Setter Property="BorderBrush" Value="{DynamicResource Flick.Brush.Stroke}"/>
             <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Control}"/>
-            <Setter Property="Height" Value="{StaticResource Flick.Size.Control}"/>
+            <Setter Property="MinHeight" Value="{StaticResource Flick.Size.Control}"/>
             <Setter Property="Padding" Value="32,0,64,0"/>
             <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True"/>
         </Style>
@@ -177,7 +177,7 @@
                         <Button x:Name="BtnExportDiagnostics" Content="Export diagnostics" HorizontalAlignment="Left" Click="BtnExportDiagnostics_Click" IsEnabled="{Binding CanExportDiagnostics}" Style="{StaticResource Flick.Button.Secondary}" AutomationProperties.Name="Export redacted diagnostics" AutomationProperties.HelpText="Save a local troubleshooting ZIP with recording states and numeric health details. No videos, titles, paths or credentials."/>
                     </WrapPanel>
                     <CheckBox x:Name="ChkDiagnosticAudio" Content="Include audio" ToolTip="Use your configured system audio and microphone in this test." IsChecked="False" IsEnabled="{Binding CanRunRecordingDiagnostic}" Style="{StaticResource Flick.Input.CheckBox}" Margin="0,7,0,0" AutomationProperties.Name="Include configured audio in recording test" AutomationProperties.HelpText="Off by default. Confirmation names system audio and microphone separately. Your normal recording preferences are kept."/>
-                    <TextBlock x:Name="TxtRecordingDiagnosticStatus" Text="{Binding DiagnosticTestStatusText}" TextWrapping="Wrap" MaxHeight="32" TextTrimming="CharacterEllipsis" Style="{StaticResource Flick.Text.Caption}" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="TxtRecordingDiagnosticStatus" Text="{Binding DiagnosticTestStatusText}" ToolTip="{Binding DiagnosticTestStatusText}" TextWrapping="Wrap" MaxHeight="64" TextTrimming="CharacterEllipsis" Style="{StaticResource Flick.Text.Caption}" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"/>
                     <TextBlock x:Name="TxtDiagnosticStatus" Text="{Binding DiagnosticStatusText}" TextWrapping="Wrap" Style="{StaticResource Flick.Text.Caption}" Margin="0,7,0,0" AutomationProperties.LiveSetting="Polite"/>
                 </StackPanel>
                 <ScrollViewer x:Name="RecordingHealthScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -245,8 +245,8 @@
             </Border.Style>
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*" MinWidth="140"/>
+                    <ColumnDefinition Width="Auto" MaxWidth="340"/>
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="TxtStatusDetails" Text="{Binding StatusDetails}" ToolTip="{Binding StatusDetails}" Style="{StaticResource Flick.Text.Caption}"
                            TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" AutomationProperties.LiveSetting="Polite"/>

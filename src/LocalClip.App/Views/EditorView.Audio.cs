@@ -12,7 +12,7 @@ public partial class EditorView
     private async void BuildAudioMixPreview_Click(object sender, RoutedEventArgs e)
     {
         var clip = _vm.SelectedClip;
-        if (clip?.IsAvailableForUi != true || _vm.IsCaptureActive || _vm.IsExporting || _vm.IsBackgroundWorkActive)
+        if (_editor.IsRewind || clip?.IsAvailableForUi != true || _vm.IsCaptureActive || _vm.IsImporting || _vm.IsExporting || _vm.IsBackgroundWorkActive || _vm.IsRecordingDiagnosticRunning)
         {
             _vm.StatusDetails = "Finish recording and background work before previewing the audio mix."; return;
         }
@@ -21,7 +21,7 @@ public partial class EditorView
         _previewCancellation = cancellation;
         string fingerprint = ExportFingerprint.Compute(clip.OriginalFilePath, clip.TrimStartSeconds, clip.TrimEndSeconds, clip.AudioTracks, _vm.TargetSizeMb);
         double previewOrigin = clip.TrimStartSeconds;
-        BtnAudioMixPreview.IsEnabled = false;
+        UpdateSelectedAvailabilityUi(refreshPoster: false);
         _vm.StatusDetails = "Creating a local preview of the selected audio mix…";
         try
         {
@@ -29,8 +29,8 @@ public partial class EditorView
             if (cancellation.IsCancellationRequested || !_vm.CanPresentAudioMixPreview || _vm.SelectedClip?.Id != clip.Id || fingerprint !=
                 ExportFingerprint.Compute(clip.OriginalFilePath, clip.TrimStartSeconds, clip.TrimEndSeconds, clip.AudioTracks, _vm.TargetSizeMb)) return;
             _previewWasReencoded = true;
-            SetPreviewSource(path, PlayerView.AudioMix, true, originalStartSeconds: previewOrigin);
-            _vm.StatusDetails = "Audio mix preview · trim and levels applied · up to 3 minutes · original unchanged";
+            if (SetPreviewSource(path, PlayerView.AudioMix, true, originalStartSeconds: previewOrigin))
+                _vm.StatusDetails = "Audio mix preview · trim and levels applied · up to 3 minutes · original unchanged";
         }
         catch (OperationCanceledException) { }
         catch (PlaybackPreviewCacheLimitException error)
@@ -42,7 +42,6 @@ public partial class EditorView
         {
             if (ReferenceEquals(_previewCancellation, cancellation)) _previewCancellation = null;
             cancellation.Dispose();
-            BtnAudioMixPreview.IsEnabled = true;
             UpdateSelectedAvailabilityUi(refreshPoster: false);
         }
     }

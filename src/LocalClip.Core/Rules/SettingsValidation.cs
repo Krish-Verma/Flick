@@ -46,7 +46,9 @@ public static class SettingsValidation
 
         if (settings.ReplayDurationSeconds is < 15 or > 120)
             yield return "Choose 15–120 seconds.";
-        if (settings.VideoWidth < 1 || settings.VideoHeight < 1 || settings.VideoFps < 1 || settings.VideoBitrateKbps < 1)
+        if (settings.VideoWidth < 1 || settings.VideoHeight < 1 || settings.VideoFps < 1 ||
+            settings.VideoBitrateKbps < RecordingProfiles.MinVideoBitrateKbps ||
+            settings.VideoBitrateKbps > RecordingProfiles.MaxVideoBitrateKbps)
             yield return "Choose a valid recording quality.";
         if (!ShareExportTargets.IsValid(settings.DiscordTargetSizeMb))
             yield return "Choose a file limit from 1 to 250 MB.";
@@ -61,7 +63,7 @@ public static class SettingsValidation
             yield return $"Choose {SaveLengthTrim.MinSeconds}–{SaveLengthTrim.MaxSeconds} seconds for each save-length shortcut.";
         var chords = new List<string> { toggle, save };
         chords.AddRange(extras.Select(hotkey => hotkey?.Chord ?? "").Where(chord => !string.IsNullOrWhiteSpace(chord)));
-        foreach (string optional in new[] { settings.MarkMomentHotkey, settings.RewindHotkey })
+        foreach (string optional in new[] { settings.MarkMomentHotkey, settings.RewindHotkey, settings.MicMuteHotkey, settings.SwitchOutputHotkey })
             if (!string.IsNullOrWhiteSpace(optional)) chords.Add(optional);
         foreach (string chord in chords.Skip(2))
             if (!isValidChord(chord)) yield return $"{chord.Trim()} can't be used as a shortcut.";

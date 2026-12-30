@@ -117,6 +117,8 @@ struct ActiveCapture {
     std::chrono::steady_clock::time_point start_time;
     std::chrono::steady_clock::time_point stall_since{};
     bool stall_tracking = false;
+    bool has_usable_video_frame = false;
+    std::string fault_detail;
     std::atomic<bool> is_armed{false};
 
     obs_source_t *video_source = nullptr;
@@ -300,9 +302,32 @@ static std::filesystem::path runtime_bin_directory() {
 static void internal_stop_capture(const std::string &reason);
 static void cleanup_capture_resources();
 
+static bool query_file_identity(const std::filesystem::path &path, flick::capture::FileIdentity &out) {
+    HANDLE handle = CreateFileW(
+        path.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const BOOL ok = GetFileInformationByHandle(handle, &info);
+    CloseHandle(handle);
+    if (!ok) return false;
+    out.volume_serial = info.dwVolumeSerialNumber;
+    out.index_high = info.nFileIndexHigh;
+    out.index_low = info.nFileIndexLow;
+    out.size_high = info.nFileSizeHigh;
+    out.size_low = info.nFileSizeLow;
+    return true;
+}
+
 // Replay buffer callbacks: only the current OBS output and save request can
 // publish a clip. Never pick the newest file from a directory (stale-clip bug).
 static void on_replay_saved(void *data, calldata_t *cd) {
+    (void)cd;
     obs_output_t *output = reinterpret_cast<obs_output_t*>(data);
     std::string save_id;
     std::string out_dir;
@@ -369,9 +394,26 @@ static void on_replay_saved(void *data, calldata_t *cd) {
         return;
     }
 
+    // Pin the exact NTFS/FAT file identity before entering any rename retries
+    // so a swapped or recreated path can never be moved or deleted as ours.
+    flick::capture::FileIdentity original_identity{};
+    if (!query_file_identity(source, original_identity) || !original_identity.non_empty()) {
+        reject("Could not verify replay file identity before finalizing");
+        return;
+    }
+
+    auto cleanup_unmoved_temp = [&] {
+        if (!temp) return;
+        flick::capture::FileIdentity current{};
+        if (query_file_identity(source, current) && original_identity.same_file(current)) {
+            DeleteFileW(source.c_str());
+        }
+    };
+
     // Each request gets a distinct immutable name even when multiple saves
     // occur within the same wall-clock second. MoveFileW never replaces.
     if (!flick::capture::valid_save_id(save_id)) {
+        cleanup_unmoved_temp();
         reject("Replay save ID was invalid");
         return;
     }
@@ -379,6 +421,7 @@ static void on_replay_saved(void *data, calldata_t *cd) {
     // save was accepted); regular saves stay in the originals folder.
     const auto target_directory = temp ? rewind_directory() : directory;
     if (target_directory.empty()) {
+        cleanup_unmoved_temp();
         reject("Rewind folder is unavailable");
         return;
     }
@@ -411,6 +454,7 @@ static void on_replay_saved(void *data, calldata_t *cd) {
     auto claimed = make_claimed_path(0);
     bool moved = false;
     bool cancelled = false;
+    bool identity_changed = false;
     DWORD last_move_error = 0;
     for (int attempt = 0; attempt < kMaxMoveAttempts; ++attempt) {
         {
@@ -418,6 +462,13 @@ static void on_replay_saved(void *data, calldata_t *cd) {
             if (g_cap.replay_output != output || !g_cap.save.pending() || g_cap.save.id() != save_id) {
                 cancelled = true;
                 break;
+            }
+            if (attempt > 0) {
+                flick::capture::FileIdentity current_identity{};
+                if (!query_file_identity(source, current_identity) || !original_identity.same_file(current_identity)) {
+                    identity_changed = true;
+                    break;
+                }
             }
             // Commit ownership and the claim together: timeout cannot
             // concurrently fail this ID and let a late mux publish another save.
@@ -437,6 +488,9 @@ static void on_replay_saved(void *data, calldata_t *cd) {
         if (!is_retryable_move_error(last_move_error) || attempt + 1 >= kMaxMoveAttempts) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms(attempt)));
     }
+    if ((cancelled || !moved) && !identity_changed) {
+        cleanup_unmoved_temp();
+    }
     if (cancelled) return;
     if (!moved) {
         bool completed = false;
@@ -446,8 +500,11 @@ static void on_replay_saved(void *data, calldata_t *cd) {
                 completed = g_cap.save.complete(save_id);
         }
         if (completed) {
+            const std::string reason = identity_changed
+                ? "Replay source file changed or disappeared while retrying finalization; refusing to rename another file"
+                : ("Could not finalize the unique replay file without overwriting another clip (Win32 error " + std::to_string(last_move_error) + ")");
             send_event("save_failed", {
-                {"reason", "Could not finalize the unique replay file without overwriting another clip (Win32 error " + std::to_string(last_move_error) + ")"},
+                {"reason", reason},
                 {"save_id", save_id}
             });
         }
@@ -799,6 +856,7 @@ static bool start_capture_attempt(const json &params, const flick::capture::Enco
     g_cap.system_device_id = params.value("system_device_id", "default");
     g_cap.target_exe.clear();
     g_cap.target_title.clear();
+    g_cap.has_usable_video_frame = false;
 
     std::error_code directory_error;
     if (g_cap.output_dir.empty() ||
@@ -1123,6 +1181,8 @@ static bool start_capture_session(const json &params, std::string &out_err) {
             return false;
         }
         g_cap.state = CaptureState::Starting;
+        g_cap.has_usable_video_frame = false;
+        g_cap.fault_detail.clear();
     }
     try {
         cleanup_capture_resources();
@@ -1130,12 +1190,20 @@ static bool start_capture_session(const json &params, std::string &out_err) {
         const bool allow_software = params.value("allow_software_fallback", true);
         const flick::capture::Profile profile{params.value("width", 1920), params.value("height", 1080),
                                               params.value("fps", 30), params.value("bitrate_kbps", 15000)};
-        // Validate before OBS initialization, including unknown explicit IDs.
-        (void)flick::capture::candidates(requested, allow_software, {});
-        const auto bootstrap = flick::capture::profile_for(*flick::capture::find_encoder("obs_x264"), profile);
+        // Validate before OBS initialization, including unknown explicit IDs, and
+        // bootstrap with the first planned candidate's profile to avoid an
+        // unnecessary obs_reset_video teardown/reinit on cold start.
+        const auto bootstrap = flick::capture::bootstrap_profile(requested, allow_software, profile);
         const int duration = params.value("duration_sec", 30), buffer = params.value("buffer_mb", 256);
         flick::capture::validate_replay_limits(duration, buffer);
-        if (!g_obs_initialized && !ensure_obs_init(bootstrap.width, bootstrap.height, bootstrap.fps)) {
+        bool obs_ready = g_obs_initialized.load() || ensure_obs_init(bootstrap.width, bootstrap.height, bootstrap.fps);
+        if (!obs_ready && allow_software) {
+            const auto cpu_bootstrap = flick::capture::profile_for(*flick::capture::find_encoder("obs_x264"), profile);
+            if (cpu_bootstrap.width != bootstrap.width || cpu_bootstrap.height != bootstrap.height || cpu_bootstrap.fps != bootstrap.fps) {
+                obs_ready = ensure_obs_init(cpu_bootstrap.width, cpu_bootstrap.height, cpu_bootstrap.fps);
+            }
+        }
+        if (!obs_ready) {
             out_err = "OBS D3D11 capture initialization failed. Install current GPU drivers and the Microsoft Visual C++ v14 x64 runtime; Windows graphics support is required.";
             internal_stop_capture("initialization_failed");
             return false;
@@ -1297,7 +1365,11 @@ static void cleanup_capture_resources() {
     // before a retry changes the video canvas/device resources.
     if (g_obs_initialized) obs_wait_for_destroy_queue();
 
-    { std::lock_guard<std::mutex> lock(g_state_mutex); g_cap.save.reset(); }
+    {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        g_cap.save.reset();
+        g_cap.has_usable_video_frame = false;
+    }
 
     g_cap.encoder_id.clear();
     g_cap.encoder_name.clear();
@@ -1319,12 +1391,55 @@ static void internal_stop_capture(const std::string &reason) {
         std::lock_guard<std::mutex> lock(g_state_mutex);
         g_cap.state = CaptureState::Off;
         g_cap.is_armed = false;
+        g_cap.has_usable_video_frame = false;
+        g_cap.fault_detail.clear();
     }
 
     json d;
     d["state"] = "Off";
     d["reason"] = reason;
     send_event("state_changed", d);
+}
+
+struct WindowSourceStatus {
+    bool queried = false;
+    bool terminal = false;
+    bool init_failed = false;
+    bool has_usable_video_frame = false;
+};
+
+static WindowSourceStatus query_window_source_status() {
+    WindowSourceStatus result;
+    if (g_cap.target_type != "window" || !g_cap.video_source) return result;
+    if (proc_handler_t *ph = obs_source_get_proc_handler(g_cap.video_source)) {
+        calldata_t status;
+        calldata_init(&status);
+        if (proc_handler_call(ph, "get_window_status", &status)) {
+            result.queried = true;
+            result.terminal = calldata_bool(&status, "terminal");
+            result.init_failed = calldata_bool(&status, "init_failed");
+            result.has_usable_video_frame = calldata_bool(&status, "has_usable_video_frame");
+        }
+        calldata_free(&status);
+    }
+    return result;
+}
+
+static bool refresh_video_readiness(TargetAvailability availability, bool &source_has_dimensions,
+                                    WindowSourceStatus *out_window_status = nullptr) {
+    source_has_dimensions = g_cap.video_source &&
+                            obs_source_get_width(g_cap.video_source) > 0 &&
+                            obs_source_get_height(g_cap.video_source) > 0;
+    if (g_cap.target_type == "window") {
+        const auto ws = query_window_source_status();
+        if (out_window_status) *out_window_status = ws;
+        g_cap.has_usable_video_frame = ws.queried && ws.has_usable_video_frame;
+    } else if (g_cap.target_type == "monitor") {
+        if (availability == TargetAvailability::Available && source_has_dimensions) {
+            g_cap.has_usable_video_frame = true;
+        }
+    }
+    return source_has_dimensions && g_cap.has_usable_video_frame;
 }
 
 // Save replay buffer request
@@ -1343,12 +1458,27 @@ static bool trigger_save_replay(const std::string &save_id, const std::string &,
     if (availability == TargetAvailability::Lost) {
         g_cap.state = CaptureState::Faulted;
         g_cap.is_armed = false;
+        g_cap.fault_detail = out_err;
         send_event("fault", {{"reason", out_err}});
         return false;
     }
-    const bool source_has_video = g_cap.video_source && obs_source_get_width(g_cap.video_source) && obs_source_get_height(g_cap.video_source);
-    if ((availability != TargetAvailability::TemporarilyHidden && !source_has_video) ||
-        !replay_snapshot().save_ready) {
+    bool source_has_dimensions = false;
+    WindowSourceStatus window_status;
+    (void)refresh_video_readiness(availability, source_has_dimensions, &window_status);
+    if (g_cap.target_type == "window" && window_status.terminal) {
+        out_err = window_status.init_failed
+            ? "Selected window could not be captured directly (protected or anti-cheat window)"
+            : "Selected window was closed or could no longer be captured; reselect a visible window";
+        g_cap.state = CaptureState::Faulted;
+        g_cap.is_armed = false;
+        g_cap.fault_detail = out_err;
+        send_event("fault", {{"reason", out_err}});
+        return false;
+    }
+    const bool target_temporarily_hidden = availability == TargetAvailability::TemporarilyHidden;
+    const bool history_ready = replay_snapshot().save_ready;
+    if (!flick::capture::can_save_replay(target_temporarily_hidden, source_has_dimensions,
+                                         g_cap.has_usable_video_frame, history_ready)) {
         out_err = "No decodable replay video is retained yet; wait for the selected source to produce video";
         return false;
     }
@@ -1421,33 +1551,22 @@ static json get_current_status() {
         g_cap.is_armed = false;
         fault_reason = "capture_output_stopped";
         const char *detail = g_cap.replay_output ? obs_output_get_last_error(g_cap.replay_output) : nullptr;
-        send_event("fault", {{"reason", detail && *detail ? detail : "Capture output stopped unexpectedly; check GPU drivers or try CPU compatibility mode"}});
+        g_cap.fault_detail = detail && *detail ? detail : "Capture output stopped unexpectedly; check GPU drivers or try CPU compatibility mode";
+        send_event("fault", {{"reason", g_cap.fault_detail}});
     }
 
     std::string target_error;
     bool target_valid = true;
     bool target_temporarily_hidden = false;
+    bool source_has_dimensions = false;
     bool source_ready = false;
     auto capturing = [&] { return g_cap.state == CaptureState::Buffering || g_cap.state == CaptureState::Armed || g_cap.state == CaptureState::Paused; };
     if (capturing()) {
         const auto availability = selected_target_availability(/*require_visible=*/false, target_error);
         target_valid = availability != TargetAvailability::Lost;
         target_temporarily_hidden = availability == TargetAvailability::TemporarilyHidden;
-        source_ready = g_cap.video_source && obs_source_get_width(g_cap.video_source) && obs_source_get_height(g_cap.video_source);
-
-        bool window_terminal = false;
-        bool window_init_failed = false;
-        if (g_cap.target_type == "window" && g_cap.video_source) {
-            if (proc_handler_t *ph = obs_source_get_proc_handler(g_cap.video_source)) {
-                calldata_t status;
-                calldata_init(&status);
-                if (proc_handler_call(ph, "get_window_status", &status)) {
-                    window_terminal = calldata_bool(&status, "terminal");
-                    window_init_failed = calldata_bool(&status, "init_failed");
-                }
-                calldata_free(&status);
-            }
-        }
+        WindowSourceStatus window_status;
+        source_ready = refresh_video_readiness(availability, source_has_dimensions, &window_status);
 
         const auto now = std::chrono::steady_clock::now();
         bool stalled = false;
@@ -1464,23 +1583,28 @@ static json get_current_status() {
             stalled = (now - g_cap.stall_since > std::chrono::seconds(10));
         }
 
-        if (!target_valid || window_terminal || stalled) {
+        if (!target_valid || window_status.terminal || stalled) {
             g_cap.state = CaptureState::Faulted;
             g_cap.is_armed = false;
             fault_reason = "capture_target_lost";
             if (target_error.empty()) {
-                target_error = window_init_failed
+                target_error = window_status.init_failed
                     ? "Selected window could not be captured directly (protected or anti-cheat window)"
                     : "Selected source did not produce video; reselect a visible source or check graphics support";
             }
-            send_event("fault", {{"reason", target_error}});
+            g_cap.fault_detail = target_error;
+            send_event("fault", {{"reason", g_cap.fault_detail}});
         }
     }
     if (capturing() && g_cap.separated_audio) {
         const auto audio = audio_configuration_json();
         for (const auto &source : audio["audio_sources"]) if (source.value("state", "") == "Lost") {
-            g_cap.state = CaptureState::Faulted; g_cap.is_armed = false; fault_reason = "capture_audio_source_lost";
-            send_event("fault", {{"reason", "A selected app audio process exited or stopped. Replay stopped; refresh the audio selection."}}); break;
+            g_cap.state = CaptureState::Faulted;
+            g_cap.is_armed = false;
+            fault_reason = "capture_audio_source_lost";
+            g_cap.fault_detail = "A selected app audio process exited or stopped. Replay stopped; refresh the audio selection.";
+            send_event("fault", {{"reason", g_cap.fault_detail}});
+            break;
         }
     }
     const auto history = replay_snapshot();
@@ -1490,27 +1614,33 @@ static json get_current_status() {
             g_cap.state = CaptureState::Faulted;
             g_cap.is_armed = false;
             fault_reason = "capture_buffer_tracking_failed";
-            send_event("fault", {{"reason", "Replay buffer tracking failed; restart capture"}});
+            g_cap.fault_detail = "Replay buffer tracking failed; restart capture";
+            send_event("fault", {{"reason", g_cap.fault_detail}});
         }
     }
-    if (g_cap.state == CaptureState::Buffering || g_cap.state == CaptureState::Armed) {
-        const bool video_available = source_ready || target_temporarily_hidden;
-        const auto next_state = video_available && history.save_ready ? CaptureState::Armed : CaptureState::Buffering;
-        g_cap.is_armed = next_state == CaptureState::Armed;
+    const auto readiness = flick::capture::evaluate_capture_readiness(
+        target_temporarily_hidden, source_has_dimensions, g_cap.has_usable_video_frame, history.save_ready);
+    if (capturing()) {
+        const auto next_state =
+            readiness.next_state == flick::capture::ReadinessState::Paused ? CaptureState::Paused :
+            readiness.next_state == flick::capture::ReadinessState::Armed ? CaptureState::Armed :
+            CaptureState::Buffering;
+        g_cap.is_armed = readiness.is_armed;
         if (g_cap.state != next_state) {
             g_cap.state = next_state;
             send_event("state_changed", {{"state", state_to_string(next_state)}});
         }
     }
 
-    const double buffered = capturing() && (source_ready || target_temporarily_hidden) ? (std::min)(static_cast<double>(g_cap.duration_sec), history.seconds) : 0.0;
+    const double buffered = capturing() && readiness.has_retained_video ? (std::min)(static_cast<double>(g_cap.duration_sec), history.seconds) : 0.0;
     if (g_cap.save.pending() &&
         std::chrono::steady_clock::now() - g_cap.pending_save_start > std::chrono::seconds(30)) {
         const auto expired_id = g_cap.save.fail_pending();
         g_cap.state = CaptureState::Faulted;
         g_cap.is_armed = false;
         fault_reason = "capture_save_timed_out";
-        send_event("save_failed", {{"reason", "Replay save timed out after 30 seconds; capture stopped to protect save identity"}, {"save_id", expired_id}});
+        g_cap.fault_detail = "Replay save timed out after 30 seconds; capture stopped to protect save identity";
+        send_event("save_failed", {{"reason", g_cap.fault_detail}, {"save_id", expired_id}});
     }
     j["buffered_sec"] = buffered;
     j["max_sec"] = g_cap.duration_sec;
@@ -1524,6 +1654,7 @@ static json get_current_status() {
     j["state"] = state_to_string(g_cap.state);
     j["is_armed"] = g_cap.is_armed.load();
     if (!fault_reason.empty()) j["fault_reason"] = fault_reason;
+    if (!g_cap.fault_detail.empty()) j["fault_detail"] = g_cap.fault_detail;
 
     // Process memory usage (private bytes)
     PROCESS_MEMORY_COUNTERS_EX pmc;

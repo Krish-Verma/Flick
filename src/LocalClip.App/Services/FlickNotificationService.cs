@@ -62,8 +62,42 @@ public sealed class FlickNotificationService : IDisposable
             copy == null ? null : () => CopyFromToastAsync(detail, copy), open, ToastText.SavedDuration, PrimaryKeepsToast: true));
     }
 
+    /// <summary>Structured variant of <see cref="NotifyClipSaved"/> that surfaces explicit copy/export failure messages.</summary>
+    public void NotifyClipSavedDetailed(string gameName, double durationSeconds, bool showOverlay, bool playSound, string tone,
+        string customPath, Func<Task<ShareOperationResult>>? copyDetailed, Action? open)
+    {
+        if (_disposed) return;
+        if (!_dispatcher.CheckAccess())
+        {
+            _ = _dispatcher.BeginInvoke(new Action(() =>
+                NotifyClipSavedDetailed(gameName, durationSeconds, showOverlay, playSound, tone, customPath, copyDetailed, open)));
+            return;
+        }
+        if (playSound) PlayChime(tone, customPath);
+        if (!showOverlay) return;
+        string detail = ToastText.SavedDetail(gameName, durationSeconds);
+        Show(new ToastRequest(ToastText.Saved, detail, false,
+            copyDetailed == null ? "" : ToastText.CopyForDiscord, open == null ? "" : ToastText.Open, copyDetailed != null,
+            copyDetailed == null ? null : () => CopyFromToastDetailedAsync(detail, copyDetailed), open, ToastText.SavedDuration, PrimaryKeepsToast: true));
+    }
+
     /// <summary>Copy for Discord from the toast: "Preparing for Discord…", then "Copied, paste in Discord" or why not.</summary>
     private async Task CopyFromToastAsync(string detail, Func<Task<bool>> copy)
+    {
+        ShareService.ClearLastCopyFailureReason();
+        await CopyFromToastCoreAsync(detail, async () =>
+        {
+            bool copied = await copy();
+            if (copied) return new ShareOperationResult(true);
+            string? reason = ShareService.LastCopyFailureReason;
+            return new ShareOperationResult(false, null, reason ?? "");
+        });
+    }
+
+    private Task CopyFromToastDetailedAsync(string detail, Func<Task<ShareOperationResult>> copyDetailed) =>
+        CopyFromToastCoreAsync(detail, copyDetailed);
+
+    private async Task CopyFromToastCoreAsync(string detail, Func<Task<ShareOperationResult>> copy)
     {
         var window = _window;
         if (window == null) return;
@@ -74,7 +108,13 @@ public sealed class FlickNotificationService : IDisposable
         window.Body.SetActionsEnabled(false);
         bool copied;
         string failure = "";
-        try { copied = await copy(); }
+        try
+        {
+            var result = await copy();
+            copied = result.Success;
+            if (!copied && !string.IsNullOrWhiteSpace(result.ErrorMessage))
+                failure = ToastText.FailureDetail(result.ErrorMessage);
+        }
         catch (Exception error) { copied = false; failure = ToastText.FailureDetail(error.Message); }
         finally { if (generation == _generation) _copyInProgress = false; }
         if (_disposed || generation != _generation || !ReferenceEquals(_window, window)) return;
@@ -335,21 +375,47 @@ public sealed class FlickNotificationService : IDisposable
         }
     }
 
+    public const string CustomChimeBannerKey = "custom-chime-failed";
+    public event Action<string>? CustomChimeLoadFailed;
+
     private enum ToneKind { Chime, Quiet, Failure, Tick }
 
-    private void PlayGenerated(ToneKind kind) => PlaySound(() => CreateToneWave(kind));
+    private void PlayGenerated(ToneKind kind) => PlaySound(() => CreateToneWave(kind), isCustom: false);
 
-    private void PlayChime(string tone, string customPath) => PlaySound(() =>
+    private void PlayChime(string tone, string customPath)
     {
-        try
+        bool isCustom = tone == "Custom";
+        PlaySound(() =>
         {
-            return tone == "Custom" ? new MemoryStream(NotificationSoundFile.Read(customPath))
-                : CreateToneWave(tone == "Quiet" ? ToneKind.Quiet : ToneKind.Chime);
-        }
-        catch { return CreateToneWave(ToneKind.Chime); }
-    });
+            try
+            {
+                if (isCustom)
+                {
+                    var stream = new MemoryStream(NotificationSoundFile.Read(customPath));
+                    _silenceBanners?.Remove(CustomChimeBannerKey);
+                    return stream;
+                }
+                _silenceBanners?.Remove(CustomChimeBannerKey);
+                return CreateToneWave(tone == "Quiet" ? ToneKind.Quiet : ToneKind.Chime);
+            }
+            catch (Exception error)
+            {
+                if (isCustom) ReportCustomChimeFailure(error);
+                return CreateToneWave(ToneKind.Chime);
+            }
+        }, isCustom);
+    }
 
-    private void PlaySound(Func<MemoryStream> createWave)
+    private void ReportCustomChimeFailure(Exception error)
+    {
+        const string warning = "Custom save sound couldn't be loaded; used the default chime instead.";
+        FlickLog.Write("Notifications", "Custom chime WAV failed to load; falling back to default chime: " + FlickLog.Describe(error));
+        _silenceBanners?.Post(CustomChimeBannerKey, BannerKind.Warning, warning, "", null);
+        try { CustomChimeLoadFailed?.Invoke(warning); }
+        catch { }
+    }
+
+    private void PlaySound(Func<MemoryStream> createWave, bool isCustom)
     {
         // Coalesce bursts; IO, validation and decoding never run on the save/UI path.
         if (Interlocked.CompareExchange(ref _soundBusy, 1, 0) != 0) return;
@@ -377,7 +443,13 @@ public sealed class FlickNotificationService : IDisposable
                     lock (_soundGate) if (ReferenceEquals(_chime, player)) _chime = null;
                 }
             }
-            catch { /* Confirmation audio never invalidates a saved clip. */ }
+            catch (OperationCanceledException) { }
+            catch (Exception error)
+            {
+                // Confirmation audio never invalidates a saved clip, but log failures visibly.
+                if (isCustom) ReportCustomChimeFailure(error);
+                else FlickLog.Write("Notifications", "Notification sound failed: " + FlickLog.Describe(error));
+            }
             finally
             {
                 lock (_soundGate) { _chime = null; _soundStop = null; }

@@ -92,17 +92,17 @@ public partial class MainViewModel
         _sharePresentationActive = true;
         OnSelectedClipChanged(); // Recheck a cached export on opening, never encode or post.
         ObserveShareClip();
-        NotifySharePresentation();
+        NotifySharePresentation(includePreview: true);
     }
 
     public void DeactivateSharePresentation()
     {
         _sharePresentationActive = false;
-        _sharePreviewCancellation?.Cancel();
+        TryCancel(_sharePreviewCancellation);
         if (_shareObservedClip != null) _shareObservedClip.PropertyChanged -= OnShareClipPropertyChanged;
         _shareObservedClip = null;
         _sharePreview = null;
-        NotifySharePresentation();
+        NotifySharePresentation(includePreview: true);
     }
 
     public void CancelShareExport()
@@ -111,7 +111,7 @@ public partial class MainViewModel
         _shareCancellationRequested = true;
         CancelExport();
         ExportStatusMessage = "Cancelling export…";
-        NotifySharePresentation();
+        NotifySharePresentation(includePreview: false);
     }
 
     private void ObserveShareClip()
@@ -157,9 +157,9 @@ public partial class MainViewModel
         if (!CanRefreshSharePreview(clip)) return;
         var cancellation = new CancellationTokenSource();
         var previous = Interlocked.Exchange(ref _sharePreviewCancellation, cancellation);
-        previous?.Cancel();
+        TryCancel(previous);
         _sharePreview = null;
-        NotifySharePresentation();
+        NotifySharePresentation(includePreview: true);
         bool acquired = false;
         try
         {
@@ -175,24 +175,29 @@ public partial class MainViewModel
             if (acquired) _sharePreviewGate.Release();
             if (ReferenceEquals(_sharePreviewCancellation, cancellation)) _sharePreviewCancellation = null;
             cancellation.Dispose();
-            if (!_shareDisposed) NotifySharePresentation();
+            if (!_shareDisposed) NotifySharePresentation(includePreview: true);
         }
     }
 
     private void OnShareDependencyChanged(string? name)
     {
         if (name is nameof(CaptureStatus) or nameof(IsBackgroundWorkActive) or nameof(IsExporting))
-            if (IsCaptureActive || IsExporting) _sharePreviewCancellation?.Cancel();
+            if (IsCaptureActive || IsExporting) TryCancel(_sharePreviewCancellation);
         if (name == nameof(SelectedClip)) ObserveShareClip();
         if (name == nameof(IsExporting) && !IsExporting) _shareCancellationRequested = false;
         if (name is nameof(SelectedClip) or nameof(IsExporting) or nameof(IsExportReady)
             or nameof(ExportStatusMessage) or nameof(ReadyExportFilePath) or nameof(TargetSizeMb) or nameof(ExportAspectPreset))
-            NotifySharePresentation();
+            NotifySharePresentation(includePreview: false);
     }
 
-    private void NotifySharePresentation()
+    private void NotifySharePresentation(bool includePreview = false)
     {
-        foreach (string name in new[] { nameof(SharePreview), nameof(ShareHasPreview), nameof(ShareCanCopy),
+        if (includePreview)
+        {
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(SharePreview)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShareHasPreview)));
+        }
+        foreach (string name in new[] { nameof(ShareCanCopy),
                      nameof(ShareCanCancel), nameof(ShareTileStateText),
                      nameof(ShareTileHint), nameof(ShareSizeHint), nameof(ShareFormatHint), nameof(ShareStatusSummary), nameof(ShareStatusNeedsDetails) })
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));

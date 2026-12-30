@@ -228,6 +228,102 @@ public sealed class Preview6StartupAssertions
         Assert.Contains("AppSettings.GetSettingsFilePath()", logSource, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void EarlyMinimizeAndHideAbandonStartupDrawGuardBeforeFirstVisibleFrame()
+    {
+        string mainWindow = ReadRepoFile("src", "LocalClip.App", "MainWindow.xaml.cs").Replace("\r\n", "\n");
+
+        string stateChanged = ExtractBlock(mainWindow, "StateChanged += (_, _) =>\n        {\n            UpdateMaximizedChrome();");
+        Assert.Contains("if (WindowState == WindowState.Minimized)", stateChanged, StringComparison.Ordinal);
+        Assert.Contains("if (!_hasRenderedVisibleFrame)\n                    FlickStartupTrace.StartedHidden();", stateChanged, StringComparison.Ordinal);
+        Assert.Contains("if (!_hasRenderedVisibleFrame && IsVisible)\n                    FlickStartupTrace.BeginVisibleWindow();", stateChanged, StringComparison.Ordinal);
+
+        string closing = ExtractBlock(mainWindow, "private void Window_Closing(object sender, CancelEventArgs e)");
+        Assert.Contains("if (!_hasRenderedVisibleFrame)\n                FlickStartupTrace.StartedHidden();", closing, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ElevationFailsClosedAndGameAutomationNeverFallsBackToFullDisplay()
+    {
+        string probe = ReadRepoFile("src", "LocalClip.App", "Services", "ForegroundGameProbe.cs");
+        string enumerator = ReadRepoFile("src", "LocalClip.Core", "GameDetection", "WindowsGameWindowEnumerator.cs");
+        string automation = ReadRepoFile("src", "LocalClip.App", "ViewModels", "MainViewModel.GameAutomation.cs");
+        string background = ReadRepoFile("src", "LocalClip.App", "ViewModels", "MainViewModel.BackgroundReplay.cs");
+
+        // Fail closed on ERROR_ACCESS_DENIED: never force elevated = false.
+        Assert.DoesNotContain("elevated = false", probe, StringComparison.Ordinal);
+        Assert.DoesNotContain("elevated = false", enumerator, StringComparison.Ordinal);
+        Assert.Contains("ProcessElevation.Unknown", probe, StringComparison.Ordinal);
+        Assert.Contains("ProcessElevation.Unknown", enumerator, StringComparison.Ordinal);
+        Assert.Contains("ElevationUnknown:", probe, StringComparison.Ordinal);
+        Assert.Contains("ElevationUnknown:", enumerator, StringComparison.Ordinal);
+
+        // No unconsented full-display Monitor fallback anywhere in automatic game replay.
+        Assert.DoesNotContain("TargetType = \"Monitor\"", automation, StringComparison.Ordinal);
+        Assert.DoesNotContain("TryGetMonitorDeviceForWindow", automation, StringComparison.Ordinal);
+
+        // Cancellation dispose callback must guard against disposing a newer capture host epoch.
+        string startPlan = ExtractBlock(automation, "private async Task StartAutomaticCaptureWithPlanAsync(");
+        Assert.Contains("int startEpoch = ++_captureEpoch;", startPlan, StringComparison.Ordinal);
+        Assert.Contains("Volatile.Read(ref _captureEpoch) == startEpoch", startPlan, StringComparison.Ordinal);
+
+        // Automatic game audio fallback must post a visible warning banner and refuse zero-game-audio separated fallback.
+        Assert.Contains("AudioCapturePolicy.IsSeparated(settings) && settings.GameAudioSource == null", startPlan, StringComparison.Ordinal);
+        Assert.Contains("AutomaticGameAudioBannerKey", startPlan, StringComparison.Ordinal);
+
+        // Idle tick must short-circuit before allocating TaskCompletionSource / flipping _gameAutomationBusy.
+        string tick = ExtractBlock(automation, "private async Task RunAutomaticReplayTickAsync()");
+        int shortCircuitPos = tick.IndexOf("if (!shouldRunGameTick)", StringComparison.Ordinal);
+        int tcsPos = tick.IndexOf("new TaskCompletionSource(", StringComparison.Ordinal);
+        Assert.True(shortCircuitPos >= 0 && tcsPos > shortCircuitPos,
+            "RunAutomaticReplayTickAsync must short-circuit idle ticks before allocating TaskCompletionSource.");
+        Assert.Contains("if (!suppressBackgroundStart && CanTryBackgroundReplayNow())", tick, StringComparison.Ordinal);
+
+        // Repeated background replay preference apply must preserve failed-attempt state when enabled is unchanged.
+        string applyBg = ExtractBlock(background, "public async Task ApplyBackgroundReplayPreferencesAsync(bool enabled, bool resetAttempt)");
+        Assert.Contains("if (changed || resetAttempt)", applyBg, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MainWindowGuardsIdleWorkUpdatesExportRefreshSoftwareBannerAndCiMatrix()
+    {
+        string mainWindow = ReadRepoFile("src", "LocalClip.App", "MainWindow.xaml.cs");
+        string features = ReadRepoFile("src", "LocalClip.App", "MainWindow.Features.cs");
+        string workflow = ReadRepoFile(".github", "workflows", "startup-smoke.yml");
+
+        string idleWork = ExtractBlock(mainWindow, "private void CheckIdleWork(bool force)");
+        Assert.Contains("_vm.IsReplaySavePending", idleWork, StringComparison.Ordinal);
+        Assert.Contains("_vm.IsBackgroundWorkActive", idleWork, StringComparison.Ordinal);
+
+        int updatePos = mainWindow.IndexOf("private bool UpdateRequiresFinishingWork()", StringComparison.Ordinal);
+        Assert.True(updatePos >= 0);
+        int updateEnd = mainWindow.IndexOf(';', updatePos);
+        string updateGuard = mainWindow[updatePos..(updateEnd + 1)];
+        Assert.Contains("_vm.ShareService.ActiveExportClipIds.Count > 0", updateGuard, StringComparison.Ordinal);
+        Assert.Contains("EditorPanel.IsKeepingRewind", updateGuard, StringComparison.Ordinal);
+
+        string settingsChanged = ExtractBlock(mainWindow, "private async void OnSettingsServiceChanged(AppSettings current)");
+        Assert.Contains("previous.DiscordTargetSizeMb != current.DiscordTargetSizeMb", settingsChanged, StringComparison.Ordinal);
+        Assert.Contains("previous.ExportsFolder, current.ExportsFolder", settingsChanged, StringComparison.Ordinal);
+        Assert.Contains("if (effects.HasFlag(SettingsEffects.BackgroundReplay))\n                    await ApplyBackgroundReplayIntentAsync();",
+            settingsChanged.Replace("\r\n", "\n"), StringComparison.Ordinal);
+
+        string fallbackBanner = ExtractBlock(mainWindow, "private void UpdateSoftwareFallbackBanner()");
+        Assert.Contains("SoftwareFallbackBannerKey", fallbackBanner, StringComparison.Ordinal);
+        Assert.Contains("_softwareFallbackNotifiedSession", fallbackBanner, StringComparison.Ordinal);
+
+        Assert.Contains("Array.Empty<ApprovedGameProfile>()", features, StringComparison.Ordinal);
+
+        // Published smoke matrix must include tray-only.
+        int publishedPos = workflow.IndexOf("published:", StringComparison.Ordinal);
+        Assert.True(publishedPos >= 0);
+        int matrixLine = workflow.IndexOf("scenario:", publishedPos, StringComparison.Ordinal);
+        Assert.True(matrixLine >= 0);
+        int matrixLineEnd = workflow.IndexOf('\n', matrixLine);
+        string publishedMatrix = workflow[matrixLine..(matrixLineEnd >= 0 ? matrixLineEnd : workflow.Length)];
+        Assert.Contains("tray-only", publishedMatrix, StringComparison.Ordinal);
+    }
+
     private static void RunOnSta(Action action)
     {
         Exception? failure = null;

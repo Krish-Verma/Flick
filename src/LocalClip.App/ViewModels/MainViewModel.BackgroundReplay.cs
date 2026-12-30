@@ -34,14 +34,26 @@ public partial class MainViewModel
         !_automaticReplaySession.BackgroundEnabled ? "Replay off" :
         BackgroundSourceKey() == null ? "Choose a source" : "Waiting to start replay";
 
-    /// <summary>Called by the opened app on a tray/startup transition, never by fixture construction.</summary>
-    public async Task ApplyBackgroundReplayPreferencesAsync(bool enabled)
+    /// <summary>Called by explicit retry callers/tests; resets any prior failed background attempt.</summary>
+    public Task ApplyBackgroundReplayPreferencesAsync(bool enabled) =>
+        ApplyBackgroundReplayPreferencesAsync(enabled, resetAttempt: true);
+
+    /// <summary>
+    /// Called by the opened app on a tray/startup/settings transition, never by fixture construction.
+    /// When <paramref name="enabled"/> is unchanged (<c>true -&gt; true</c>), preserves failed-attempt
+    /// state unless <paramref name="resetAttempt"/> is explicitly requested.
+    /// </summary>
+    public async Task ApplyBackgroundReplayPreferencesAsync(bool enabled, bool resetAttempt)
     {
+        bool changed = _automaticReplaySession.BackgroundEnabled != enabled;
         _automaticReplaySession.ConfigureBackground(enabled);
-        // Explicit launch/tray/settings actions may retry corrected preferences;
-        // timer ticks never clear a failed attempt or a deliberate user pause.
-        _automaticReplaySession.ResetBackgroundAttempt();
-        _backgroundReplayStartFailed = false;
+        if (changed || resetAttempt)
+        {
+            // Explicit launch/settings retry actions may clear a failed attempt;
+            // repeated tray/minimize/settings transitions when enabled is unchanged do not.
+            _automaticReplaySession.ResetBackgroundAttempt();
+            _backgroundReplayStartFailed = false;
+        }
         if (!enabled && _backgroundReplayOwned)
         {
             // This preference controls future automatic starts. Turning it off
@@ -52,10 +64,7 @@ public partial class MainViewModel
         UpdateAutomaticReplayTimer();
         PublishGameAutomation();
         if (enabled)
-        {
             await RunAutomaticReplayTickAsync();
-            await TryStartBackgroundReplayAsync();
-        }
     }
 
     /// <summary>Only an explicit user Stop calls this; normal Quit/source changes do not create a pause.</summary>
@@ -181,16 +190,23 @@ public partial class MainViewModel
             : $"Window|{source.WindowHwnd}|{source.WindowPid}|{source.ProcessCreationFileTime}|{source.ExecutablePath}";
     }
 
-    private async Task TryStartBackgroundReplayAsync()
+    private bool CanTryBackgroundReplayNow() => CanTryBackgroundReplayNow(out _);
+
+    private bool CanTryBackgroundReplayNow(out string? source)
     {
-        string? source = BackgroundSourceKey();
+        source = BackgroundSourceKey();
         bool blocked = _automaticReplayResumeInProgress || _backgroundReplayStarting || _gameOperationTask != null || _gameAutomationDisposed ||
             _isPreparingToQuit || _gameStateUnavailable || _manualStopOperation != null || _automaticGame != null ||
             HasBlockingGamePause ||
             _isRecordingDiagnosticRunning || _diagnosticCleanupUnconfirmed || _refreshingTargets || _pollInProgress ||
             _stopCaptureTask != null || IsReplaySavePending || IsImporting || IsExporting || IsBackgroundWorkActive ||
             DiagnosticReservationAllowed?.Invoke() == false;
-        if (!_automaticReplaySession.CanTryBackground(source, CaptureActive, blocked, _settings.RequiresExplicitSettingsSave)) return;
+        return _automaticReplaySession.CanTryBackground(source, CaptureActive, blocked, _settings.RequiresExplicitSettingsSave);
+    }
+
+    private async Task TryStartBackgroundReplayAsync()
+    {
+        if (!CanTryBackgroundReplayNow(out string? source)) return;
         _automaticReplaySession.RecordBackgroundAttempt(source!);
         _backgroundReplayStarting = true;
         _gameAutomationBusy = true;

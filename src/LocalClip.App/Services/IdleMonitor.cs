@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Threading;
 using LocalClip.Core.Rules;
 
 namespace LocalClip.App.Services;
@@ -31,21 +32,53 @@ public static class IdleMonitor
 
     private const uint MonitorDefaultToNearest = 2;
     private static readonly int SelfProcessId = Environment.ProcessId;
+    private static long _activeCaptureHwnd;
+    private static int _activeCapturePid;
+
+    /// <summary>
+    /// Registers the active captured game/window identity so gamepad play in a windowed game
+    /// is never mistaken for keyboard/mouse inactivity. Pass 0, 0 when capture is inactive.
+    /// </summary>
+    public static void SetActiveCaptureWindow(ulong hwnd, uint pid)
+    {
+        Volatile.Write(ref _activeCaptureHwnd, unchecked((long)hwnd));
+        Volatile.Write(ref _activeCapturePid, unchecked((int)pid));
+    }
 
     /// <summary>True when background work (share files, sprites) may run now.</summary>
-    public static bool IsIdle(bool replayArmed)
+    public static bool IsIdle(bool replayArmed) =>
+        IsIdle(replayArmed, unchecked((ulong)Volatile.Read(ref _activeCaptureHwnd)),
+            unchecked((uint)Volatile.Read(ref _activeCapturePid)));
+
+    /// <summary>True when background work may run now, treating the active captured window/process as not idle.</summary>
+    public static bool IsIdle(bool replayArmed, ulong activeCaptureHwnd, uint activeCapturePid = 0)
     {
         if (!replayArmed) return true; // Avoid native calls when the answer is already known.
         try
         {
             IntPtr foreground = GetForegroundWindow();
             bool flick = IsFlickWindow(foreground);
+            if (!flick && IsActiveCaptureForeground(foreground, activeCaptureHwnd, activeCapturePid))
+                return false;
             return IdleRules.IsIdle(replayArmed, flick, !flick && IsFullscreen(foreground), UserInactive());
         }
         catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
         {
             return false; // Unknown means "not idle": never compete with a game.
         }
+    }
+
+    private static bool IsActiveCaptureForeground(IntPtr foreground, ulong activeCaptureHwnd, uint activeCapturePid)
+    {
+        if (foreground == IntPtr.Zero) return false;
+        if (activeCaptureHwnd != 0 && unchecked((ulong)foreground.ToInt64()) == activeCaptureHwnd)
+            return true;
+        if (activeCapturePid != 0)
+        {
+            GetWindowThreadProcessId(foreground, out uint pid);
+            if (pid == activeCapturePid) return true;
+        }
+        return false;
     }
 
     public static TimeSpan UserInactive()

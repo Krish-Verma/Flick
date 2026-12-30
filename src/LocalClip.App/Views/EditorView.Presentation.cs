@@ -24,6 +24,7 @@ public partial class EditorView
         bool canPlay = NativePreviewAllowed && _previewCancellation == null;
         BtnPlayPause.IsEnabled = BtnPlayPoster.IsEnabled = canPlay;
         BtnBuildPreview.IsEnabled = canBuildPreview;
+        if (BtnAudioMixPreview != null) BtnAudioMixPreview.IsEnabled = canBuildPreview;
         // Switching back also cancels a pending compatibility preview.
         PreviewModeSwitch.IsEnabled = NativePreviewAllowed;
         RadioPreviewExport.IsEnabled = !_editor.IsRewind;

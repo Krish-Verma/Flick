@@ -42,6 +42,7 @@ public partial class TrimRangeControl : UserControl
         }));
 
     private const double MarkerTarget = 16;
+    private const long TrackScrubIntervalMs = 80;
     private double _duration;
     private double _start;
     private double _end;
@@ -53,6 +54,8 @@ public partial class TrimRangeControl : UserControl
     private bool _endTimeEdited;
     private double _playhead;
     private bool _scrubbing;
+    private long _lastTrackScrubTickMs;
+    private double? _pendingTrackSeekSeconds;
     private IReadOnlyList<ClipMarker> _markers = Array.Empty<ClipMarker>();
 
     public event EventHandler<TrimRangeCommittedEventArgs>? RangeCommitted;
@@ -102,6 +105,7 @@ public partial class TrimRangeControl : UserControl
     public void SetRange(double duration, double start, double end)
     {
         _keyboardRangeDirty = false;
+        _pendingTrackSeekSeconds = null;
         if (!TrimTimelineMath.TryCreate(duration, start, end, out _start, out _end))
         {
             _duration = _start = _end = 0;
@@ -285,11 +289,32 @@ public partial class TrimRangeControl : UserControl
 
     private void Handle_PreviewKeyDown(object sender, KeyEventArgs e)
     {
+        var modifiers = Keyboard.Modifiers;
+        if (e.Key == Key.Escape && modifiers == ModifierKeys.None && CancelPendingKeyboardRange())
+        {
+            e.Handled = true;
+            return;
+        }
+        if (modifiers is not (ModifierKeys.None or ModifierKeys.Control)) return;
         if (MoveHandle(ReferenceEquals(sender, StartHandle), e.Key,
-            Keyboard.Modifiers.HasFlag(ModifierKeys.Control))) e.Handled = true;
+            modifiers == ModifierKeys.Control)) e.Handled = true;
     }
 
-    private bool MoveHandle(bool startHandle, Key key, bool coarse)
+    internal bool CancelPendingKeyboardRange()
+    {
+        if (!_keyboardRangeDirty) return false;
+        _keyboardRangeDirty = false;
+        _start = _committedStart;
+        _end = _committedEnd;
+        RefreshControls();
+        RangeReverted?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    private bool MoveHandle(bool startHandle, Key key, bool coarse) =>
+        MoveHandleCore(startHandle, key, coarse, emitScrub: true);
+
+    private bool MoveHandleCore(bool startHandle, Key key, bool coarse, bool emitScrub)
     {
         if (_duration <= 0) return false;
         double step = coarse ? TrimTimelineMath.KeyboardCoarseStep : TrimTimelineMath.KeyboardFineStep;
@@ -311,6 +336,7 @@ public partial class TrimRangeControl : UserControl
         RefreshControls();
         _keyboardRangeDirty = true;
         RangeChanging?.Invoke(this, EventArgs.Empty);
+        if (emitScrub) ScrubRequested?.Invoke(this, new TrimSeekEventArgs(startHandle ? _start : _end));
         return true;
     }
 
@@ -322,7 +348,7 @@ public partial class TrimRangeControl : UserControl
     {
         if (_duration <= 0 || direction == 0) return double.NaN;
         bool start = ActiveHandleIsStart;
-        if (!MoveHandle(start, direction < 0 ? Key.Left : Key.Right, coarse: false)) return double.NaN;
+        if (!MoveHandleCore(start, direction < 0 ? Key.Left : Key.Right, coarse: false, emitScrub: false)) return double.NaN;
         CommitKeyboardRange();
         return start ? _start : _end;
     }
@@ -389,7 +415,11 @@ public partial class TrimRangeControl : UserControl
             source = VisualTreeHelper.GetParent(source);
         }
         double seconds = SecondsAt(e.GetPosition(RangeCanvas).X);
-        SetPlayhead(seconds); SeekRequested?.Invoke(this, new(seconds)); e.Handled = true;
+        SetPlayhead(seconds);
+        _lastTrackScrubTickMs = Environment.TickCount64;
+        _pendingTrackSeekSeconds = null;
+        SeekRequested?.Invoke(this, new(seconds));
+        e.Handled = true;
         // Keep following the pointer until release: dragging along the track scrubs.
         _scrubbing = RangeCanvas.CaptureMouse();
     }
@@ -400,7 +430,17 @@ public partial class TrimRangeControl : UserControl
         double seconds = SecondsAt(e.GetPosition(RangeCanvas).X);
         if (Math.Abs(seconds - _playhead) < 1e-6) return;
         SetPlayhead(seconds);
-        SeekRequested?.Invoke(this, new TrimSeekEventArgs(seconds));
+        long now = Environment.TickCount64;
+        if (now - _lastTrackScrubTickMs >= TrackScrubIntervalMs)
+        {
+            _lastTrackScrubTickMs = now;
+            _pendingTrackSeekSeconds = null;
+            SeekRequested?.Invoke(this, new TrimSeekEventArgs(seconds));
+        }
+        else
+        {
+            _pendingTrackSeekSeconds = seconds;
+        }
     }
 
     private void Track_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
@@ -408,9 +448,22 @@ public partial class TrimRangeControl : UserControl
         if (!_scrubbing) return;
         _scrubbing = false;
         RangeCanvas.ReleaseMouseCapture();
+        FlushPendingTrackSeek();
     }
 
-    private void Track_LostMouseCapture(object sender, MouseEventArgs e) => _scrubbing = false;
+    private void Track_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        _scrubbing = false;
+        FlushPendingTrackSeek();
+    }
+
+    private void FlushPendingTrackSeek()
+    {
+        if (_pendingTrackSeekSeconds is not { } pending) return;
+        _pendingTrackSeekSeconds = null;
+        _lastTrackScrubTickMs = Environment.TickCount64;
+        SeekRequested?.Invoke(this, new TrimSeekEventArgs(pending));
+    }
 
     private void CommitTimeBoxes()
     {
@@ -420,15 +473,21 @@ public partial class TrimRangeControl : UserControl
         double s = _start, t = _end;
         if ((_startTimeEdited && !TrimTimelineMath.TryParseTime(StartTimeBox.Text, out s)) ||
             (_endTimeEdited && !TrimTimelineMath.TryParseTime(EndTimeBox.Text, out t)) ||
-            t <= s || t > _duration || s < 0 ||
-            !TrimTimelineMath.TryCreate(_duration, s, t, out var start, out var end))
+            s < 0 || t <= s)
         {
             RefreshControls(); // Reject rather than persist an invalid range.
             RangeReverted?.Invoke(this, EventArgs.Empty);
             return;
         }
-        _start = start;
-        _end = end;
+        var validation = TrimValidator.Validate(s, t, _duration);
+        if (!validation.IsValid)
+        {
+            RefreshControls(); // Reject rather than persist an invalid or too-short range.
+            RangeReverted?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        _start = validation.ValidatedStart;
+        _end = validation.ValidatedEnd;
         RefreshControls();
         Commit();
     }

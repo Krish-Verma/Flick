@@ -73,6 +73,16 @@ inline Profile profile_for(const Encoder &encoder, Profile requested) {
     return requested;
 }
 
+inline Profile bootstrap_profile(const std::string &requested, bool allow_software, Profile requested_profile) {
+    std::vector<std::string> all_known;
+    all_known.reserve(encoders.size());
+    for (const auto &encoder : encoders) all_known.emplace_back(encoder.id);
+    const auto planned = candidates(requested, allow_software, all_known);
+    if (planned.empty())
+        throw std::invalid_argument("No eligible H.264 encoder candidate for requested policy.");
+    return profile_for(planned.front(), requested_profile);
+}
+
 inline int software_threads(unsigned available) {
     // Leave gameplay headroom; x264 accepts threads through its documented x264opts parser.
     return static_cast<int>((std::max)(1u, (std::min)(2u, available > 1 ? available / 2 : 1u)));
@@ -212,6 +222,8 @@ public:
         return result;
     }
 
+    bool has_ready_history() const { return snapshot().save_ready; }
+
 private:
     bool pop_front() {
         const auto packet = packets_.front();
@@ -295,5 +307,65 @@ private:
     long long armed_since_ms_ = -1;
     bool silent_ = false;
 };
+
+struct FileIdentity {
+    uint32_t volume_serial = 0;
+    uint32_t index_high = 0;
+    uint32_t index_low = 0;
+    uint32_t size_high = 0;
+    uint32_t size_low = 0;
+
+    bool same_file(const FileIdentity &other) const {
+        return volume_serial == other.volume_serial &&
+               index_high == other.index_high &&
+               index_low == other.index_low;
+    }
+
+    bool non_empty() const {
+        return size_high != 0 || size_low != 0;
+    }
+};
+
+enum class ReadinessState {
+    Buffering,
+    Armed,
+    Paused
+};
+
+struct CaptureReadiness {
+    bool source_ready = false;
+    bool has_retained_video = false;
+    ReadinessState next_state = ReadinessState::Buffering;
+    bool is_armed = false;
+};
+
+// Pure capture readiness & save gating policy shared by main.cpp and portable
+// C++ unit tests. Empty black canvas frames never mark capture ready or allow
+// saving while hidden.
+inline CaptureReadiness evaluate_capture_readiness(bool target_temporarily_hidden,
+                                                   bool source_has_dimensions,
+                                                   bool has_usable_video_frame,
+                                                   bool history_save_ready) {
+    CaptureReadiness result;
+    result.source_ready = source_has_dimensions && has_usable_video_frame;
+    result.has_retained_video = has_usable_video_frame && (result.source_ready || target_temporarily_hidden);
+    if (target_temporarily_hidden) {
+        result.next_state = ReadinessState::Paused;
+        result.is_armed = false;
+    } else if (result.source_ready && history_save_ready) {
+        result.next_state = ReadinessState::Armed;
+        result.is_armed = true;
+    } else {
+        result.next_state = ReadinessState::Buffering;
+        result.is_armed = false;
+    }
+    return result;
+}
+
+inline bool can_save_replay(bool target_temporarily_hidden, bool source_has_dimensions,
+                            bool has_usable_video_frame, bool history_save_ready) {
+    if (!has_usable_video_frame || !history_save_ready) return false;
+    return target_temporarily_hidden || source_has_dimensions;
+}
 
 } // namespace flick::capture

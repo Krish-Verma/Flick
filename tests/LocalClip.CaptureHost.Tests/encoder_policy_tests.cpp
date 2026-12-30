@@ -178,6 +178,78 @@ int main() {
         require(tracker.evaluate(false, 140000, 400000) == -1, "Disarming clears a reported silence");
         require(tracker.evaluate(true, 140000, 401000) == 0, "Re-arming restarts the hold");
         require(tracker.evaluate(true, 140000, 401000 + kSilenceHoldMs) == 1, "The restarted hold uses the arm time");
+
+        // Cold-start bootstrap profile matches the first planned encoder candidate.
+        const Profile requested_1080p60{1920, 1080, 60, 15000};
+        const auto auto_boot = bootstrap_profile("auto", true, requested_1080p60);
+        require(auto_boot.width == 1920 && auto_boot.height == 1080 && auto_boot.fps == 60 && auto_boot.bitrate_kbps == 15000,
+                "Auto cold-start bootstrap uses hardware profile instead of x264 720p30");
+        const auto amd_boot = bootstrap_profile("h264_texture_amf", false, requested_1080p60);
+        require(amd_boot.width == 1920 && amd_boot.height == 1080 && amd_boot.fps == 60,
+                "Explicit hardware cold-start bootstrap preserves requested profile");
+        const auto cpu_boot = bootstrap_profile("obs_x264", true, requested_1080p60);
+        require(cpu_boot.width == 1280 && cpu_boot.height == 720 && cpu_boot.fps == 30 && cpu_boot.bitrate_kbps == 6000,
+                "Explicit CPU cold-start bootstrap applies bounded x264 profile");
+        for (const auto &bad_req : {std::string("not_an_encoder"), std::string("obs_x264")}) {
+            bool rejected = false;
+            try { (void)bootstrap_profile(bad_req, false, requested_1080p60); } catch (const std::invalid_argument &) { rejected = true; }
+            require(rejected, "Invalid or disallowed encoder IDs fail bootstrap before OBS init");
+        }
+
+        // Capture readiness & hidden-save gating: empty black canvas frames never arm or permit saving.
+        const auto black_visible = evaluate_capture_readiness(/*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true);
+        require(!black_visible.source_ready && !black_visible.has_retained_video &&
+                black_visible.next_state == ReadinessState::Buffering && !black_visible.is_armed,
+                "Non-zero OBS canvas without a usable captured frame must stay Buffering");
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true),
+                "Visible capture without a usable captured frame refuses save");
+
+        const auto black_hidden = evaluate_capture_readiness(/*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true);
+        require(!black_hidden.source_ready && !black_hidden.has_retained_video &&
+                black_hidden.next_state == ReadinessState::Paused && !black_hidden.is_armed,
+                "Hidden capture before any usable frame transitions to Paused without reporting buffered video");
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true),
+                "Hidden capture without prior usable gameplay refuses black-frame save");
+
+        const auto live_armed = evaluate_capture_readiness(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true);
+        require(live_armed.source_ready && live_armed.has_retained_video &&
+                live_armed.next_state == ReadinessState::Armed && live_armed.is_armed,
+                "Visible capture with usable video and retained history arms");
+        require(can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true),
+                "Armed visible capture permits saving");
+
+        const auto alt_tab_paused = evaluate_capture_readiness(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true);
+        require(!alt_tab_paused.source_ready && alt_tab_paused.has_retained_video &&
+                alt_tab_paused.next_state == ReadinessState::Paused && !alt_tab_paused.is_armed,
+                "Alt-Tabbed capture transitions to Paused rather than falsely remaining Armed");
+        require(can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true),
+                "Alt-Tabbed capture permits saving genuine retained gameplay");
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/false),
+                "Alt-Tabbed capture without ready replay history refuses save");
+
+        const auto restored_zero = evaluate_capture_readiness(/*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true);
+        require(!restored_zero.source_ready && restored_zero.next_state == ReadinessState::Buffering && !restored_zero.is_armed,
+                "Visible window with 0x0 live dimensions stays Buffering until replacement frames arrive");
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true),
+                "Visible window with 0x0 dimensions refuses save");
+
+        // ReplayHistory::has_ready_history mirrors snapshot().save_ready.
+        history.reset(30, 16, 30);
+        require(!history.has_ready_history(), "Fresh replay history is not ready");
+        history.observe({0, 0, 100, true, true});
+        history.observe({33333, 33333, 100, true, false});
+        require(history.has_ready_history(), "Keyframe + subsequent frame marks replay history ready");
+
+        // FileIdentity verification rejects swapped volume serial or NTFS file index.
+        const FileIdentity orig{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 4096u};
+        const FileIdentity same_resized{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 8192u};
+        const FileIdentity swapped_index{0x12345678u, 0x00000001u, 0x0000ABCEu, 0u, 4096u};
+        const FileIdentity swapped_vol{0x87654321u, 0x00000001u, 0x0000ABCDu, 0u, 4096u};
+        const FileIdentity empty_file{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 0u};
+        require(orig.non_empty() && !empty_file.non_empty(), "FileIdentity distinguishes non-empty files");
+        require(orig.same_file(same_resized) && !orig.same_file(swapped_index) && !orig.same_file(swapped_vol),
+                "FileIdentity matches only identical volume serial and file index");
+
         std::cout << "PASS: encoder policy, target identity, replay retention, save ownership, retry lifecycle and audio meters\n";
         return 0;
     } catch (const std::exception &error) {

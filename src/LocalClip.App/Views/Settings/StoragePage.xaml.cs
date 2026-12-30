@@ -365,8 +365,6 @@ public partial class StoragePage : SettingsPage
         try
         {
             var result = await vm.ImportFolderAsync(folder, ChkIncludeSubfolders.IsChecked == true);
-            vm.RefreshConnectedFolders();
-            vm.ReloadClips();
             if (result.FolderUnavailable) RowAddFolder.Error = "That folder is unavailable right now. The link is kept.";
             else if (result.TotalDiscovered == 0) RowAddFolder.Error = "No MP4 or MKV files were found there.";
         }
@@ -381,7 +379,7 @@ public partial class StoragePage : SettingsPage
     {
         var vm = Context.ViewModel;
         if (vm == null || sender is not FrameworkElement { DataContext: LinkedFolderItem item }) return;
-        try { await vm.RescanConnectedFolderAsync(item.Folder.Id); vm.ReloadClips(); }
+        try { await vm.RescanConnectedFolderAsync(item.Folder.Id); }
         catch (OperationCanceledException) { }
         catch (Exception error) { RowAddFolder.Error = "Rescan failed. " + error.Message; }
         PopulateFolders();
@@ -397,7 +395,6 @@ public partial class StoragePage : SettingsPage
         try
         {
             vm.RemoveConnectedFolder(item.Folder.Id);
-            vm.ReloadClips();
         }
         catch (Exception error) { RowAddFolder.Error = "Couldn't unlink the folder. " + error.Message; }
         Reload();

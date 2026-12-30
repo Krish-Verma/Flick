@@ -177,6 +177,7 @@ public class ClipExporter
         }
 
         Directory.CreateDirectory(exportsDir);
+        SweepOrphanedExportTemps(exportsDir, TimeSpan.FromHours(1));
         string audioFilter = BuildAudioMixFilter(clip.AudioTracks);
         int ffmpegRuns = 0;
 
@@ -316,12 +317,12 @@ public class ClipExporter
                 };
             }
 
-            sizeAttempts++;
             long outputBytes = new FileInfo(tempExportPath).Length;
 
             // Verify size cap. Retry at a lower bitrate (or the next rung), never the same settings.
             if (outputBytes > targetCapBytes)
             {
+                sizeAttempts++;
                 try { File.Delete(tempExportPath); } catch { }
                 var lowered = BitrateBudgetCalculator.StepDownAfterOvershoot(
                     plan, outputBytes, targetCapBytes, sourceWidth, sourceHeight);
@@ -352,6 +353,13 @@ public class ClipExporter
                 (probeOut.Width, probeOut.Height) != CanvasFor(plan, clip.ExportAspectPreset))
             {
                 try { File.Delete(tempExportPath); } catch { }
+                if (attemptEncoder != ExportStrategy.X264)
+                {
+                    skippedThisExport.Add(attemptEncoder);
+                    encoder = NextEncoder();
+                    decodeOnGpu = !gpuDecodeFailedThisExport.Contains(ExportStrategy.HwDecodeArgs(encoder));
+                    continue;
+                }
                 return new ExportResult
                 {
                     Success = false,
@@ -372,6 +380,13 @@ public class ClipExporter
             if (!decodeClean)
             {
                 try { File.Delete(tempExportPath); } catch { }
+                if (attemptEncoder != ExportStrategy.X264)
+                {
+                    skippedThisExport.Add(attemptEncoder);
+                    encoder = NextEncoder();
+                    decodeOnGpu = !gpuDecodeFailedThisExport.Contains(ExportStrategy.HwDecodeArgs(encoder));
+                    continue;
+                }
                 return new ExportResult
                 {
                     Success = false,
@@ -443,6 +458,7 @@ public class ClipExporter
                 new StreamCopyJob(clip.OriginalFilePath, copyPath, startSec, duration, audioFilter, audioBps), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (MediaWorkerExitUnconfirmedException) { throw; }
         catch (Exception) { copied = false; } // includes TimeoutException: re-encode instead
         ct.ThrowIfCancellationRequested();
 
@@ -500,7 +516,7 @@ public class ClipExporter
         if (activeTracks.Count == 1)
         {
             var t = activeTracks[0];
-            string gainStr = t.Gain.ToString("F2", CultureInfo.InvariantCulture);
+            string gainStr = t.Gain.ToString("F3", CultureInfo.InvariantCulture);
             return $"[0:a:{t.TrackIndex}]volume={gainStr},alimiter=limit=0.98[outa]";
         }
 
@@ -508,7 +524,7 @@ public class ClipExporter
         for (int i = 0; i < activeTracks.Count; i++)
         {
             var t = activeTracks[i];
-            string gainStr = t.Gain.ToString("F2", CultureInfo.InvariantCulture);
+            string gainStr = t.Gain.ToString("F3", CultureInfo.InvariantCulture);
             sb.Append($"[0:a:{t.TrackIndex}]volume={gainStr}[a{i}];");
         }
 
@@ -666,6 +682,45 @@ public class ClipExporter
         return exitCode == 0;
     }
 
+    /// <summary>
+    /// Deletes crash-orphaned temporary export artifacts (<c>.flick-export-*.tmp.mp4</c> and
+    /// <c>.flick-export-*.copy.tmp.mp4</c>) older than <paramref name="minAge"/> in
+    /// <paramref name="exportsFolder"/>. Locked or inaccessible files are ignored safely.
+    /// </summary>
+    public static int SweepOrphanedExportTemps(string exportsFolder, TimeSpan minAge)
+    {
+        if (string.IsNullOrWhiteSpace(exportsFolder) || !Directory.Exists(exportsFolder))
+            return 0;
+
+        DateTime cutoffUtc = DateTime.UtcNow - (minAge < TimeSpan.Zero ? TimeSpan.Zero : minAge);
+        int deleted = 0;
+        try
+        {
+            foreach (string path in Directory.EnumerateFiles(exportsFolder, ".flick-export-*.tmp.mp4", SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    var info = new FileInfo(path);
+                    if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                        continue;
+                    if (info.LastWriteTimeUtc > cutoffUtc)
+                        continue;
+                    File.Delete(path);
+                    deleted++;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+                {
+                    // Locked by an active export or inaccessible; skip safely.
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException or ArgumentException)
+        {
+            // Folder vanished or became inaccessible; nothing to sweep.
+        }
+        return deleted;
+    }
+
     protected virtual async Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct, double mediaSeconds = 0)
     {
         try
@@ -679,6 +734,7 @@ public class ClipExporter
         }
         catch (OperationCanceledException) { throw; }
         catch (TimeoutException) { throw; }
+        catch (MediaWorkerExitUnconfirmedException) { throw; }
         catch
         {
             ct.ThrowIfCancellationRequested();
@@ -706,33 +762,46 @@ public class ClipExporter
         using var proc = new System.Diagnostics.Process { StartInfo = psi };
         using var job = new JobObject();
         proc.Start();
-        if (!job.AssignProcess(proc) && !proc.HasExited)
-        {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-            throw new InvalidOperationException(confineError);
-        }
-        // Can fail if the worker already exited (or access is denied); priority is best effort.
-        try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
-
-        using var timeout = new CancellationTokenSource(timeoutAfter);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
-        Task<string> stderr = proc.StandardError.ReadToEndAsync(linked.Token);
-        using var registration = linked.Token.Register(() =>
-        {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-        });
-
+        Task<string>? stderr = null;
         try
         {
+            if (!job.AssignProcess(proc) && !proc.HasExited)
+                throw new InvalidOperationException(confineError);
+            // Can fail if the worker already exited (or access is denied); priority is best effort.
+            try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
+
+            using var timeout = new CancellationTokenSource(timeoutAfter);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+            stderr = proc.StandardError.ReadToEndAsync(linked.Token);
+            using var registration = linked.Token.Register(() =>
+            {
+                try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            });
+
             await proc.WaitForExitAsync(linked.Token);
             string errors = await stderr;
             return (proc.ExitCode, errors);
         }
         catch (OperationCanceledException ex)
         {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
             if (ProcessTimeout.IsCallerCancellation(ex, ct)) throw;
             throw new TimeoutException(timeoutMessage);
+        }
+        finally
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
+            job.Dispose();
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await proc.WaitForExitAsync(cleanup.Token).ConfigureAwait(false); }
+            catch (Exception)
+            {
+                throw new MediaWorkerExitUnconfirmedException(
+                    "FFmpeg worker exit could not be confirmed within five seconds.");
+            }
+            if (stderr != null)
+            {
+                try { await stderr.ConfigureAwait(false); } catch (Exception) { }
+            }
         }
     }
 }

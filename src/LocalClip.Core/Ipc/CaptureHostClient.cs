@@ -241,8 +241,12 @@ public class CaptureHostClient : IDisposable
         }
         else if (eventName == "fault" && data is JsonElement fault && fault.ValueKind == JsonValueKind.Object)
         {
-            string reason = fault.TryGetProperty("reason", out var value) ? value.GetString() ?? "Unknown fault" : "Unknown fault";
-            NotifySubscribers(FaultOccurred, handler => handler(reason));
+            string? reason = fault.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() : null;
+            if (string.IsNullOrWhiteSpace(reason) && fault.TryGetProperty("fault_detail", out var detail) &&
+                detail.ValueKind == JsonValueKind.String)
+                reason = detail.GetString();
+            NotifySubscribers(FaultOccurred, handler => handler(string.IsNullOrWhiteSpace(reason) ? "Unknown fault" : reason));
         }
         else if (eventName == "levels" && data is JsonElement levels && levels.ValueKind == JsonValueKind.Object)
         {
@@ -664,7 +668,8 @@ public class CaptureHostClient : IDisposable
         CurrentProfile = null;
         _capabilities = null;
         _respondedProcess = null;
-        _cts?.Cancel();
+        try { _cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
         _router.FailAll(new ObjectDisposedException(nameof(CaptureHostClient)));
         try
         {

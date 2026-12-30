@@ -89,6 +89,7 @@ public partial class MainWindow : Window
     private bool _runtimeInitialized;
     private bool _hasRenderedVisibleFrame;
     private bool _backdropRefreshQueued;
+    private Guid _softwareFallbackNotifiedSession;
     internal bool HasRenderedVisibleFrame => _hasRenderedVisibleFrame;
     internal event Action? FirstVisibleFrameRendered;
     internal event Action? HiddenTrayStartupCompleted;
@@ -184,8 +185,12 @@ public partial class MainWindow : Window
         StateChanged += (_, _) => UpdateBackgroundWorkVisibility();
         _vm.PropertyChanged += (_, args) =>
         {
-            // Replay starting can end idle: re-check at once so a sprite job stops now.
-            if (args.PropertyName == nameof(MainViewModel.CaptureStatus)) Dispatcher.BeginInvoke(() => CheckIdleWork(force: true));
+            // Replay starting (or a save/background job while generating) can end idle:
+            // re-check at once so a sprite job stops now.
+            if (args.PropertyName == nameof(MainViewModel.CaptureStatus) ||
+                ((args.PropertyName is nameof(MainViewModel.IsReplaySavePending) or nameof(MainViewModel.IsBackgroundWorkActive)) &&
+                 _sprites.IsGenerating))
+                Dispatcher.BeginInvoke(() => CheckIdleWork(force: true));
         };
         _idleWorkTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = SpriteService.IdleCheckInterval };
         _idleWorkTimer.Tick += (_, _) => OnIdleWorkTick();
@@ -200,6 +205,8 @@ public partial class MainWindow : Window
             UpdateMaximizedChrome();
             if (WindowState == WindowState.Minimized)
             {
+                if (!_hasRenderedVisibleFrame)
+                    FlickStartupTrace.StartedHidden();
                 PrepareWindowForBackground();
                 ClearValue(BackgroundProperty);
                 // Minimize to tray is a user preference, not only a
@@ -213,6 +220,8 @@ public partial class MainWindow : Window
             }
             else
             {
+                if (!_hasRenderedVisibleFrame && IsVisible)
+                    FlickStartupTrace.BeginVisibleWindow();
                 if (_content == ShellContent.Editor)
                     EditorPanel.RestorePosterAfterShow();
                 if (IsVisible && IsLoaded)
@@ -371,6 +380,7 @@ public partial class MainWindow : Window
     }
 
     public const string SafeDisplayBannerKey = "safe-display";
+    public const string SoftwareFallbackBannerKey = "software-fallback";
 
     private void OnFirstContentRendered(object? sender, EventArgs e)
     {
@@ -423,9 +433,11 @@ public partial class MainWindow : Window
             or nameof(MainViewModel.ActiveReplayDurationSeconds) or nameof(MainViewModel.IsAutomaticGameCapture)
             or nameof(MainViewModel.GameDetectionStatus) or nameof(MainViewModel.CaptureStateText)
             or nameof(MainViewModel.CaptureStateTone) or nameof(MainViewModel.CaptureStateDetail)
-            or nameof(MainViewModel.BufferedDurationText) or nameof(MainViewModel.IsArmed))
+            or nameof(MainViewModel.BufferedDurationText) or nameof(MainViewModel.IsArmed)
+            or nameof(MainViewModel.SoftwareFallbackWarning))
         {
             UpdateStatusBadgeColor();
+            UpdateSoftwareFallbackBanner();
             if (_shelf.ShowFirstRun) PresentFirstRun();
         }
         else if (propertyName is nameof(MainViewModel.ResourceStatsVisible) or nameof(MainViewModel.ResourceStatsText))
@@ -448,12 +460,32 @@ public partial class MainWindow : Window
         }
     }
 
-    private async System.Threading.Tasks.Task ApplyBackgroundReplayIntentAsync()
+    private void UpdateSoftwareFallbackBanner()
+    {
+        var health = _vm.RecordingHealth;
+        bool activeSoftwareFallback = !string.IsNullOrWhiteSpace(_vm.SoftwareFallbackWarning) &&
+            _vm.CaptureStatus is "Starting" or "Buffering" or "Armed";
+        if (!activeSoftwareFallback)
+        {
+            if (_vm.CaptureStatus is "Off" or "Faulted" || health.Profile?.UsesSoftwareEncoding == false)
+                _vm.BannerService.Remove(SoftwareFallbackBannerKey);
+            return;
+        }
+        Guid sessionId = health.SessionId;
+        if (sessionId != Guid.Empty && sessionId == _softwareFallbackNotifiedSession) return;
+        if (sessionId == Guid.Empty && _vm.BannerService.Contains(SoftwareFallbackBannerKey)) return;
+        _softwareFallbackNotifiedSession = sessionId;
+        _vm.BannerService.Post(SoftwareFallbackBannerKey, BannerKind.Info,
+            "No hardware GPU encoder was available, so Flick fell back to CPU compatibility mode (720p · 30 FPS max).",
+            "Recording settings", () => OnSettingsPageRequested("Recording"));
+    }
+
+    private async System.Threading.Tasks.Task ApplyBackgroundReplayIntentAsync(bool resetAttempt = false)
     {
         try
         {
             await _vm.ApplyBackgroundReplayPreferencesAsync(_vm.Settings.KeepReplayReadyInBackground &&
-                (_backgroundReplayContext || _vm.Settings.StartMinimizedToTray));
+                (_backgroundReplayContext || _vm.Settings.StartMinimizedToTray), resetAttempt);
         }
         catch (Exception)
         {
@@ -480,7 +512,7 @@ public partial class MainWindow : Window
         {
             // Never fail silently, never block with a dialog: each lost chord gets a
             // banner ("… is used by another app" → Change shortcut) and a Shortcuts error.
-            failures.AddRange(MainShortcutFailures(requestedToggle, requestedSave, error));
+            failures.AddRange(MainShortcutFailures(_hotkeyManager.LastFailures, requestedToggle, requestedSave, error));
             if (oldToggle != null && oldSave != null)
                 _vm.SettingsService.TryUpdate(settings =>
                 {
@@ -493,16 +525,26 @@ public partial class MainWindow : Window
             _vm.Settings.MarkMomentHotkey, _vm.Settings.RewindHotkey,
             sound ? _vm.Settings.MicMuteHotkey : null, sound ? _vm.Settings.SwitchOutputHotkey : null));
         _vm.ReportHotkeyFailures(failures);
+        string toggleError = failures.FirstOrDefault(f => f.Action == HotkeyManager.ToggleAction)?.Message
+            ?? (_hotkeyManager.RegisteredToggleHotkey == null ? error : "");
+        string saveError = failures.FirstOrDefault(f => f.Action == HotkeyManager.SaveAction)?.Message
+            ?? (_hotkeyManager.RegisteredSaveHotkey == null ? error : "");
         _vm.ReportHotkeyHealth("Toggle replay", _vm.Settings.CaptureToggleHotkey,
-            _hotkeyManager.RegisteredToggleHotkey, error);
+            _hotkeyManager.RegisteredToggleHotkey, toggleError);
         _vm.ReportHotkeyHealth("Save replay", _vm.Settings.SaveReplayHotkey,
-            _hotkeyManager.RegisteredSaveHotkey, error);
+            _hotkeyManager.RegisteredSaveHotkey, saveError);
         UpdateStatusBadgeColor();
     }
 
     private static System.Collections.Generic.IEnumerable<HotkeyRegistrationFailure> MainShortcutFailures(
+        System.Collections.Generic.IReadOnlyList<HotkeyRegistrationFailure> reported,
         string toggle, string save, string error)
     {
+        if (reported.Count > 0)
+        {
+            foreach (var failure in reported) yield return failure;
+            yield break;
+        }
         bool invalid = !HotkeyManager.IsValidHotkey(toggle) || !HotkeyManager.IsValidHotkey(save) ||
             HotkeyManager.AreEquivalentHotkeys(toggle, save);
         if (invalid)
@@ -510,11 +552,14 @@ public partial class MainWindow : Window
             yield return new(HotkeyManager.SaveAction, save, HotkeyFailureKind.Invalid, error);
             yield break;
         }
-        // TryConfigure registers the toggle first; a Windows error names the chord it refused.
+        bool toggleFailed = error.Contains($"'{toggle}'", StringComparison.OrdinalIgnoreCase);
         bool saveFailed = error.Contains($"'{save}'", StringComparison.OrdinalIgnoreCase);
-        yield return saveFailed
-            ? new(HotkeyManager.SaveAction, save, HotkeyFailureKind.InUse, $"{save} is used by another app.")
-            : new(HotkeyManager.ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.");
+        if (toggleFailed)
+            yield return new(HotkeyManager.ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.");
+        if (saveFailed)
+            yield return new(HotkeyManager.SaveAction, save, HotkeyFailureKind.InUse, $"{save} is used by another app.");
+        if (!toggleFailed && !saveFailed)
+            yield return new(HotkeyManager.ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.");
     }
 
     private System.Collections.Generic.IEnumerable<HotkeyRegistrationFailure> CurrentHotkeyFailures()
@@ -953,6 +998,7 @@ public partial class MainWindow : Window
     {
         if (!_backgroundWorkRunning || _isRealClosing) return;
         _sprites.OnIdleCheck(_vm.IsReplayActive, appBusy: _vm.IsExporting || _vm.IsImporting ||
+            _vm.IsReplaySavePending || _vm.IsBackgroundWorkActive ||
             _vm.IsRecordingDiagnosticRunning || _vm.ShareService.IsBackgroundPreparing || _quitInProgress || _updateInstallInProgress,
             force);
     }
@@ -1049,6 +1095,8 @@ public partial class MainWindow : Window
         if (!_isRealClosing)
         {
             e.Cancel = true;
+            if (!_hasRenderedVisibleFrame)
+                FlickStartupTrace.StartedHidden();
             PrepareWindowForBackground();
             ClearValue(BackgroundProperty);
             Hide();
@@ -1557,15 +1605,23 @@ public partial class MainWindow : Window
     private async void OnSettingsServiceChanged(AppSettings current)
     {
         if (_isRealClosing || Dispatcher.HasShutdownStarted) return;
-        var effects = SettingsChangeRules.Diff(_appliedSettings, current);
+        var previous = _appliedSettings;
+        var effects = SettingsChangeRules.Diff(previous, current);
         _appliedSettings = AppSettingsService.Clone(current);
         if (effects == SettingsEffects.None) return;
         // A fixture window is never loaded: no hotkeys, no helper and no game polling there.
         if (effects.HasFlag(SettingsEffects.Hotkeys) && _runtimeInitialized) RegisterHotkeys();
         if (effects.HasFlag(SettingsEffects.Export))
         {
-            _vm.RefreshExportPreferences();
-            EditorPanel.UpdateSharePresetSelection();
+            if (previous.DiscordTargetSizeMb != current.DiscordTargetSizeMb ||
+                !string.Equals(previous.ExportsFolder, current.ExportsFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                _vm.RefreshExportPreferences();
+            }
+            if (previous.DiscordTargetSizeMb != current.DiscordTargetSizeMb)
+            {
+                EditorPanel.UpdateSharePresetSelection();
+            }
         }
         if (effects.HasFlag(SettingsEffects.ResourceUsage)) _vm.RefreshResourceUsagePreferences();
         PresentFirstRun();
@@ -1584,7 +1640,8 @@ public partial class MainWindow : Window
                 // Never a resource retry from an edit: only an explicit "Try again" passes that.
                 if (effects.HasFlag(SettingsEffects.GameDetection))
                     await _vm.ApplyGameDetectionPreferencesAsync();
-                await ApplyBackgroundReplayIntentAsync();
+                if (effects.HasFlag(SettingsEffects.BackgroundReplay))
+                    await ApplyBackgroundReplayIntentAsync();
             }
             catch (Exception) { _vm.StatusDetails = "Check recording health to resume replay."; }
             UpdateStatusBadgeColor();
@@ -1593,7 +1650,8 @@ public partial class MainWindow : Window
 
     private bool UpdateRequiresFinishingWork() =>
         _vm.IsCaptureActive || _vm.IsReplaySavePending || _vm.IsImporting || _vm.IsExporting ||
-        _vm.IsBackgroundWorkActive;
+        _vm.IsBackgroundWorkActive || _vm.ShareService.ActiveExportClipIds.Count > 0 ||
+        EditorPanel.IsKeepingRewind;
 
     private async System.Threading.Tasks.Task<string?> InstallUpdateAsync(DownloadedUpdate download, CancellationToken cancellationToken)
     {

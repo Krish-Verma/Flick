@@ -194,12 +194,26 @@ public static class AutoGameRecognizer
         if (game.Source != GameRecognitionSource.ApprovedProfile && DetectedGames.IsIgnored(game.ExecutablePath, ignoredExecutables))
             return new(GameDetectionReason.NoMatch);
         if (!foreground.Eligible || foreground.Width < MinimumWidth || foreground.Height < MinimumHeight)
-            return new(GameDetectionReason.Ineligible);
+            return new(GameDetectionReason.Ineligible, null, foreground, game);
         if (suppressed?.Any(process => process.Matches(foreground.Process)) == true)
             return new(GameDetectionReason.Suppressed);
         var profile = game.Source == GameRecognitionSource.ApprovedProfile ? MatchProfile(game.ExecutablePath, profiles) : null;
         return new(GameDetectionReason.Eligible, profile, foreground, game);
     }
+
+    /// <summary>
+    /// True when a foreground window satisfies every shape and identity rule for
+    /// automatic game replay except verifiable standard elevation (e.g. a
+    /// protected anti-cheat process or elevated game where TOKEN_QUERY was denied).
+    /// Detection stays separate from automatic recording authorization: such a
+    /// window remains <see cref="GameDetectionReason.Ineligible"/>.
+    /// </summary>
+    public static bool IsProtectedGameWindow(GameWindowObservation? window) =>
+        window != null && window.ElevationUnknown && window.IdentityComplete && window.Process.IsComplete &&
+        window.Hwnd != 0 && window.Visible && !window.Minimized && !window.Cloaked && !window.ToolWindow &&
+        window.Width >= MinimumWidth && window.Height >= MinimumHeight &&
+        !string.IsNullOrWhiteSpace(window.Title) && !string.IsNullOrWhiteSpace(window.WindowClass) &&
+        window.WindowClass is not ("Progman" or "WorkerW" or "Shell_TrayWnd");
 
     /// <summary>
     /// Approved-profile sessions keep main's rule on the one revalidated window

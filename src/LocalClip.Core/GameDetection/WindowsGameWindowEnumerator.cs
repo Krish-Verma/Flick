@@ -98,33 +98,24 @@ public sealed class WindowsGameWindowEnumerator : IGameWindowEnumerator
         try
         {
             if (!IsProcessHandleAlive(process, hasSynchronize, out _) || !TryReadProcess(process, pid, out var identity)) return null;
-            bool elevated = true;
-            bool tokenAccessDenied = false;
+            // Unknown elevation always fails closed: ERROR_ACCESS_DENIED can mean either an
+            // elevated process or a kernel anti-cheat stripping TOKEN_QUERY, and a
+            // standard-user process cannot safely distinguish the two.
+            var elevation = ProcessElevation.Unknown;
             if (OpenProcessToken(process, 8, out IntPtr token))
             {
                 try
                 {
-                    if (GetTokenInformation(token, 20, out int elevation, sizeof(int), out _)) elevated = elevation != 0;
+                    if (GetTokenInformation(token, 20, out int elevatedValue, sizeof(int), out _))
+                        elevation = elevatedValue != 0 ? ProcessElevation.Elevated : ProcessElevation.Standard;
                 }
                 finally { CloseHandle(token); }
-            }
-            else if (Marshal.GetLastWin32Error() == ErrorAccessDenied)
-            {
-                tokenAccessDenied = true;
             }
             int titleLength = GetWindowTextLengthW(hwnd);
             if (titleLength < 0 || titleLength > 32768) return null;
             var title = new StringBuilder(titleLength + 1);
             GetWindowTextW(hwnd, title, title.Capacity);
             string windowTitle = title.ToString();
-            // Kernel anti-cheats (NetEase/Marvel Rivals, Vanguard, EAC, BattlEye) strip TOKEN_QUERY
-            // even on non-elevated games. Keep fail-closed elevation for non-game executables while
-            // letting recognized games proceed (monitor fallback handles protected WGC windows).
-            if (elevated && tokenAccessDenied &&
-                AutoGameRecognizer.Identify(identity.ExecutablePath, windowTitle, approvedProfiles: null, includeAutomatic: true) != null)
-            {
-                elevated = false;
-            }
             var windowClass = new StringBuilder(256);
             if (GetClassNameW(hwnd, windowClass, windowClass.Capacity) == 0 || !GetWindowRect(hwnd, out var bounds)) return null;
             bool cloakKnown = DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) == 0;
@@ -132,8 +123,10 @@ public sealed class WindowsGameWindowEnumerator : IGameWindowEnumerator
                 !IsProcessHandleAlive(process, hasSynchronize, out _)) return null;
             return new(identity, unchecked((ulong)hwnd.ToInt64()), windowTitle, windowClass.ToString(),
                 IsWindowVisible(hwnd), IsIconic(hwnd), cloaked != 0, (GetWindowLongPtrW(hwnd, -20).ToInt64() & 0x80) != 0,
-                bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, cloakKnown, elevated,
-                hwnd == GetForegroundWindow());
+                bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, cloakKnown,
+                Elevated: elevation != ProcessElevation.Standard,
+                IsForeground: hwnd == GetForegroundWindow(),
+                ElevationUnknown: elevation == ProcessElevation.Unknown);
         }
         finally { CloseHandle(process); }
     }
