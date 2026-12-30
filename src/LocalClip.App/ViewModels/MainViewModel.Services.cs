@@ -282,7 +282,7 @@ public partial class MainViewModel
         }
         if (_automaticGame is { } game)
         {
-            IdleMonitor.SetActiveCaptureWindow(game.Hwnd, game.Process.ProcessId);
+            IdleMonitor.SetActiveCaptureWindow(game.Hwnd, game.Process.Pid);
             return;
         }
         if (SelectedTarget is { Type: "Window" } window)
