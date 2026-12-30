@@ -7,7 +7,10 @@ namespace LocalClip.Core.GameDetection;
 /// <summary>Ordinary read-only Win32 metadata. Never opens capture/audio, changes desktops or elevates.</summary>
 public sealed class WindowsGameWindowEnumerator : IGameWindowEnumerator
 {
+    private const uint QueryLimitedInformation = 0x1000;
     private const uint QueryAndSynchronize = 0x1000 | 0x100000;
+    private const uint StillActive = 259;
+    private const int ErrorAccessDenied = 5;
     private const int MaximumWindows = 1024;
     public GameWindowSnapshot Scan(CancellationToken cancellationToken)
     {
@@ -39,28 +42,64 @@ public sealed class WindowsGameWindowEnumerator : IGameWindowEnumerator
     public GameProcessPresence Probe(GameProcessIdentity process)
     {
         if (!OperatingSystem.IsWindows() || !process.IsComplete) return GameProcessPresence.Unknown;
+        bool hasSynchronize = true;
         IntPtr handle = OpenProcess(QueryAndSynchronize, false, process.Pid);
-        if (handle == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? GameProcessPresence.Exited : GameProcessPresence.Unknown;
+        if (handle == IntPtr.Zero)
+        {
+            int err = Marshal.GetLastWin32Error();
+            if (err == 87) return GameProcessPresence.Exited;
+            if (err == ErrorAccessDenied)
+            {
+                // Kernel anti-cheats frequently strip SYNCHRONIZE while allowing PROCESS_QUERY_LIMITED_INFORMATION.
+                hasSynchronize = false;
+                handle = OpenProcess(QueryLimitedInformation, false, process.Pid);
+                if (handle == IntPtr.Zero)
+                    return Marshal.GetLastWin32Error() == 87 ? GameProcessPresence.Exited : GameProcessPresence.Unknown;
+            }
+            else return GameProcessPresence.Unknown;
+        }
         try
         {
-            uint waited = WaitForSingleObject(handle, 0);
-            if (waited == 0) return GameProcessPresence.Exited;
-            if (waited != 258 || !TryReadProcess(handle, process.Pid, out var actual)) return GameProcessPresence.Unknown;
+            if (!IsProcessHandleAlive(handle, hasSynchronize, out bool exited))
+                return exited ? GameProcessPresence.Exited : GameProcessPresence.Unknown;
+            if (!TryReadProcess(handle, process.Pid, out var actual)) return GameProcessPresence.Unknown;
             return actual.Matches(process) ? GameProcessPresence.Alive : GameProcessPresence.Exited;
         }
         finally { CloseHandle(handle); }
+    }
+
+    private static bool IsProcessHandleAlive(IntPtr handle, bool hasSynchronize, out bool exited)
+    {
+        exited = false;
+        if (hasSynchronize)
+        {
+            uint waited = WaitForSingleObject(handle, 0);
+            if (waited == 0) { exited = true; return false; }
+            return waited == 258;
+        }
+        if (!GetExitCodeProcess(handle, out uint exitCode)) return false;
+        if (exitCode != StillActive) { exited = true; return false; }
+        return true;
     }
 
     private static GameWindowObservation? ReadWindow(IntPtr hwnd)
     {
         if (GetAncestor(hwnd, 2) != hwnd || GetWindow(hwnd, 4) != IntPtr.Zero || !IsWindow(hwnd)) return null;
         if (GetWindowThreadProcessId(hwnd, out uint pid) == 0 || pid == 0) return null;
+        bool hasSynchronize = true;
         IntPtr process = OpenProcess(QueryAndSynchronize, false, pid);
-        if (process == IntPtr.Zero) return null;
+        if (process == IntPtr.Zero)
+        {
+            if (Marshal.GetLastWin32Error() != ErrorAccessDenied) return null;
+            hasSynchronize = false;
+            process = OpenProcess(QueryLimitedInformation, false, pid);
+            if (process == IntPtr.Zero) return null;
+        }
         try
         {
-            if (WaitForSingleObject(process, 0) != 258 || !TryReadProcess(process, pid, out var identity)) return null;
+            if (!IsProcessHandleAlive(process, hasSynchronize, out _) || !TryReadProcess(process, pid, out var identity)) return null;
             bool elevated = true;
+            bool tokenAccessDenied = false;
             if (OpenProcessToken(process, 8, out IntPtr token))
             {
                 try
@@ -69,16 +108,29 @@ public sealed class WindowsGameWindowEnumerator : IGameWindowEnumerator
                 }
                 finally { CloseHandle(token); }
             }
+            else if (Marshal.GetLastWin32Error() == ErrorAccessDenied)
+            {
+                tokenAccessDenied = true;
+            }
             int titleLength = GetWindowTextLengthW(hwnd);
             if (titleLength < 0 || titleLength > 32768) return null;
             var title = new StringBuilder(titleLength + 1);
             GetWindowTextW(hwnd, title, title.Capacity);
+            string windowTitle = title.ToString();
+            // Kernel anti-cheats (NetEase/Marvel Rivals, Vanguard, EAC, BattlEye) strip TOKEN_QUERY
+            // even on non-elevated games. Keep fail-closed elevation for non-game executables while
+            // letting recognized games proceed (monitor fallback handles protected WGC windows).
+            if (elevated && tokenAccessDenied &&
+                AutoGameRecognizer.Identify(identity.ExecutablePath, windowTitle, approvedProfiles: null, includeAutomatic: true) != null)
+            {
+                elevated = false;
+            }
             var windowClass = new StringBuilder(256);
             if (GetClassNameW(hwnd, windowClass, windowClass.Capacity) == 0 || !GetWindowRect(hwnd, out var bounds)) return null;
             bool cloakKnown = DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) == 0;
             if (GetWindowThreadProcessId(hwnd, out uint afterPid) == 0 || afterPid != pid || !IsWindow(hwnd) ||
-                WaitForSingleObject(process, 0) != 258) return null;
-            return new(identity, unchecked((ulong)hwnd.ToInt64()), title.ToString(), windowClass.ToString(),
+                !IsProcessHandleAlive(process, hasSynchronize, out _)) return null;
+            return new(identity, unchecked((ulong)hwnd.ToInt64()), windowTitle, windowClass.ToString(),
                 IsWindowVisible(hwnd), IsIconic(hwnd), cloaked != 0, (GetWindowLongPtrW(hwnd, -20).ToInt64() & 0x80) != 0,
                 bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, cloakKnown, elevated,
                 hwnd == GetForegroundWindow());
@@ -128,10 +180,12 @@ public sealed class WindowsGameWindowEnumerator : IGameWindowEnumerator
     [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint pid);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseHandle(IntPtr handle);
     [DllImport("kernel32.dll")] private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+    [DllImport("kernel32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(IntPtr process, out uint exitCode);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder path, ref uint size);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessTimes(IntPtr process, out FileTime creation, out FileTime exit, out FileTime kernel, out FileTime user);
-    [DllImport("advapi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int returned);
 }

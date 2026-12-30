@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using LocalClip.Core.Models;
 
 namespace LocalClip.App.Services;
 
@@ -15,8 +16,11 @@ public static class FlickLog
     public const long MaxBytes = 1024 * 1024;
     private static readonly object Gate = new();
 
-    public static string DirectoryPath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalClip", "logs");
+    internal static string ResolveLocalDataDirectory() =>
+        Path.GetDirectoryName(AppSettings.GetSettingsFilePath())
+        ?? Path.Combine(Path.GetTempPath(), "LocalClip");
+
+    public static string DirectoryPath { get; } = Path.Combine(ResolveLocalDataDirectory(), "logs");
 
     public static string FilePath => Path.Combine(DirectoryPath, "flick.log");
 

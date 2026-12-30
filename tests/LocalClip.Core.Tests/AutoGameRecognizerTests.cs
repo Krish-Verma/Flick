@@ -20,6 +20,8 @@ public sealed class AutoGameRecognizerTests
 
     [Theory]
     [InlineData(@"D:\Games\Valorant\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe", "Valorant")]
+    [InlineData(@"D:\Loading Bay\Marvel Rivals\MarvelGame\Marvel\Binaries\Win64\Marvel-Win64-Shipping.exe", "Marvel Rivals")]
+    [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\MarvelRivals\MarvelGame\Marvel\Binaries\Win64\Marvel-Win64-Shipping.exe", "Marvel Rivals")]
     [InlineData(@"C:\Somewhere\Else\cs2.exe", "Counter-Strike 2")]
     [InlineData(@"C:\Games\EldenRing\Game\ELDENRING.EXE", "Elden Ring")]
     public void Recognize_KnownExe(string path, string expected)
@@ -43,6 +45,11 @@ public sealed class AutoGameRecognizerTests
     [InlineData(@"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\Anno 1800\Bin\Win64\Anno1800.exe", "Anno 1800")]
     [InlineData(@"D:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe", "Forza Horizon 5")]
     [InlineData(@"C:\Program Files (x86)\GOG Galaxy\Games\Disco Elysium\disco.exe", "Disco Elysium")]
+    [InlineData(@"D:\Loading Bay\Some NetEase Game\game.exe", "Some NetEase Game")]
+    [InlineData(@"C:\Program Files\ModifiableWindowsApps\SomeStoreGame\game.exe", "SomeStoreGame")]
+    [InlineData(@"D:\HoYoPlay\games\CustomHoYo\game.exe", "CustomHoYo")]
+    [InlineData(@"C:\Program Files\Rockstar Games\Max Payne 3\MaxPayne3.exe", "Max Payne 3")]
+    [InlineData(@"D:\CustomGames\ArenaDemo\ArenaDemo\Binaries\Win64\ArenaDemo-Win64-Shipping.exe", "ArenaDemo")]
     public void Recognize_SteamLibraryFolderName(string path, string expected)
     {
         var game = AutoGameRecognizer.Recognize(path, "Window", 1280, 720, false, false);
@@ -95,6 +102,9 @@ public sealed class AutoGameRecognizerTests
     [InlineData(@"C:\Program Files\Riot Vanguard\vgtray.exe")]
     [InlineData(@"C:\Program Files\Epic Games\Some Game\Engine\Binaries\Win64\CrashReportClient.exe")]
     [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\Some Game\UnityCrashHandler64.exe")]
+    [InlineData(@"D:\Loading Bay\Marvel Rivals\MarvelRivals_Launcher.exe")]
+    [InlineData(@"D:\Loading Bay\LoadingBay.exe")]
+    [InlineData(@"D:\Loading Bay\Some Game\AntiCheatExpert.exe")]
     [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\Steamworks Shared\_CommonRedist\vcredist\2019\VC_redist.x64.exe")]
     [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\game.exe")] // No game folder under the root.
     [InlineData(@"C:\Tools\notepad.exe")] // Neither known nor in a library.

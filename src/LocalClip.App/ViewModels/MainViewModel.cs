@@ -878,7 +878,10 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     internal MainViewModel(AppSettings settings, string? metadataDirectory = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
-        _captureHost = new CaptureHostClient();
+        _captureHost = new CaptureHostClient
+        {
+            DiagnosticLogger = line => LocalClip.App.Services.FlickLog.Write("CaptureHost", line)
+        };
         _prober = new MediaProber();
         _storage = new ClipStorage(_settings, _prober, metadataDirectory);
         _exporter = new ClipExporter(prober: _prober);
@@ -1067,12 +1070,41 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task StartCaptureAsync()
     {
-        if (_manualStopOperation != null) return;
+        if (_manualStopOperation != null)
+        {
+            StatusDetails = "Previous replay is still stopping. Wait a moment and try again.";
+            return;
+        }
         await QuiesceGameAutomationAsync();
-        if (_manualStopOperation != null || _automaticGame != null) return;
-        if (_isRecordingDiagnosticRunning || _isPreparingToQuit || _diagnosticCleanupUnconfirmed || _filmstripCleanupUnconfirmed || _thumbnailCleanupUnconfirmed || _audioPreviewOperation.CleanupFailed || _refreshingTargets) return;
+        if (_manualStopOperation != null || _automaticGame != null)
+        {
+            if (_manualStopOperation != null)
+                StatusDetails = "Previous replay is still stopping. Wait a moment and try again.";
+            return;
+        }
+        if (_isPreparingToQuit) return;
+        if (_refreshingTargets)
+        {
+            StatusDetails = "Refreshing capture sources. Try starting replay again in a moment.";
+            return;
+        }
+        if (_isRecordingDiagnosticRunning)
+        {
+            StatusDetails = "Finish or cancel the recording test before starting replay.";
+            return;
+        }
+        if (_diagnosticCleanupUnconfirmed || _filmstripCleanupUnconfirmed || _thumbnailCleanupUnconfirmed || _audioPreviewOperation.CleanupFailed)
+        {
+            StatusDetails = "A background media worker did not finish cleaning up. Restart Flick before starting replay.";
+            return;
+        }
 
-        if (CaptureActive || _stopCaptureTask != null) return;
+        if (CaptureActive || _stopCaptureTask != null)
+        {
+            if (_stopCaptureTask != null)
+                StatusDetails = "Previous replay is still stopping. Wait a moment and try again.";
+            return;
+        }
         if (SelectedTarget is null || !Targets.Contains(SelectedTarget))
         {
             // Reject an absent or stale selection before invoking the native
@@ -1296,7 +1328,12 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     /// </param>
     public async Task SaveReplayAsync(DiagnosticControlOrigin origin = DiagnosticControlOrigin.Unknown, int trimToLastSeconds = 0)
     {
-        if (_isRecordingDiagnosticRunning || _isPreparingToQuit) return;
+        if (_isPreparingToQuit) return;
+        if (_isRecordingDiagnosticRunning)
+        {
+            StatusDetails = "Cannot save a replay clip while a recording test is running.";
+            return;
+        }
         RecordReplayControl(origin, DiagnosticControlAction.Save);
         if (_captureHost.HasPendingReplaySaves || _saveRequestOperations > 0)
         {
@@ -1304,6 +1341,29 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             // being accepted must not produce a misleading second red toast.
             StatusDetails = "A clip is already saving. Flick is awaiting its result; the replay buffer remains active.";
             return;
+        }
+        // When Flick is minimized to tray (5 s hidden poll), CaptureHost may already
+        // have retained keyframes while CaptureStatus is still "Buffering". Probe once
+        // on demand so pressing Save Clip arms and saves immediately.
+        if (CaptureStatus == "Buffering" && _captureHost.IsRunning && !_pollInProgress)
+        {
+            int epoch = _captureEpoch;
+            int? hostPid = _captureHost.HostProcessId;
+            try
+            {
+                var st = await _captureHost.GetStatusAsync();
+                if (epoch == _captureEpoch && hostPid == _captureHost.HostProcessId &&
+                    st.State == "Armed" && st.IsArmed && st.TargetValid && string.IsNullOrWhiteSpace(st.FaultReason))
+                {
+                    CaptureStatus = "Armed";
+                    if (st.Profile != null) SetCaptureProfile(st.Profile);
+                    BufferedDurationText = $"{(st.BufferedDurationEstimated ? "~" : "")}{st.BufferedSec:F1}s / {st.MaxSec:F0}s";
+                    _health.ObserveBuffer(_healthSession, st.BufferedSec, st.MaxSec,
+                        st.BufferedDurationEstimated, st.BufferTrackingLimited);
+                    PublishHealth();
+                }
+            }
+            catch { }
         }
         if (CaptureStatus != "Armed" || !IsArmed || _health.Snapshot.EngineState != RecordingEngineState.Ready)
         {

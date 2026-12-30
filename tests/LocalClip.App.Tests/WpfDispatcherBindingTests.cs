@@ -42,8 +42,41 @@ public sealed class WpfDispatcherBindingTests
                 PropertyChangedEventManager.AddHandler(source, weak, nameof(BindingProbe.ComputedText));
                 try
                 {
-                    Assert.True(Task.Run(() => source.Text = "worker").Wait(TimeSpan.FromSeconds(5)),
-                        "The synthetic worker notification did not complete.");
+                    // Avoid blocking the STA dispatcher thread synchronously (which can deadlock
+                    // COM/WPF marshaling or hit ThreadPool starvation under parallel CI runs).
+                    // Pump a DispatcherFrame and exit at Send priority (above ContextIdle) as soon
+                    // as the dedicated worker thread finishes raising PropertyChanged.
+                    var workerFrame = new DispatcherFrame();
+                    Exception? workerFailure = null;
+                    using var workerDone = new ManualResetEventSlim(false);
+                    var workerGuard = new DispatcherTimer(DispatcherPriority.Send, dispatcher)
+                    {
+                        Interval = TimeSpan.FromSeconds(10)
+                    };
+                    workerGuard.Tick += (_, _) => workerFrame.Continue = false;
+                    var worker = new Thread(() =>
+                    {
+                        try { source.Text = "worker"; }
+                        catch (Exception error) { workerFailure = error; }
+                        finally
+                        {
+                            workerDone.Set();
+                            if (!dispatcher.HasShutdownStarted)
+                                _ = dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() => workerFrame.Continue = false));
+                        }
+                    }) { IsBackground = true, Name = "WpfDispatcherBindingTests worker" };
+                    workerGuard.Start();
+                    worker.Start();
+                    try
+                    {
+                        if (!workerDone.IsSet) Dispatcher.PushFrame(workerFrame);
+                    }
+                    finally
+                    {
+                        workerGuard.Stop();
+                    }
+                    Assert.True(workerDone.IsSet, "The synthetic worker notification did not complete.");
+                    if (workerFailure != null) ExceptionDispatchInfo.Capture(workerFailure).Throw();
                     source.Text = "latest-ui";
                     Assert.True(observedWorker);
                     Assert.Equal(2, interfaceCallbacks);
@@ -79,7 +112,7 @@ public sealed class WpfDispatcherBindingTests
         }) { IsBackground = true };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
-        Assert.True(thread.Join(TimeSpan.FromSeconds(15)), "The isolated WPF binding regression timed out.");
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "The isolated WPF binding regression timed out.");
         if (failure != null) ExceptionDispatchInfo.Capture(failure).Throw();
     }
 

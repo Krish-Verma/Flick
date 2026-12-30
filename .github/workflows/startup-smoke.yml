@@ -126,10 +126,12 @@ jobs:
               switch ('${{ matrix.scenario }}') {
                 'features' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -SettingsPatch $features }
                 'tray-only' {
-              & $smoke @common -ExpectHidden -ObserveSeconds 15 -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true,"StartMinimizedToTray":true}' -ExpectLogText 'display normal'
-              if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'A hidden tray launch left the pending marker behind' }
-            }
-            'tray-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
+                  $profile = Join-Path $env:LOCALAPPDATA 'LocalClip'
+                  & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ExpectHidden -ObserveSeconds 15 `
+                    -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true,"StartMinimizedToTray":true}' -ExpectLogText 'display normal'
+                  if (Test-Path (Join-Path $profile 'display-start-pending')) { throw 'A hidden tray launch left the pending marker behind' }
+                }
+                'tray-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
                     -SettingsPatch '{"HasCompletedFirstRun":true,"StartMinimizedToTray":true,"SoundModuleEnabled":true,"GamingModeEnabled":true}' }
                 'startup-open' { & $smoke -SetupFile setups/target.exe -EvidenceDirectory evidence -Label target -SkipInstall -ObserveSeconds 30 -SecondLaunchAfterSeconds 12 `
                     -LaunchArguments '--startup', '--minimized' -SettingsPatch '{"HasCompletedFirstRun":true,"StartWithWindows":true}' }

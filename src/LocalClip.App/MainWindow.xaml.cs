@@ -87,6 +87,11 @@ public partial class MainWindow : Window
     private bool _quitInProgress;
     private bool _backgroundReplayContext;
     private bool _runtimeInitialized;
+    private bool _hasRenderedVisibleFrame;
+    private bool _backdropRefreshQueued;
+    internal bool HasRenderedVisibleFrame => _hasRenderedVisibleFrame;
+    internal event Action? FirstVisibleFrameRendered;
+    internal event Action? HiddenTrayStartupCompleted;
 
     public MainWindow() : this(null) { }
 
@@ -196,6 +201,7 @@ public partial class MainWindow : Window
             if (WindowState == WindowState.Minimized)
             {
                 PrepareWindowForBackground();
+                ClearValue(BackgroundProperty);
                 // Minimize to tray is a user preference, not only a
                 // launch-time flag. Capture continues safely in the tray.
                 if (_vm.Settings.StartMinimizedToTray)
@@ -205,15 +211,20 @@ public partial class MainWindow : Window
                     _ = ApplyBackgroundReplayIntentAsync();
                 }
             }
-            else if (_content == ShellContent.Editor)
-                EditorPanel.RestorePosterAfterShow();
+            else
+            {
+                if (_content == ShellContent.Editor)
+                    EditorPanel.RestorePosterAfterShow();
+                if (IsVisible && IsLoaded)
+                    ScheduleVisibleBackdropAndChrome();
+            }
         };
         SourceInitialized += (_, _) =>
         {
-            _ = FlickBackdropService.TryApplyDarkTitleBar(this);
-            // Mica shows through a transparent client area; without it the Canvas ground stays.
-            if (FlickBackdropService.TryApplyMica(this)) Background = Brushes.Transparent;
             HookCaptionHitTest();
+            // Keep the solid opaque Canvas background and defer SWP_FRAMECHANGED / Mica until
+            // the window is actually visible and Loaded so initial composition never races blank.
+            _ = FlickBackdropService.TryApplyDarkTitleBar(this, suppressNativeCaptionChrome: false);
         };
         InitializeWorkspacePresentation();
     }
@@ -231,9 +242,12 @@ public partial class MainWindow : Window
         {
             FlickStartupTrace.StartedHidden();
             PrepareWindowForBackground();
+            ClearValue(BackgroundProperty);
             UpdateBackgroundWorkVisibility();
             var hwnd = new WindowInteropHelper(this).EnsureHandle();
             await InitializeRuntimeCoreAsync(hwnd);
+            if (!_isRealClosing && !_quitInProgress)
+                HiddenTrayStartupCompleted?.Invoke();
         }
         catch (Exception error)
         {
@@ -243,11 +257,17 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_runtimeInitialized) return;
-        _runtimeInitialized = true;
         var arguments = Environment.GetCommandLineArgs();
         bool launchInTray = _vm.Settings.StartMinimizedToTray || arguments.Any(a =>
             a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        if (_runtimeInitialized)
+        {
+            // A window launched hidden in the tray reaches Loaded on its first visible Show().
+            if (IsVisible && WindowState != WindowState.Minimized)
+                ScheduleVisibleBackdropAndChrome();
+            return;
+        }
+        _runtimeInitialized = true;
         _backgroundReplayContext = launchInTray || arguments.Any(a =>
             a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
         try
@@ -256,6 +276,8 @@ public partial class MainWindow : Window
             // (shortcuts, tray, optional modules, source discovery) can hold the window blank.
             if (!launchInTray)
             {
+                if (IsVisible && WindowState != WindowState.Minimized)
+                    ScheduleVisibleBackdropAndChrome();
                 FlickStartupTrace.Step("drawing the first frame");
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
                 if (_isRealClosing || _quitInProgress) return;
@@ -266,16 +288,47 @@ public partial class MainWindow : Window
             {
                 FlickStartupTrace.StartedHidden();
                 PrepareWindowForBackground();
+                ClearValue(BackgroundProperty);
                 Hide();
                 UpdateBackgroundWorkVisibility();
             }
 
             await InitializeRuntimeCoreAsync(hwnd);
+            if (launchInTray && !_isRealClosing && !_quitInProgress)
+                HiddenTrayStartupCompleted?.Invoke();
         }
         catch (Exception error)
         {
             HandleRuntimeInitializationError(error);
         }
+    }
+
+    private void ScheduleVisibleBackdropAndChrome()
+    {
+        if (_backdropRefreshQueued || _isRealClosing || _quitInProgress || Dispatcher.HasShutdownStarted) return;
+        _backdropRefreshQueued = true;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _backdropRefreshQueued = false;
+            ApplyVisibleBackdropAndChrome();
+        }));
+    }
+
+    private void ApplyVisibleBackdropAndChrome()
+    {
+        if (_isRealClosing || _quitInProgress || Dispatcher.HasShutdownStarted) return;
+        if (!IsVisible || WindowState == WindowState.Minimized || !IsLoaded)
+        {
+            ClearValue(BackgroundProperty);
+            return;
+        }
+
+        _ = FlickBackdropService.TryApplyDarkTitleBar(this);
+        if (!FlickBackdropService.IsSafeDisplayActive && FlickBackdropService.TryApplyMica(this))
+            Background = Brushes.Transparent;
+        else
+            ClearValue(BackgroundProperty);
+        InvalidateVisual();
     }
 
     private async System.Threading.Tasks.Task InitializeRuntimeCoreAsync(IntPtr hwnd)
@@ -321,8 +374,11 @@ public partial class MainWindow : Window
 
     private void OnFirstContentRendered(object? sender, EventArgs e)
     {
+        if (!IsVisible || WindowState == WindowState.Minimized) return;
         ContentRendered -= OnFirstContentRendered;
+        _hasRenderedVisibleFrame = true;
         FlickStartupTrace.FirstFrame();
+        FirstVisibleFrameRendered?.Invoke();
         if (!FlickBackdropService.SafeDisplay) return;
         _vm.BannerService.Post(SafeDisplayBannerKey, BannerKind.Info,
             "Flick is using safe display (no glass effect) because its window didn't draw last time.",
@@ -637,6 +693,7 @@ public partial class MainWindow : Window
 
     private void SetupSystemTray()
     {
+        if (_notifyIcon != null) return;
         _trayBrandIcon = CreateTrayIcon();
         _notifyIcon = new System.Windows.Forms.NotifyIcon
         {
@@ -923,8 +980,19 @@ public partial class MainWindow : Window
     private void ShowAndRestoreWindow()
     {
         if (_quitInProgress || _isRealClosing || _updateInstallInProgress) return;
+        if (!_hasRenderedVisibleFrame)
+        {
+            FlickStartupTrace.BeginVisibleWindow();
+        }
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
         Show();
-        WindowState = WindowState.Normal;
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
         UpdateBackgroundWorkVisibility();
         if (_content == ShellContent.Editor)
         {
@@ -932,6 +1000,8 @@ public partial class MainWindow : Window
             if (EditorPanel.Player.Source is null) EditorPanel.ResetPlayerForSelection();
         }
         Activate();
+        ScheduleVisibleBackdropAndChrome();
+        InvalidateVisual();
     }
 
     private async void RealQuit()
@@ -980,7 +1050,9 @@ public partial class MainWindow : Window
         {
             e.Cancel = true;
             PrepareWindowForBackground();
+            ClearValue(BackgroundProperty);
             Hide();
+            UpdateBackgroundWorkVisibility();
             _backgroundReplayContext = true;
             _ = ApplyBackgroundReplayIntentAsync();
             if (!_trayHintShown)
@@ -993,11 +1065,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        ContentRendered -= OnFirstContentRendered;
+        FirstVisibleFrameRendered = null;
+        HiddenTrayStartupCompleted = null;
+        UnhookCaptionHitTest();
         _settingsPage?.LeavePage();
         _settingsPage = null;
         DisposeFeatureModules();
         WorkspacePageHost.Content = null;
+        _vm.PropertyChanged -= WorkspacePresentationChanged;
         _vm.SettingsService.Changed -= OnSettingsServiceChanged;
+        _vm.RewindSnapshotSaved -= OnRewindSnapshotSaved;
+        _vm.RewindFailed -= OnRewindFailed;
         _idleWorkTimer.Stop();
         _vm.CaptureHost.LevelsReceived -= OnLevelsReceived;
         EditorPanel.Shutdown();
@@ -1013,6 +1092,8 @@ public partial class MainWindow : Window
         if (_notifyIcon != null)
         {
             _notifyIcon.Visible = false;
+            _notifyIcon.ContextMenuStrip?.Dispose();
+            _notifyIcon.ContextMenuStrip = null;
             _notifyIcon.Dispose();
             _notifyIcon = null;
         }

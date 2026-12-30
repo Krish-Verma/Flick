@@ -7,6 +7,7 @@
 #include "graphics/graphics.h"
 #include "game_window_identity.hpp"
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 
 namespace flick::game {
@@ -27,24 +28,62 @@ inline constexpr const char *exact_window_source_id = "flick_exact_window_captur
 struct ExactWindowSource {
     HWND window = nullptr;
     HANDLE process = nullptr;
+    bool has_synchronize = true;
     ProcessIdentity identity;
     WinrtCapture *capture = nullptr;
-    bool attempted = false, loss_registered = false;
+    bool attempted = false, loss_registered = false, ever_captured = false;
+    int reinit_failures = 0;
+    std::chrono::steady_clock::time_point last_init_attempt{};
     std::atomic<bool> terminal{false};
+    std::atomic<bool> init_failed{false};
     std::atomic<uint32_t> width{0}, height{0};
 };
-inline bool bound_window_alive(ExactWindowSource *source) {
+inline bool process_handle_alive(HANDLE process, bool has_synchronize) {
+    if (!process) return false;
+    if (has_synchronize) return WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
+    DWORD exit_code = 0;
+    return GetExitCodeProcess(process, &exit_code) != FALSE && exit_code == STILL_ACTIVE;
+}
+inline bool bound_window_exists(ExactWindowSource *source) {
     DWORD pid = 0;
-    if (!source || source->terminal || !source->process || WaitForSingleObject(source->process, 0) != WAIT_TIMEOUT ||
-        !GetWindowThreadProcessId(source->window, &pid) || pid != source->identity.pid || !IsWindow(source->window) ||
-        !IsWindowVisible(source->window) || IsIconic(source->window)) return false;
+    if (!source || source->terminal || !process_handle_alive(source->process, source->has_synchronize) ||
+        !IsWindow(source->window) || !GetWindowThreadProcessId(source->window, &pid) ||
+        pid != source->identity.pid) return false;
+    return true;
+}
+inline bool bound_window_visible(ExactWindowSource *source) {
+    if (!bound_window_exists(source)) return false;
+    if (!IsWindowVisible(source->window) || IsIconic(source->window)) return false;
     DWORD cloaked = 0;
     return SUCCEEDED(DwmGetWindowAttribute(source->window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && !cloaked;
+}
+inline bool bound_window_alive(ExactWindowSource *source) {
+    return bound_window_visible(source);
+}
+inline void release_capture_graphics(ExactWindowSource *source) {
+    if (!source) return;
+    if (source->loss_registered) {
+        gs_unregister_loss_callbacks(source);
+        source->loss_registered = false;
+    }
+    if (source->capture) {
+        winrt_api.free(source->capture);
+        source->capture = nullptr;
+    }
 }
 inline void retire_exact_window(ExactWindowSource *source) {
     source->terminal = true;
     source->width = 0; source->height = 0;
     if (source->capture) { winrt_api.free(source->capture); source->capture = nullptr; }
+}
+inline void retire_exact_window_from_tick(ExactWindowSource *source) {
+    source->terminal = true;
+    source->width = 0; source->height = 0;
+    if (source->loss_registered || source->capture) {
+        obs_enter_graphics();
+        release_capture_graphics(source);
+        obs_leave_graphics();
+    }
 }
 inline void exact_device_loss_release(void *data) {
     // The stock WinRT callback would rebuild from a raw, possibly recycled
@@ -53,29 +92,83 @@ inline void exact_device_loss_release(void *data) {
     retire_exact_window(static_cast<ExactWindowSource *>(data));
 }
 inline void exact_device_loss_rebuild(void *, void *) { /* A new consented session is required. */ }
-inline void *create_exact_window(obs_data_t *settings, obs_source_t *) {
+inline void exact_get_status_proc(void *data, calldata_t *cd) {
+    auto *source = static_cast<ExactWindowSource *>(data);
+    calldata_set_bool(cd, "terminal", !source || source->terminal.load());
+    calldata_set_bool(cd, "init_failed", !source || source->init_failed.load());
+}
+inline void *create_exact_window(obs_data_t *settings, obs_source_t *obs_source) {
     auto *source = new ExactWindowSource;
     source->window = reinterpret_cast<HWND>(static_cast<uintptr_t>(obs_data_get_int(settings, "hwnd")));
     source->identity.pid = static_cast<DWORD>(obs_data_get_int(settings, "pid"));
     source->identity.creation_time = static_cast<uint64_t>(obs_data_get_int(settings, "creation_time"));
+    DWORD before_pid = 0, after_pid = 0;
     if (!from_utf8(obs_data_get_string(settings, "executable_path"), source->identity.executable_path) ||
-        !window_matches_identity(source->window, source->identity)) { delete source; return nullptr; }
+        !IsWindow(source->window) || !GetWindowThreadProcessId(source->window, &before_pid) ||
+        before_pid != source->identity.pid) { delete source; return nullptr; }
+    source->has_synchronize = true;
     source->process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, source->identity.pid);
+    if (!source->process && GetLastError() == ERROR_ACCESS_DENIED) {
+        source->has_synchronize = false;
+        source->process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, source->identity.pid);
+    }
     ProcessIdentity actual;
-    if (!source->process || !process_identity_from_handle(source->process, source->identity.pid, actual) ||
-        !same_process_identity(source->identity, actual) || !bound_window_alive(source)) {
+    if (!source->process || !process_handle_alive(source->process, source->has_synchronize) ||
+        !process_identity_from_handle(source->process, source->identity.pid, actual) ||
+        !same_process_identity(source->identity, actual) ||
+        !GetWindowThreadProcessId(source->window, &after_pid) || after_pid != before_pid ||
+        !bound_window_visible(source)) {
         if (source->process) CloseHandle(source->process);
         delete source; return nullptr;
+    }
+    if (obs_source) {
+        if (proc_handler_t *ph = obs_source_get_proc_handler(obs_source))
+            proc_handler_add(ph, "void get_window_status(out bool terminal, out bool init_failed)", exact_get_status_proc, source);
     }
     return source;
 }
 inline void tick_exact_window(void *data, float) {
     auto *source = static_cast<ExactWindowSource *>(data);
     if (!source) return;
-    if (!bound_window_alive(source)) { retire_exact_window(source); return; }
-    if (!source->attempted) {
+    // Retire permanently ONLY when the window handle is destroyed or the bound process exited.
+    if (!bound_window_exists(source)) { retire_exact_window_from_tick(source); return; }
+    // Temporarily minimized, Alt-Tabbed, or cloaked: NEVER set terminal=true.
+    // Release an inactive WinRT capture item if needed so we cleanly re-acquire on restore.
+    if (!bound_window_visible(source)) {
+        if (source->capture && !winrt_api.active(source->capture)) {
+            obs_enter_graphics();
+            release_capture_graphics(source);
+            obs_leave_graphics();
+            source->attempted = false;
+        }
+        source->reinit_failures = 0;
+        return;
+    }
+    if (source->capture && !winrt_api.active(source->capture)) {
+        obs_enter_graphics();
+        release_capture_graphics(source);
+        obs_leave_graphics();
+        source->attempted = false;
+    }
+    if (!source->capture && !source->attempted) {
+        const auto now = std::chrono::steady_clock::now();
+        if (source->ever_captured && source->reinit_failures > 0 &&
+            now - source->last_init_attempt < std::chrono::milliseconds(300)) {
+            return;
+        }
+        source->last_init_attempt = now;
         source->attempted = true;
-        if (!winrt_api.supported()) { retire_exact_window(source); return; }
+        if (!winrt_api.supported()) {
+            source->init_failed = true;
+            retire_exact_window_from_tick(source);
+            return;
+        }
+        ProcessIdentity actual;
+        if (!process_identity_from_handle(source->process, source->identity.pid, actual) ||
+            !same_process_identity(source->identity, actual) || !bound_window_exists(source)) {
+            retire_exact_window_from_tick(source);
+            return;
+        }
         obs_enter_graphics();
         source->capture = winrt_api.init(TRUE, source->window, FALSE, TRUE);
         if (source->capture) {
@@ -86,24 +179,48 @@ inline void tick_exact_window(void *data, float) {
             source->loss_registered = true;
         }
         obs_leave_graphics();
-        if (!source->capture || !bound_window_alive(source)) { retire_exact_window(source); return; }
+        if (!source->capture) {
+            if (!source->ever_captured) {
+                source->init_failed = true;
+                retire_exact_window_from_tick(source);
+                return;
+            }
+            if (++source->reinit_failures >= 15) {
+                retire_exact_window_from_tick(source);
+                return;
+            }
+            source->attempted = false;
+            return;
+        }
+        source->reinit_failures = 0;
+        if (!bound_window_exists(source)) { retire_exact_window_from_tick(source); return; }
     }
-    if (source->capture && !winrt_api.active(source->capture)) { retire_exact_window(source); return; }
-    source->width = source->capture ? winrt_api.width(source->capture) : 0;
-    source->height = source->capture ? winrt_api.height(source->capture) : 0;
+    if (source->capture && winrt_api.active(source->capture)) {
+        const uint32_t w = winrt_api.width(source->capture);
+        const uint32_t h = winrt_api.height(source->capture);
+        if (w > 0 && h > 0) {
+            source->ever_captured = true;
+            source->width = w;
+            source->height = h;
+        }
+    }
 }
 inline void render_exact_window(void *data, gs_effect_t *) {
     auto *source = static_cast<ExactWindowSource *>(data);
     if (!source) return;
-    if (!bound_window_alive(source)) { source->terminal = true; source->width = 0; source->height = 0; return; }
+    if (!bound_window_exists(source)) { source->terminal = true; source->width = 0; source->height = 0; return; }
+    if (!bound_window_visible(source)) return;
     if (source->capture && winrt_api.active(source->capture)) winrt_api.render(source->capture);
 }
 inline void destroy_exact_window_on_graphics(void *data) {
     auto *source = static_cast<ExactWindowSource *>(data);
-    if (source->loss_registered) {
-        obs_enter_graphics(); gs_unregister_loss_callbacks(source); obs_leave_graphics();
+    source->terminal = true;
+    source->width = 0; source->height = 0;
+    if (source->loss_registered || source->capture) {
+        obs_enter_graphics();
+        release_capture_graphics(source);
+        obs_leave_graphics();
     }
-    retire_exact_window(source);
     if (source->process) CloseHandle(source->process);
     delete source;
 }

@@ -42,6 +42,8 @@ public class CaptureHostClient : IDisposable
     public bool HasPendingReplaySaves => _pendingSaves.Count != 0;
     public event Action? PendingReplaySavesChanged;
     public event Action<string>? ReplaySaveAborted;
+    /// <summary>Optional bounded diagnostic sink for native CaptureHost stderr lines.</summary>
+    public Action<string>? DiagnosticLogger { get; set; }
 
     private volatile bool _expectedShutdown;
     private volatile bool _hostExitConfirmed = true;
@@ -276,14 +278,56 @@ public class CaptureHostClient : IDisposable
 
     private void ReadStderrLoop(System.Diagnostics.Process process, StreamReader reader, CancellationToken token)
     {
+        const int maxLinesPerWindow = 200;
+        const int maxLineLength = 1024;
+        long windowStartTicks = Stopwatch.GetTimestamp();
+        int emittedInWindow = 0;
+        int suppressedInWindow = 0;
+
+        void Emit(string message)
+        {
+            var logger = DiagnosticLogger;
+            if (logger != null)
+            {
+                try { logger(message); }
+                catch { }
+            }
+            else
+            {
+                Debug.WriteLine("[CaptureHost] " + message);
+            }
+        }
+
         try
         {
             while (!token.IsCancellationRequested && !reader.EndOfStream)
             {
                 string? line = reader.ReadLine();
                 if (!ReferenceEquals(_process, process)) break;
-                if (!string.IsNullOrWhiteSpace(line)) { Console.WriteLine("[CaptureHost] " + line); }
+                if (string.IsNullOrWhiteSpace(line)) continue;
+
+                long now = Stopwatch.GetTimestamp();
+                if (Stopwatch.GetElapsedTime(windowStartTicks, now) >= TimeSpan.FromSeconds(60))
+                {
+                    if (suppressedInWindow > 0)
+                        Emit($"(stderr rate-limited; suppressed {suppressedInWindow} lines in the last 60 s)");
+                    windowStartTicks = now;
+                    emittedInWindow = 0;
+                    suppressedInWindow = 0;
+                }
+
+                if (emittedInWindow >= maxLinesPerWindow)
+                {
+                    suppressedInWindow++;
+                    continue;
+                }
+
+                emittedInWindow++;
+                string trimmed = line.Length > maxLineLength ? line[..maxLineLength] + "…" : line;
+                Emit(trimmed);
             }
+            if (suppressedInWindow > 0)
+                Emit($"(stderr rate-limited; suppressed {suppressedInWindow} lines before helper exit)");
         }
         catch { }
     }
@@ -576,7 +620,7 @@ public class CaptureHostClient : IDisposable
         if (!IsRunning) return true;
         try
         {
-            var resp = await SendCommandAsync("stop_capture", null, 30000);
+            var resp = await SendCommandAsync("stop_capture", null, 35000);
             return resp.Ok;
         }
         catch
@@ -591,7 +635,7 @@ public class CaptureHostClient : IDisposable
         _expectedShutdown = true;
         try
         {
-            await SendCommandAsync("shutdown", null, 30000);
+            await SendCommandAsync("shutdown", null, 35000);
         }
         catch { }
 

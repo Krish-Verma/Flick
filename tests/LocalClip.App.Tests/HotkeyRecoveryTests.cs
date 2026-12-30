@@ -144,6 +144,74 @@ public sealed class HotkeyRecoveryTests
         if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
     }
 
+    [Fact]
+    public void TryConfigure_RegistersToggleAndSaveIndependentlyWhenOneConflictsOnStartup()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var blocker = new HwndSource(new HwndSourceParameters("Flick partial hotkey blocker") {
+                    ParentWindow = new IntPtr(-3), WindowStyle = 0, Width = 1, Height = 1 });
+                using var target = new HwndSource(new HwndSourceParameters("Flick partial hotkey target") {
+                    ParentWindow = new IntPtr(-3), WindowStyle = 0, Width = 1, Height = 1 });
+                var reserved = new List<(int Id, uint Key, string Chord)>();
+                try
+                {
+                    for (int function = 17; function <= 24 && reserved.Count < 3; function++)
+                    {
+                        int id = 5000 + function;
+                        uint key = (uint)(0x70 + function - 1);
+                        if (RegisterHotKey(blocker.Handle, id, Modifiers, key))
+                            reserved.Add((id, key, $"Ctrl+Alt+Shift+F{function}"));
+                    }
+                    Assert.Equal(3, reserved.Count);
+                    var toggle = reserved[0];
+                    var save = reserved[1];
+                    var conflict = reserved[2];
+                    Assert.True(UnregisterHotKey(blocker.Handle, toggle.Id));
+                    Assert.True(UnregisterHotKey(blocker.Handle, save.Id));
+
+                    // Toggle conflicts on initial startup, Save is free -> Save MUST still register!
+                    using (var manager = new HotkeyManager())
+                    {
+                        manager.Initialize(target.Handle);
+                        Assert.False(manager.TryConfigure(conflict.Chord, save.Chord, out var error));
+                        Assert.Contains("1409", error);
+                        Assert.Contains(conflict.Chord, error);
+                        Assert.Null(manager.RegisteredToggleHotkey);
+                        Assert.Equal(save.Chord, manager.RegisteredSaveHotkey);
+                        Assert.False(RegisterHotKey(blocker.Handle, save.Id, Modifiers, save.Key));
+                        Assert.Equal(1409, Marshal.GetLastWin32Error());
+                    }
+
+                    // Save conflicts on initial startup, Toggle is free -> Toggle MUST still register!
+                    using (var manager = new HotkeyManager())
+                    {
+                        manager.Initialize(target.Handle);
+                        Assert.False(manager.TryConfigure(toggle.Chord, conflict.Chord, out var error));
+                        Assert.Contains("1409", error);
+                        Assert.Contains(conflict.Chord, error);
+                        Assert.Equal(toggle.Chord, manager.RegisteredToggleHotkey);
+                        Assert.Null(manager.RegisteredSaveHotkey);
+                        Assert.False(RegisterHotKey(blocker.Handle, toggle.Id, Modifiers, toggle.Key));
+                        Assert.Equal(1409, Marshal.GetLastWin32Error());
+                    }
+                }
+                finally
+                {
+                    foreach (var item in reserved) UnregisterHotKey(blocker.Handle, item.Id);
+                }
+            }
+            catch (Exception ex) { failure = ex; }
+        }) { IsBackground = true };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        Assert.True(thread.Join(TimeSpan.FromSeconds(20)), "Partial hotkey qualification thread timed out.");
+        if (failure != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
     private const uint Modifiers = 0x4007; // NOREPEAT + CTRL + ALT + SHIFT
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

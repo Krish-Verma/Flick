@@ -115,6 +115,8 @@ struct ActiveCapture {
     std::string target_title;
 
     std::chrono::steady_clock::time_point start_time;
+    std::chrono::steady_clock::time_point stall_since{};
+    bool stall_tracking = false;
     std::atomic<bool> is_armed{false};
 
     obs_source_t *video_source = nullptr;
@@ -380,31 +382,102 @@ static void on_replay_saved(void *data, calldata_t *cd) {
         reject("Rewind folder is unavailable");
         return;
     }
-    auto target = target_directory / std::filesystem::u8path("Flick_" + save_id + ".mkv");
+    auto make_target_path = [&](int suffix) {
+        const std::string stem = suffix == 0 ? ("Flick_" + save_id) : ("Flick_" + save_id + "_" + std::to_string(suffix));
+        return target_directory / std::filesystem::u8path(stem + ".mkv");
+    };
+    auto make_claimed_path = [&](int suffix) {
+        const std::string stem = suffix == 0 ? ("Flick_" + save_id) : ("Flick_" + save_id + "_" + std::to_string(suffix));
+        return temp ? directory / std::filesystem::u8path(stem + ".mkv.rewind-part")
+                    : target_directory / std::filesystem::u8path(stem + ".mkv");
+    };
     // Claim the file with a same-directory (same-volume, instant) rename. A
     // regular save is claimed straight into its final name. A Rewind snapshot
     // is claimed under a unique non-.mkv name, so a library scan never picks
     // it up, and is moved to the rewind folder after the lock is released.
-    const auto claimed = temp ? directory / std::filesystem::u8path("Flick_" + save_id + ".mkv.rewind-part") : target;
+    // Retry transient OneDrive / Windows Defender sharing locks without ever
+    // holding g_state_mutex during sleep and without overwriting existing clips.
+    constexpr int kMaxMoveAttempts = 12;
+    auto is_retryable_move_error = [](DWORD err) {
+        return err == ERROR_SHARING_VIOLATION || err == ERROR_LOCK_VIOLATION || err == ERROR_ACCESS_DENIED;
+    };
+    auto backoff_ms = [](int attempt) {
+        if (attempt < 4) return 50;
+        if (attempt < 8) return 75;
+        return 100;
+    };
+    int name_suffix = 0;
+    auto target = make_target_path(0);
+    auto claimed = make_claimed_path(0);
     bool moved = false;
-    {
-        std::lock_guard<std::mutex> lock(g_state_mutex);
-        if (g_cap.replay_output != output || !g_cap.save.pending() || g_cap.save.id() != save_id) return;
-        // Commit ownership and the claim together: timeout cannot
-        // concurrently fail this ID and let a late mux publish another save.
-        moved = MoveFileW(source.c_str(), claimed.c_str()) != FALSE;
-        g_cap.save.complete(save_id);
+    bool cancelled = false;
+    DWORD last_move_error = 0;
+    for (int attempt = 0; attempt < kMaxMoveAttempts; ++attempt) {
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            if (g_cap.replay_output != output || !g_cap.save.pending() || g_cap.save.id() != save_id) {
+                cancelled = true;
+                break;
+            }
+            // Commit ownership and the claim together: timeout cannot
+            // concurrently fail this ID and let a late mux publish another save.
+            if (MoveFileW(source.c_str(), claimed.c_str()) != FALSE) {
+                moved = true;
+                g_cap.save.complete(save_id);
+                break;
+            }
+            last_move_error = GetLastError();
+        }
+        if (last_move_error == ERROR_ALREADY_EXISTS || last_move_error == ERROR_FILE_EXISTS) {
+            ++name_suffix;
+            target = make_target_path(name_suffix);
+            claimed = make_claimed_path(name_suffix);
+            continue;
+        }
+        if (!is_retryable_move_error(last_move_error) || attempt + 1 >= kMaxMoveAttempts) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms(attempt)));
     }
+    if (cancelled) return;
     if (!moved) {
-        send_event("save_failed", {{"reason", "Could not finalize the unique replay file without overwriting another clip"}, {"save_id", save_id}});
+        bool completed = false;
+        {
+            std::lock_guard<std::mutex> lock(g_state_mutex);
+            if (g_cap.replay_output == output && g_cap.save.pending() && g_cap.save.id() == save_id)
+                completed = g_cap.save.complete(save_id);
+        }
+        if (completed) {
+            send_event("save_failed", {
+                {"reason", "Could not finalize the unique replay file without overwriting another clip (Win32 error " + std::to_string(last_move_error) + ")"},
+                {"save_id", save_id}
+            });
+        }
         return;
     }
     if (temp) {
         // May copy across volumes; never under g_state_mutex, so get_status
         // keeps answering. Without REPLACE_EXISTING this never overwrites.
-        if (!MoveFileExW(claimed.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH)) {
+        bool rewind_moved = false;
+        DWORD rewind_error = 0;
+        for (int attempt = 0; attempt < kMaxMoveAttempts; ++attempt) {
+            if (MoveFileExW(claimed.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) != FALSE) {
+                rewind_moved = true;
+                break;
+            }
+            rewind_error = GetLastError();
+            if (rewind_error == ERROR_ALREADY_EXISTS || rewind_error == ERROR_FILE_EXISTS) {
+                ++name_suffix;
+                target = make_target_path(name_suffix);
+                continue;
+            }
+            if (!is_retryable_move_error(rewind_error) || attempt + 1 >= kMaxMoveAttempts) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(backoff_ms(attempt)));
+        }
+        if (!rewind_moved) {
             DeleteFileW(claimed.c_str());  // a failed snapshot is disposable
-            send_event("save_failed", {{"reason", "Could not move the Rewind snapshot into the rewind folder"}, {"save_id", save_id}});
+            send_event("save_failed", {
+                {"reason", "Could not move the Rewind snapshot into the rewind folder (Win32 error " + std::to_string(rewind_error) + ")"},
+                {"save_id", save_id}
+            });
             return;
         }
     }
@@ -438,6 +511,18 @@ static bool utf8_from_wide(const wchar_t *value, std::string &result) {
     converted.pop_back();
     result = std::move(converted);
     return true;
+}
+
+static bool query_process_identity_safe(DWORD pid, flick::game::ProcessIdentity &identity) {
+    if (flick::game::query_process_identity(pid, identity)) return true;
+    // Kernel anti-cheats frequently strip SYNCHRONIZE while allowing PROCESS_QUERY_LIMITED_INFORMATION.
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    DWORD exit_code = 0;
+    const bool valid = GetExitCodeProcess(process, &exit_code) != FALSE && exit_code == STILL_ACTIVE &&
+                       flick::game::process_identity_from_handle(process, pid, identity);
+    CloseHandle(process);
+    return valid;
 }
 
 static BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
@@ -495,7 +580,7 @@ static BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM lParam) {
     info.pid = pid;
     info.exe_name = exeName;
     flick::game::ProcessIdentity process_identity;
-    if (flick::game::query_process_identity(pid, process_identity)) {
+    if (query_process_identity_safe(pid, process_identity)) {
         utf8_from_wide(process_identity.executable_path.c_str(), info.executable_path);
         info.creation_time = process_identity.creation_time;
         utf8_from_wide(std::filesystem::path(process_identity.executable_path).filename().wstring().c_str(), info.exe_name);
@@ -544,16 +629,45 @@ static BOOL CALLBACK EnumMonitorsProc(HMONITOR hMon, HDC hdc, LPRECT rc, LPARAM 
     return TRUE;
 }
 
-static bool selected_target_available(std::string &reason) {
+enum class TargetAvailability {
+    Available,
+    TemporarilyHidden,
+    Lost
+};
+
+static bool process_pid_exited(DWORD pid) {
+    if (!pid) return true;
+    HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (process) {
+        const bool exited = WaitForSingleObject(process, 0) == WAIT_OBJECT_0;
+        CloseHandle(process);
+        return exited;
+    }
+    if (GetLastError() == ERROR_INVALID_PARAMETER) return true;
+    process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return GetLastError() == ERROR_INVALID_PARAMETER;
+    DWORD exit_code = 0;
+    const bool exited = GetExitCodeProcess(process, &exit_code) != FALSE && exit_code != STILL_ACTIVE;
+    CloseHandle(process);
+    return exited;
+}
+
+static TargetAvailability selected_target_availability(bool require_visible, std::string &reason) {
     if (g_cap.target_type == "window") {
         DWORD pid = 0;
-        GetWindowThreadProcessId(g_cap.window_hwnd, &pid);
+        if (!IsWindow(g_cap.window_hwnd) || !GetWindowThreadProcessId(g_cap.window_hwnd, &pid) ||
+            !pid || pid != g_cap.window_pid || process_pid_exited(g_cap.window_pid)) {
+            reason = "Selected window was closed or exited; reselect a visible window";
+            return TargetAvailability::Lost;
+        }
         DWORD cloaked = 0;
         const bool is_cloaked = SUCCEEDED(DwmGetWindowAttribute(g_cap.window_hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
-        if (!IsWindow(g_cap.window_hwnd) || !pid || pid != g_cap.window_pid ||
-            !IsWindowVisible(g_cap.window_hwnd) || IsIconic(g_cap.window_hwnd) || is_cloaked) {
-            reason = "Selected window is closed, hidden or minimized; reselect a visible window";
-            return false;
+        if (!IsWindowVisible(g_cap.window_hwnd) || IsIconic(g_cap.window_hwnd) || is_cloaked) {
+            if (require_visible) {
+                reason = "Selected window is closed, hidden or minimized; reselect a visible window";
+                return TargetAvailability::Lost;
+            }
+            return TargetAvailability::TemporarilyHidden;
         }
     } else if (g_cap.target_type == "monitor") {
         std::vector<MonitorInfo> monitors;
@@ -563,13 +677,13 @@ static bool selected_target_available(std::string &reason) {
         });
         if (found == monitors.end()) {
             reason = "Selected monitor was disconnected; reselect a display";
-            return false;
+            return TargetAvailability::Lost;
         }
     } else {
         reason = "Selected capture target is unavailable";
-        return false;
+        return TargetAvailability::Lost;
     }
-    return true;
+    return TargetAvailability::Available;
 }
 
 // Initialization of OBS engine
@@ -709,11 +823,11 @@ static bool start_capture_attempt(const json &params, const flick::capture::Enco
             CloseDesktop(hdesk);
         }
         GetWindowThreadProcessId(g_cap.window_hwnd, &g_cap.window_pid);
-        if (!selected_target_available(out_err)) {
+        if (selected_target_availability(/*require_visible=*/true, out_err) != TargetAvailability::Available) {
             return false;
         }
         flick::game::ProcessIdentity process_identity;
-        if (!flick::game::query_process_identity(g_cap.window_pid, process_identity)) {
+        if (!query_process_identity_safe(g_cap.window_pid, process_identity)) {
             out_err = "Selected window process identity is unavailable; refusing recording";
             return false;
         }
@@ -775,13 +889,13 @@ static bool start_capture_attempt(const json &params, const flick::capture::Enco
         g_cap.monitor_index = static_cast<int>(flick::capture::select_monitor(ids, params.value("monitor_id", ""), g_cap.monitor_index));
         g_cap.monitor_id = mons[g_cap.monitor_index].device_name;
         const auto &mon_id = g_cap.monitor_id;
-        std::cerr << "[CaptureHost] Configured monitor capture: mon_id=" << mon_id << ", index=" << g_cap.monitor_index << ", method=2 (WGC)" << std::endl;
+        std::cerr << "[CaptureHost] Configured monitor capture: mon_id=" << mon_id << ", index=" << g_cap.monitor_index << ", method=0 (Auto: DXGI with WGC fallback)" << std::endl;
         obs_data_t *m_settings = obs_data_create();
         if (!mon_id.empty()) {
             obs_data_set_string(m_settings, "monitor_id", mon_id.c_str());
         }
         obs_data_set_int(m_settings, "monitor", g_cap.monitor_index);
-        obs_data_set_int(m_settings, "method", 2); // 2 = Windows Graphics Capture (WinRT, non-injecting, works on Win11/HAGS)
+        obs_data_set_int(m_settings, "method", 0); // 0 = OBS Auto (DXGI Desktop Duplication with automatic WGC fallback)
         obs_data_set_bool(m_settings, "capture_cursor", true);
         g_cap.video_source = obs_source_create("monitor_capture", "DisplaySource", m_settings, nullptr);
         obs_data_release(m_settings);
@@ -1055,6 +1169,7 @@ static bool start_capture_session(const json &params, std::string &out_err) {
             return false;
         }
         g_cap.start_time = std::chrono::steady_clock::now();
+        g_cap.stall_tracking = false;
         {
             std::lock_guard<std::mutex> lock(g_state_mutex);
             g_cap.state = CaptureState::Buffering;
@@ -1084,7 +1199,7 @@ static void cleanup_capture_resources() {
     auto save_deadline = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(g_state_mutex);
-        if (g_cap.save.pending()) save_deadline = g_cap.pending_save_start + std::chrono::seconds(15);
+        if (g_cap.save.pending()) save_deadline = g_cap.pending_save_start + std::chrono::seconds(30);
     }
     for (;;) {
         bool pending = false;
@@ -1224,13 +1339,15 @@ static bool trigger_save_replay(const std::string &save_id, const std::string &,
         return false;
     }
 
-    if (!selected_target_available(out_err)) {
+    const auto availability = selected_target_availability(/*require_visible=*/false, out_err);
+    if (availability == TargetAvailability::Lost) {
         g_cap.state = CaptureState::Faulted;
         g_cap.is_armed = false;
         send_event("fault", {{"reason", out_err}});
         return false;
     }
-    if (!g_cap.video_source || !obs_source_get_width(g_cap.video_source) || !obs_source_get_height(g_cap.video_source) ||
+    const bool source_has_video = g_cap.video_source && obs_source_get_width(g_cap.video_source) && obs_source_get_height(g_cap.video_source);
+    if ((availability != TargetAvailability::TemporarilyHidden && !source_has_video) ||
         !replay_snapshot().save_ready) {
         out_err = "No decodable replay video is retained yet; wait for the selected source to produce video";
         return false;
@@ -1309,16 +1426,53 @@ static json get_current_status() {
 
     std::string target_error;
     bool target_valid = true;
+    bool target_temporarily_hidden = false;
     bool source_ready = false;
     auto capturing = [&] { return g_cap.state == CaptureState::Buffering || g_cap.state == CaptureState::Armed || g_cap.state == CaptureState::Paused; };
     if (capturing()) {
-        target_valid = selected_target_available(target_error);
+        const auto availability = selected_target_availability(/*require_visible=*/false, target_error);
+        target_valid = availability != TargetAvailability::Lost;
+        target_temporarily_hidden = availability == TargetAvailability::TemporarilyHidden;
         source_ready = g_cap.video_source && obs_source_get_width(g_cap.video_source) && obs_source_get_height(g_cap.video_source);
-        if (!target_valid || (!source_ready && std::chrono::steady_clock::now() - g_cap.start_time > std::chrono::seconds(5))) {
+
+        bool window_terminal = false;
+        bool window_init_failed = false;
+        if (g_cap.target_type == "window" && g_cap.video_source) {
+            if (proc_handler_t *ph = obs_source_get_proc_handler(g_cap.video_source)) {
+                calldata_t status;
+                calldata_init(&status);
+                if (proc_handler_call(ph, "get_window_status", &status)) {
+                    window_terminal = calldata_bool(&status, "terminal");
+                    window_init_failed = calldata_bool(&status, "init_failed");
+                }
+                calldata_free(&status);
+            }
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        bool stalled = false;
+        if (target_temporarily_hidden) {
+            // Do not increment or trigger the 0x0 stall timer while Alt-Tabbed/minimized/cloaked.
+            g_cap.stall_tracking = false;
+        } else if (source_ready) {
+            g_cap.stall_tracking = false;
+        } else {
+            if (!g_cap.stall_tracking) {
+                g_cap.stall_tracking = true;
+                g_cap.stall_since = now;
+            }
+            stalled = (now - g_cap.stall_since > std::chrono::seconds(10));
+        }
+
+        if (!target_valid || window_terminal || stalled) {
             g_cap.state = CaptureState::Faulted;
             g_cap.is_armed = false;
             fault_reason = "capture_target_lost";
-            if (target_error.empty()) target_error = "Selected source did not produce video; reselect a visible source or check graphics support";
+            if (target_error.empty()) {
+                target_error = window_init_failed
+                    ? "Selected window could not be captured directly (protected or anti-cheat window)"
+                    : "Selected source did not produce video; reselect a visible source or check graphics support";
+            }
             send_event("fault", {{"reason", target_error}});
         }
     }
@@ -1340,7 +1494,8 @@ static json get_current_status() {
         }
     }
     if (g_cap.state == CaptureState::Buffering || g_cap.state == CaptureState::Armed) {
-        const auto next_state = source_ready && history.save_ready ? CaptureState::Armed : CaptureState::Buffering;
+        const bool video_available = source_ready || target_temporarily_hidden;
+        const auto next_state = video_available && history.save_ready ? CaptureState::Armed : CaptureState::Buffering;
         g_cap.is_armed = next_state == CaptureState::Armed;
         if (g_cap.state != next_state) {
             g_cap.state = next_state;
@@ -1348,14 +1503,14 @@ static json get_current_status() {
         }
     }
 
-    const double buffered = capturing() && source_ready ? (std::min)(static_cast<double>(g_cap.duration_sec), history.seconds) : 0.0;
+    const double buffered = capturing() && (source_ready || target_temporarily_hidden) ? (std::min)(static_cast<double>(g_cap.duration_sec), history.seconds) : 0.0;
     if (g_cap.save.pending() &&
-        std::chrono::steady_clock::now() - g_cap.pending_save_start > std::chrono::seconds(15)) {
+        std::chrono::steady_clock::now() - g_cap.pending_save_start > std::chrono::seconds(30)) {
         const auto expired_id = g_cap.save.fail_pending();
         g_cap.state = CaptureState::Faulted;
         g_cap.is_armed = false;
         fault_reason = "capture_save_timed_out";
-        send_event("save_failed", {{"reason", "Replay save timed out after 15 seconds; capture stopped to protect save identity"}, {"save_id", expired_id}});
+        send_event("save_failed", {{"reason", "Replay save timed out after 30 seconds; capture stopped to protect save identity"}, {"save_id", expired_id}});
     }
     j["buffered_sec"] = buffered;
     j["max_sec"] = g_cap.duration_sec;

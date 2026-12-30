@@ -154,20 +154,42 @@ public class HotkeyManager : IDisposable
             AreEquivalentHotkeys(save, _saveHotkey))
             return true;
 
+        int prevToggleId = _toggleId, prevSaveId = _saveId;
         string? oldToggle = _toggleHotkey, oldSave = _saveHotkey;
-        ClearRegistrations();
+        bool hadFullPrevious = prevToggleId != 0 && prevSaveId != 0 && oldToggle != null && oldSave != null;
+        bool isSwap = (prevSaveId != 0 && oldSave != null && AreEquivalentHotkeys(toggle, oldSave)) ||
+                      (prevToggleId != 0 && oldToggle != null && AreEquivalentHotkeys(save, oldToggle));
+        if (isSwap) ClearRegistrations(clearConfiguration: false);
+
+        // Register Toggle and Save independently so a conflict on one chord
+        // (e.g. Ctrl+Shift+F9 held by an overlay) never wipes out the other.
         bool toggleOk = RegisterToggleHotkey(toggle, out var toggleError);
-        string saveError = "";
-        bool saveOk = toggleOk && RegisterSaveHotkey(save, out saveError);
+        bool saveOk = RegisterSaveHotkey(save, out var saveError);
         if (toggleOk && saveOk) return true;
 
-        // Report the actual Win32 registration failure rather than hiding it
-        // behind a generic message when the save shortcut is unavailable.
-        error = toggleOk ? saveError : toggleError;
-        ClearRegistrations();
-        _toggleHotkey = oldToggle;
-        _saveHotkey = oldSave;
-        if (!RestoreConfiguredHotkeys()) error += " Previous shortcuts could not all be restored.";
+        error = !toggleOk && !saveOk
+            ? $"{toggleError} {saveError}"
+            : !toggleOk ? toggleError : saveError;
+
+        if (hadFullPrevious)
+        {
+            // When updating an already-working pair, roll back any changed key so
+            // native registrations stay aligned with the caller's settings rollback.
+            bool restoredToggle = (_toggleId != 0 && _toggleHotkey != null && AreEquivalentHotkeys(_toggleHotkey, oldToggle!))
+                || RegisterToggleHotkey(oldToggle!, out _);
+            bool restoredSave = (_saveId != 0 && _saveHotkey != null && AreEquivalentHotkeys(_saveHotkey, oldSave!))
+                || RegisterSaveHotkey(oldSave!, out _);
+            _toggleHotkey = oldToggle;
+            _saveHotkey = oldSave;
+            if (!restoredToggle || !restoredSave) error += " Previous shortcuts could not all be restored.";
+        }
+        else
+        {
+            // Startup or recovering from a prior conflict: keep whichever shortcut
+            // succeeded active and record the requested chord for the failed one.
+            if (!toggleOk && _toggleId == 0) _toggleHotkey = toggle;
+            if (!saveOk && _saveId == 0) _saveHotkey = save;
+        }
         return false;
     }
 

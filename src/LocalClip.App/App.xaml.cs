@@ -83,8 +83,17 @@ public partial class App : System.Windows.Application
             var main = new LocalClip.App.MainWindow();
             MainWindow = main;
             AttachSingleInstanceActivation(main);
+            Action? onStartupCompleted = null;
+            onStartupCompleted = () =>
+            {
+                _startupComplete = true;
+                main.FirstVisibleFrameRendered -= onStartupCompleted;
+                main.HiddenTrayStartupCompleted -= onStartupCompleted;
+            };
+            main.FirstVisibleFrameRendered += onStartupCompleted;
             if (main.ShouldLaunchInTray)
             {
+                main.HiddenTrayStartupCompleted += onStartupCompleted;
                 main.StartHiddenInTray();
             }
             else
@@ -92,7 +101,6 @@ public partial class App : System.Windows.Application
                 FlickStartupTrace.Step("opening window");
                 main.Show();
             }
-            _startupComplete = true;
         }
         catch (Exception error)
         {
@@ -135,8 +143,7 @@ public partial class App : System.Windows.Application
     {
         try
         {
-            var guard = new StartupDrawGuard(Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LocalClip"));
+            var guard = new StartupDrawGuard(FlickLog.ResolveLocalDataDirectory());
             bool safe = guard.SafeDisplay ||
                 args.Any(arg => arg.Equals(SafeDisplayArgument, StringComparison.OrdinalIgnoreCase));
             if (safe)
@@ -189,7 +196,7 @@ public partial class App : System.Windows.Application
         bool canHandle = !fatal && (_startupComplete || !_startupErrorShown);
         if (canHandle) e.Handled = true; // Fatal errors end the process; the log has the cause.
         HandleError("Dispatcher", e.Exception, postBanner: _startupComplete && !fatal);
-        if (!fatal && !_startupComplete && MainWindow is not LocalClip.App.MainWindow)
+        if (!fatal && !_startupComplete)
             ShowStartupErrorWindow(e.Exception);
     }
 
@@ -287,6 +294,10 @@ public partial class App : System.Windows.Application
             stack.Children.Add(actions);
 
             window.Content = stack;
+            if (MainWindow is LocalClip.App.MainWindow brokenMain)
+            {
+                try { brokenMain.Hide(); } catch { }
+            }
             MainWindow = window;
             ShutdownMode = ShutdownMode.OnMainWindowClose;
             window.Show();
