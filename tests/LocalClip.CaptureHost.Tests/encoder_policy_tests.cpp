@@ -342,47 +342,132 @@ int main() {
             bool has_capture = true;
             bool attempted = true;
             bool reinit_required = false;
+            bool terminal = false;
+            bool init_failed = false;
             bool ever_captured = false;
             bool capture_produced_frame = false;
             bool has_usable_video_frame = false;
+            int reinit_failures = 0;
             uint64_t last_usable_frame_ms = 0;
             uint64_t usable_frame_generation = 0;
             uint32_t width = 0;
             uint32_t height = 0;
+            uint32_t last_rendered_width = 0;
+            uint32_t last_rendered_height = 0;
             void release_capture() {
                 width = 0;
                 height = 0;
+                last_rendered_width = 0;
+                last_rendered_height = 0;
                 capture_produced_frame = false;
                 has_capture = false;
             }
-            void render(uint32_t w, uint32_t h, uint64_t now_ms) {
+            void retire() {
+                terminal = true;
+                has_usable_video_frame = false;
+                last_usable_frame_ms = 0;
+                capture_produced_frame = false;
+                width = 0;
+                height = 0;
+                last_rendered_width = 0;
+                last_rendered_height = 0;
+                has_capture = false;
+            }
+            void fail_init() {
+                has_capture = false;
+                width = 0;
+                height = 0;
+                if (!ever_captured) {
+                    has_usable_video_frame = false;
+                    last_usable_frame_ms = 0;
+                    init_failed = true;
+                    retire();
+                    return;
+                }
+                if (++reinit_failures >= 15) {
+                    retire();
+                    return;
+                }
+                attempted = false;
+            }
+            void tick(bool active, uint32_t w, uint32_t h) {
+                if (terminal) return;
                 if (reinit_required) {
                     reinit_required = false;
                     release_capture();
                     attempted = false;
+                    reinit_failures = 0;
+                    return;
+                }
+                if (has_capture && active && w > 0 && h > 0) {
+                    width = w;
+                    height = h;
+                } else {
+                    width = 0;
+                    height = 0;
+                    if (!ever_captured && !capture_produced_frame) {
+                        has_usable_video_frame = false;
+                        last_usable_frame_ms = 0;
+                    }
+                }
+            }
+            void render(uint32_t w, uint32_t h, uint64_t now_ms) {
+                if (terminal) return;
+                if (reinit_required) {
+                    reinit_required = false;
+                    release_capture();
+                    attempted = false;
+                    reinit_failures = 0;
                     return;
                 }
                 if (!has_capture) return;
-                const uint32_t prev_w = width;
-                const uint32_t prev_h = height;
+                const uint32_t prev_rendered_w = last_rendered_width;
+                const uint32_t prev_rendered_h = last_rendered_height;
                 const bool was_produced = capture_produced_frame;
                 if (w > 0 && h > 0) {
                     ever_captured = true;
                     capture_produced_frame = true;
                     width = w;
                     height = h;
+                    last_rendered_width = w;
+                    last_rendered_height = h;
                     last_usable_frame_ms = now_ms;
-                    if (should_advance_frame_generation(was_produced, prev_w, prev_h, w, h)) {
+                    if (should_advance_frame_generation(was_produced, prev_rendered_w, prev_rendered_h, w, h)) {
                         ++usable_frame_generation;
                     }
                     has_usable_video_frame = true;
+                } else {
+                    width = 0;
+                    height = 0;
+                    if (!ever_captured && !capture_produced_frame) {
+                        has_usable_video_frame = false;
+                        last_usable_frame_ms = 0;
+                    }
                 }
             }
         };
         SimulatedWindowSource sim;
+        // Initial !ever_captured zero dimensions and inactive capture keep save_ready=false.
+        sim.tick(true, 0, 0);
+        sim.render(0, 0, 500);
+        sim.tick(false, 0, 0);
+        require(!sim.ever_captured && !sim.has_usable_video_frame && sim.last_usable_frame_ms == 0 &&
+                !can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                 /*history=*/true, 500, sim.last_usable_frame_ms, kRetainedMs,
+                                 /*awaiting_restore_frame=*/true),
+                "Initial capture with zero or inactive dimensions before ever_captured stays save_ready=false");
+        SimulatedWindowSource init_fail_sim;
+        init_fail_sim.fail_init();
+        require(init_fail_sim.init_failed && init_fail_sim.terminal &&
+                !init_fail_sim.has_usable_video_frame && init_fail_sim.last_usable_frame_ms == 0 &&
+                !can_save_replay(/*hidden=*/true, false, init_fail_sim.has_usable_video_frame,
+                                 /*history=*/true, 500, init_fail_sim.last_usable_frame_ms, kRetainedMs),
+                "Initial capture init failure sets init_failed/terminal and keeps save_ready=false");
+
         sim.render(1920, 1080, 1000);
         require(sim.ever_captured && sim.capture_produced_frame && sim.usable_frame_generation == 1 &&
-                sim.last_usable_frame_ms == 1000 && sim.has_usable_video_frame,
+                sim.last_usable_frame_ms == 1000 && sim.has_usable_video_frame &&
+                sim.last_rendered_width == 1920 && sim.last_rendered_height == 1080,
                 "Initial capture delivering its first frame advances usable_frame_generation");
         const uint64_t hidden_gen = sim.usable_frame_generation;
         // No-op redraw without pause invalidation / fresh capture acquisition.
@@ -395,32 +480,88 @@ int main() {
         sim.render(1920, 1080, 2000);
         require(!sim.has_capture && !sim.attempted && !sim.capture_produced_frame &&
                 sim.width == 0 && sim.height == 0 &&
+                sim.last_rendered_width == 0 && sim.last_rendered_height == 0 &&
                 sim.ever_captured && sim.has_usable_video_frame && sim.last_usable_frame_ms == 1500 &&
                 sim.usable_frame_generation == hidden_gen &&
                 !can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
                 "Pause invalidation releases old capture while preserving retained-frame expiry metadata");
-        // Re-initialized capture ticks dimensions before first frame renders.
+        // Transient re-init failure after ever_captured preserves unexpired replay history.
+        sim.fail_init();
+        require(!sim.terminal && !sim.init_failed && !sim.attempted && sim.reinit_failures == 1 &&
+                sim.has_usable_video_frame && sim.last_usable_frame_ms == 1500 &&
+                can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                /*history=*/true, 1500 + kRetainedMs - 1, sim.last_usable_frame_ms, kRetainedMs,
+                                /*awaiting_restore_frame=*/true),
+                "Transient re-init failure after ever_captured preserves unexpired replay history and save_ready=true");
+        // Freshly re-initialized capture reporting 0x0 or inactive status preserves unexpired history.
         sim.has_capture = true;
         sim.attempted = true;
-        sim.width = 1920;
-        sim.height = 1080;
-        require(!can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+        sim.reinit_failures = 0;
+        sim.tick(true, 0, 0);
+        sim.render(0, 0, 2100);
+        sim.tick(false, 0, 0);
+        require(sim.width == 0 && sim.height == 0 && sim.has_usable_video_frame &&
+                sim.last_usable_frame_ms == 1500 &&
+                can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                /*history=*/true, 1500 + kRetainedMs - 1, sim.last_usable_frame_ms, kRetainedMs,
+                                /*awaiting_restore_frame=*/true) &&
+                !can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                 /*history=*/true, 1500 + kRetainedMs, sim.last_usable_frame_ms, kRetainedMs,
+                                 /*awaiting_restore_frame=*/true),
+                "Post-restore 0x0 and inactive capture preserves unexpired replay history until 30s expiry");
+        // Re-initialized capture ticks dimensions before first frame renders.
+        sim.tick(true, 1920, 1080);
+        require(sim.width == 1920 && sim.height == 1080 &&
+                sim.last_rendered_width == 0 && sim.last_rendered_height == 0 &&
+                !can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
                 "Re-initialized capture dimensions alone do not allow exiting Paused before first frame renders");
         // First real frame from the newly initialized capture advances generation and permits exit.
         sim.render(1920, 1080, 2500);
         require(sim.capture_produced_frame && sim.usable_frame_generation == hidden_gen + 1 &&
+                sim.last_rendered_width == 1920 && sim.last_rendered_height == 1080 &&
                 can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
                 "First frame from newly initialized capture increments usable_frame_generation and permits exiting Paused");
-        // Subsequent same-size redraw stays steady; resize advances generation; zero dims do not.
+        // Subsequent same-size redraw stays steady; resize advances generation even if tick updates width/height first; zero dims do not.
         sim.render(1920, 1080, 2600);
         require(sim.usable_frame_generation == hidden_gen + 1,
                 "Redraw after restore at unchanged dimensions does not increment usable_frame_generation");
         require(!should_advance_frame_generation(false, 0, 0, 0, 1080) &&
                 !should_advance_frame_generation(false, 0, 0, 1920, 0),
                 "Zero-dimension frames never advance usable_frame_generation");
+        sim.tick(true, 1280, 720);
+        require(sim.width == 1280 && sim.height == 720 &&
+                sim.last_rendered_width == 1920 && sim.last_rendered_height == 1080 &&
+                sim.usable_frame_generation == hidden_gen + 1,
+                "Tick updates published dimensions without overwriting last_rendered dimensions or advancing generation");
         sim.render(1280, 720, 2700);
+        require(sim.usable_frame_generation == hidden_gen + 2 &&
+                sim.last_rendered_width == 1280 && sim.last_rendered_height == 720,
+                "Render after tick-before-render 1920x1080->1280x720 resize still advances usable_frame_generation");
+        sim.render(1280, 720, 2750);
         require(sim.usable_frame_generation == hidden_gen + 2,
-                "Dimension change on an active capture advances usable_frame_generation");
+                "Same-size redraw after resize does not increment usable_frame_generation");
+        // Terminal window exit clears retained usability metadata and rendered dimensions.
+        sim.retire();
+        require(sim.terminal && !sim.has_usable_video_frame && sim.last_usable_frame_ms == 0 &&
+                sim.width == 0 && sim.height == 0 &&
+                sim.last_rendered_width == 0 && sim.last_rendered_height == 0 &&
+                !can_save_replay(/*hidden=*/true, false, sim.has_usable_video_frame,
+                                 /*history=*/true, 2800, sim.last_usable_frame_ms, kRetainedMs),
+                "Terminal window exit clears retained usability metadata, rendered dimensions, and save_ready");
+        // Exhausting transient re-init failures retires terminally and clears usability metadata.
+        SimulatedWindowSource retry_exhaust_sim;
+        retry_exhaust_sim.render(1920, 1080, 1000);
+        retry_exhaust_sim.release_capture();
+        for (int i = 0; i < 14; ++i) {
+            retry_exhaust_sim.fail_init();
+            require(!retry_exhaust_sim.terminal && retry_exhaust_sim.has_usable_video_frame &&
+                    retry_exhaust_sim.last_usable_frame_ms == 1000,
+                    "Transient re-init failures before retry limit keep replay metadata intact");
+        }
+        retry_exhaust_sim.fail_init();
+        require(retry_exhaust_sim.terminal && !retry_exhaust_sim.has_usable_video_frame &&
+                retry_exhaust_sim.last_usable_frame_ms == 0,
+                "Fifteenth consecutive re-init failure retires terminally and clears replay metadata");
 
         // ReplayHistory::has_ready_history mirrors snapshot().save_ready.
         history.reset(30, 16, 30);

@@ -56,8 +56,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private Task<bool> _audioEditWriteTask = Task.FromResult(true);
     private ClipMetadata? _audioEditWriteClip;
     private int _audioEditWriteRevision = -1;
-    private bool _audioEditPersistFailed;
-    private string _lastAudioEditError = "";
+    private readonly System.Collections.Generic.Dictionary<string, (int Revision, string Error)> _audioEditFailuresByClipId = new(StringComparer.Ordinal);
+    private readonly System.Collections.Generic.Dictionary<string, int> _audioEditSavedRevisionByClipId = new(StringComparer.Ordinal);
 
     private static void TryCancel(CancellationTokenSource? cts)
     {
@@ -801,8 +801,6 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (_selectedClip != null && value != null && HasUnsavedOrganization && ConfirmDiscardEditorChanges?.Invoke() != true)
                 { OnPropertyChanged(); return; }
                 FlushPendingAudioEdits();
-                _audioEditPersistFailed = false;
-                _lastAudioEditError = "";
                 UnsubscribeAudioEvents();
                 _selectedClip = value;
                 OrganizationSelectionChanged();
@@ -2113,7 +2111,24 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void FlushPendingAudioEdits() => _ = FlushPendingAudioEditsAsync();
 
-    private async Task<bool> FlushPendingAudioEditsAsync()
+    private void RecordAudioEditFailure(ClipMetadata clip, int revision, string error)
+    {
+        if (_audioEditSavedRevisionByClipId.TryGetValue(clip.Id, out int savedRevision) && savedRevision > revision)
+            return;
+        if (_audioEditFailuresByClipId.TryGetValue(clip.Id, out var existing) && existing.Revision > revision)
+            return;
+        _audioEditFailuresByClipId[clip.Id] = (revision, error);
+    }
+
+    private void ClearAudioEditFailure(ClipMetadata clip, int revision)
+    {
+        if (!_audioEditSavedRevisionByClipId.TryGetValue(clip.Id, out int savedRevision) || revision > savedRevision)
+            _audioEditSavedRevisionByClipId[clip.Id] = revision;
+        if (_audioEditFailuresByClipId.TryGetValue(clip.Id, out var existing) && existing.Revision <= revision)
+            _audioEditFailuresByClipId.Remove(clip.Id);
+    }
+
+    private async Task<(bool Ok, string? Error)> FlushPendingAudioEditsAsync(ClipMetadata? targetClip = null)
     {
         _audioEditCommitTimer?.Stop();
         var clip = _pendingAudioClip;
@@ -2129,14 +2144,27 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             Exception? pendingFailure = null;
             try { pendingSaved = await pendingWrite; }
             catch (Exception ex) { pendingFailure = ex; }
-            if ((pendingFailure != null || !pendingSaved) &&
-                ReferenceEquals(pendingClip, SelectedClip) && pendingRevision == _audioMixRevision)
+
+            if (_pollTimer?.Dispatcher is { } pendingDispatcher && !pendingDispatcher.HasShutdownStarted && !pendingDispatcher.HasShutdownFinished)
+                await LocalClip.App.Services.UiThread.On(pendingDispatcher);
+
+            if (pendingFailure != null || !pendingSaved)
             {
-                _audioEditPersistFailed = true;
-                _lastAudioEditError = pendingFailure?.Message ?? "clip removed or source changed";
-                return false;
+                string errMsg = pendingFailure?.Message ?? "clip removed or source changed";
+                if (pendingClip != null)
+                    RecordAudioEditFailure(pendingClip, pendingRevision, errMsg);
+                else
+                    return (false, errMsg);
             }
-            return !_audioEditPersistFailed;
+            else if (pendingClip != null)
+            {
+                ClearAudioEditFailure(pendingClip, pendingRevision);
+            }
+
+            var checkClip = targetClip ?? SelectedClip;
+            if (checkClip != null && _audioEditFailuresByClipId.TryGetValue(checkClip.Id, out var existingFailure))
+                return (false, existingFailure.Error);
+            return (true, null);
         }
 
         int expectedRevision = _audioMixRevision;
@@ -2180,34 +2208,38 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 }
                 finally { _restoringAudioMix = false; }
             }
-            if (ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
-            {
-                _audioEditPersistFailed = true;
-                _lastAudioEditError = failure.Message;
-            }
-            StatusDetails = "Couldn't Save Audio Mix: " + failure.Message;
+            string errMsg = failure.Message;
+            RecordAudioEditFailure(clip, expectedRevision, errMsg);
+            StatusDetails = "Couldn't Save Audio Mix: " + errMsg;
             if (ReferenceEquals(clip, SelectedClip)) EditorSaveState = StatusDetails;
-            return false;
+            if (targetClip != null && !ReferenceEquals(targetClip, clip) &&
+                _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var targetFailure))
+                return (false, targetFailure.Error);
+            return (false, errMsg);
         }
 
-        if (saved && ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
+        if (saved)
         {
-            _audioEditPersistFailed = false;
-            _lastAudioEditError = "";
-            _committedAudioMix.Clear();
-            _committedAudioMix.AddRange(targetMix);
+            ClearAudioEditFailure(clip, expectedRevision);
+            if (ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
+            {
+                _committedAudioMix.Clear();
+                _committedAudioMix.AddRange(targetMix);
+            }
         }
-        else if (!saved && ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
+        else
         {
-            _audioEditPersistFailed = true;
-            _lastAudioEditError = "clip removed or source changed";
+            RecordAudioEditFailure(clip, expectedRevision, "clip removed or source changed");
         }
 
         if (ReferenceEquals(clip, SelectedClip) && EditorSaveState == "Saving audio mix…")
             EditorSaveState = saved
                 ? "Audio mix saved · original unchanged"
                 : "Audio mix not saved · clip removed or source changed";
-        return saved;
+        if (targetClip != null && !ReferenceEquals(targetClip, clip) &&
+            _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var otherTargetFailure))
+            return (false, otherTargetFailure.Error);
+        return (saved, saved ? null : "clip removed or source changed");
     }
 
     public void ResetAudioMix()
@@ -2221,6 +2253,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         string? selectedId = SelectedClip?.Id;
         _allClips = _storage.GetAllClips();
+        var liveClipIds = _allClips.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (string id in _audioEditFailuresByClipId.Keys.Where(id => !liveClipIds.Contains(id)).ToArray())
+            _audioEditFailuresByClipId.Remove(id);
+        foreach (string id in _audioEditSavedRevisionByClipId.Keys.Where(id => !liveClipIds.Contains(id)).ToArray())
+            _audioEditSavedRevisionByClipId.Remove(id);
         RefreshOrganizationFacets();
         ApplyFilter();
         if (selectedId != null)
@@ -2340,9 +2377,6 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task ExportForDiscordAsync()
     {
         if (!CanStartExport || SelectedClip is null) return;
-        ClearFilmstrip();
-        TryCancel(_importCancellation);
-        TryCancel(_thumbnailCancellation);
 
         var clip = SelectedClip;
         int targetMb = TargetSizeMb;
@@ -2365,13 +2399,17 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
-            if (!await FlushPendingAudioEditsAsync())
+            var (audioOk, audioError) = await FlushPendingAudioEditsAsync(clip);
+            if (!audioOk)
             {
-                string reason = string.IsNullOrWhiteSpace(_lastAudioEditError)
+                string reason = string.IsNullOrWhiteSpace(audioError)
                     ? "audio mix could not be saved."
-                    : _lastAudioEditError;
+                    : audioError;
                 throw new InvalidOperationException("Couldn't save audio mix before exporting: " + reason);
             }
+            ClearFilmstrip();
+            TryCancel(_importCancellation);
+            TryCancel(_thumbnailCancellation);
             if (!await StopSelectedThumbnailAsync()) throw new InvalidOperationException("Thumbnail work is still stopping. Wait before exporting.");
             if (!await StopFilmstripAsync()) throw new InvalidOperationException("Preview frames are still stopping. Wait before exporting.");
             var outcome = await _shareService.ExportAsync(clip, targetMb, progress, cancellation.Token);

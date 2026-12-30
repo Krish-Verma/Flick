@@ -34,6 +34,7 @@ struct ExactWindowSource {
     WinrtCapture *capture = nullptr;
     bool attempted = false, loss_registered = false, ever_captured = false, capture_produced_frame = false;
     int reinit_failures = 0;
+    uint32_t last_rendered_width = 0, last_rendered_height = 0;
     std::chrono::steady_clock::time_point last_init_attempt{};
     std::atomic<bool> terminal{false};
     std::atomic<bool> init_failed{false};
@@ -75,6 +76,8 @@ inline void release_capture_graphics(ExactWindowSource *source) {
     if (!source) return;
     source->width = 0;
     source->height = 0;
+    source->last_rendered_width = 0;
+    source->last_rendered_height = 0;
     source->capture_produced_frame = false;
     if (source->loss_registered) {
         gs_unregister_loss_callbacks(source);
@@ -91,6 +94,7 @@ inline void retire_exact_window(ExactWindowSource *source) {
     source->last_usable_frame_ms.store(0, std::memory_order_release);
     source->capture_produced_frame = false;
     source->width = 0; source->height = 0;
+    source->last_rendered_width = 0; source->last_rendered_height = 0;
     if (source->capture) { winrt_api.free(source->capture); source->capture = nullptr; }
 }
 inline void retire_exact_window_from_tick(ExactWindowSource *source) {
@@ -99,6 +103,7 @@ inline void retire_exact_window_from_tick(ExactWindowSource *source) {
     source->last_usable_frame_ms.store(0, std::memory_order_release);
     source->capture_produced_frame = false;
     source->width = 0; source->height = 0;
+    source->last_rendered_width = 0; source->last_rendered_height = 0;
     if (source->loss_registered || source->capture) {
         obs_enter_graphics();
         release_capture_graphics(source);
@@ -228,11 +233,11 @@ inline void tick_exact_window(void *data, float) {
         }
         obs_leave_graphics();
         if (!source->capture) {
-            source->has_usable_video_frame.store(false, std::memory_order_release);
-            source->last_usable_frame_ms.store(0, std::memory_order_release);
             source->width = 0;
             source->height = 0;
             if (!source->ever_captured) {
+                source->has_usable_video_frame.store(false, std::memory_order_release);
+                source->last_usable_frame_ms.store(0, std::memory_order_release);
                 source->init_failed = true;
                 retire_exact_window_from_tick(source);
                 return;
@@ -256,7 +261,7 @@ inline void tick_exact_window(void *data, float) {
         } else {
             source->width = 0;
             source->height = 0;
-            if (!source->capture_produced_frame) {
+            if (!source->ever_captured && !source->capture_produced_frame) {
                 source->has_usable_video_frame.store(false, std::memory_order_release);
                 source->last_usable_frame_ms.store(0, std::memory_order_release);
             }
@@ -264,7 +269,7 @@ inline void tick_exact_window(void *data, float) {
     } else {
         source->width = 0;
         source->height = 0;
-        if (!source->capture_produced_frame) {
+        if (!source->ever_captured && !source->capture_produced_frame) {
             source->has_usable_video_frame.store(false, std::memory_order_release);
             source->last_usable_frame_ms.store(0, std::memory_order_release);
         }
@@ -278,6 +283,7 @@ inline void render_exact_window(void *data, gs_effect_t *) {
         source->has_usable_video_frame.store(false, std::memory_order_release);
         source->last_usable_frame_ms.store(0, std::memory_order_release);
         source->width = 0; source->height = 0;
+        source->last_rendered_width = 0; source->last_rendered_height = 0;
         return;
     }
     const bool force_reinit = source->reinit_required.exchange(false, std::memory_order_acq_rel);
@@ -292,8 +298,8 @@ inline void render_exact_window(void *data, gs_effect_t *) {
         return;
     }
     if (source->capture && winrt_api.active(source->capture)) {
-        const uint32_t prev_w = source->width.load(std::memory_order_acquire);
-        const uint32_t prev_h = source->height.load(std::memory_order_acquire);
+        const uint32_t prev_rendered_w = source->last_rendered_width;
+        const uint32_t prev_rendered_h = source->last_rendered_height;
         const bool was_produced = source->capture_produced_frame;
         winrt_api.render(source->capture);
         if (source->capture && !source->terminal.load() && winrt_api.active(source->capture)) {
@@ -304,15 +310,17 @@ inline void render_exact_window(void *data, gs_effect_t *) {
                 source->capture_produced_frame = true;
                 source->width = w;
                 source->height = h;
+                source->last_rendered_width = w;
+                source->last_rendered_height = h;
                 source->last_usable_frame_ms.store(steady_now_ms(), std::memory_order_release);
-                if (flick::capture::should_advance_frame_generation(was_produced, prev_w, prev_h, w, h)) {
+                if (flick::capture::should_advance_frame_generation(was_produced, prev_rendered_w, prev_rendered_h, w, h)) {
                     source->usable_frame_generation.fetch_add(1, std::memory_order_release);
                 }
                 source->has_usable_video_frame.store(true, std::memory_order_release);
             } else {
                 source->width = 0;
                 source->height = 0;
-                if (!source->capture_produced_frame) {
+                if (!source->ever_captured && !source->capture_produced_frame) {
                     source->has_usable_video_frame.store(false, std::memory_order_release);
                     source->last_usable_frame_ms.store(0, std::memory_order_release);
                 }
