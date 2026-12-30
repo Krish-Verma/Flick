@@ -1637,6 +1637,7 @@ struct WindowSourceStatus {
     bool terminal = false;
     bool init_failed = false;
     bool has_usable_video_frame = false;
+    bool capture_produced_frame = false;
     uint64_t last_usable_frame_ms = 0;
     uint64_t usable_frame_generation = 0;
 };
@@ -1662,6 +1663,7 @@ static WindowSourceStatus query_window_source_status() {
             result.terminal = calldata_bool(&status, "terminal");
             result.init_failed = calldata_bool(&status, "init_failed");
             result.has_usable_video_frame = calldata_bool(&status, "has_usable_video_frame");
+            result.capture_produced_frame = calldata_bool(&status, "capture_produced_frame");
             const long long last_ms = calldata_int(&status, "last_usable_frame_ms");
             const long long generation = calldata_int(&status, "usable_frame_generation");
             result.last_usable_frame_ms = last_ms > 0 ? static_cast<uint64_t>(last_ms) : 0;
@@ -1700,7 +1702,8 @@ static bool refresh_video_readiness(TargetAvailability availability, bool &sourc
     return source_has_dimensions && g_cap.has_usable_video_frame;
 }
 
-static bool is_awaiting_restore_frame(TargetAvailability availability, uint32_t width, uint32_t height) {
+static bool is_awaiting_restore_frame(TargetAvailability availability, uint32_t width, uint32_t height,
+                                      bool capture_produced_frame) {
     return g_cap.target_type == "window" &&
            g_cap.state == CaptureState::Paused &&
            availability == TargetAvailability::Available &&
@@ -1709,7 +1712,20 @@ static bool is_awaiting_restore_frame(TargetAvailability availability, uint32_t 
                g_cap.usable_frame_generation,
                g_cap.hidden_frame_generation,
                width,
-               height);
+               height,
+               capture_produced_frame);
+}
+
+static void refresh_window_pause_invalidation(bool target_temporarily_hidden) {
+    g_cap.hidden_frame_generation = g_cap.usable_frame_generation;
+    if (target_temporarily_hidden && g_cap.target_type == "window" && g_cap.video_source) {
+        if (proc_handler_t *ph = obs_source_get_proc_handler(g_cap.video_source)) {
+            calldata_t cd;
+            calldata_init(&cd);
+            (void)proc_handler_call(ph, "invalidate_for_pause", &cd);
+            calldata_free(&cd);
+        }
+    }
 }
 
 // Save replay buffer request
@@ -1748,7 +1764,17 @@ static bool trigger_save_replay(const std::string &save_id, const std::string &,
         return false;
     }
     const bool target_temporarily_hidden = availability == TargetAvailability::TemporarilyHidden;
-    const bool awaiting_restore_frame = is_awaiting_restore_frame(availability, source_width, source_height);
+    if (flick::capture::should_refresh_pause_invalidation(
+            g_cap.state == CaptureState::Paused,
+            /*next_paused=*/g_cap.state == CaptureState::Paused && target_temporarily_hidden,
+            target_temporarily_hidden,
+            g_cap.usable_frame_generation,
+            g_cap.hidden_frame_generation)) {
+        refresh_window_pause_invalidation(target_temporarily_hidden);
+    }
+    const bool awaiting_restore_frame = is_awaiting_restore_frame(
+        availability, source_width, source_height,
+        window_status.queried && window_status.capture_produced_frame);
     const auto history = replay_snapshot();
     const uint64_t now_ms = steady_now_u64_ms();
     const uint64_t retained_ms = retained_buffer_ms(g_cap.duration_sec, history.seconds);
@@ -1850,7 +1876,9 @@ static json get_current_status() {
         target_temporarily_hidden = availability == TargetAvailability::TemporarilyHidden;
         WindowSourceStatus window_status;
         source_ready = refresh_video_readiness(availability, source_has_dimensions, source_width, source_height, &window_status);
-        awaiting_restore_frame = is_awaiting_restore_frame(availability, source_width, source_height);
+        awaiting_restore_frame = is_awaiting_restore_frame(
+            availability, source_width, source_height,
+            window_status.queried && window_status.capture_produced_frame);
         if (awaiting_restore_frame) {
             source_ready = false;
         }
@@ -1917,18 +1945,15 @@ static json get_current_status() {
             readiness.next_state == flick::capture::ReadinessState::Armed ? CaptureState::Armed :
             CaptureState::Buffering;
         g_cap.is_armed = readiness.is_armed;
+        if (flick::capture::should_refresh_pause_invalidation(
+                g_cap.state == CaptureState::Paused,
+                next_state == CaptureState::Paused,
+                target_temporarily_hidden,
+                g_cap.usable_frame_generation,
+                g_cap.hidden_frame_generation)) {
+            refresh_window_pause_invalidation(target_temporarily_hidden);
+        }
         if (g_cap.state != next_state) {
-            if (next_state == CaptureState::Paused) {
-                g_cap.hidden_frame_generation = g_cap.usable_frame_generation;
-                if (target_temporarily_hidden && g_cap.target_type == "window" && g_cap.video_source) {
-                    if (proc_handler_t *ph = obs_source_get_proc_handler(g_cap.video_source)) {
-                        calldata_t cd;
-                        calldata_init(&cd);
-                        (void)proc_handler_call(ph, "invalidate_for_pause", &cd);
-                        calldata_free(&cd);
-                    }
-                }
-            }
             g_cap.state = next_state;
             send_event("state_changed", {{"state", state_to_string(next_state)}});
         }

@@ -563,6 +563,67 @@ int main() {
                 retry_exhaust_sim.last_usable_frame_ms == 0,
                 "Fifteenth consecutive re-init failure retires terminally and clears replay metadata");
 
+        // Re-hide while already Paused (Hide #1 -> brief Restore #1 -> Hide #2) refreshes
+        // hidden_frame_generation and invalidates capture; capture_produced_frame=false
+        // also blocks arming on Restore #2 tick-before-render even without a Hide #2 poll.
+        require(should_refresh_pause_invalidation(false, true, true, 1, 0) &&
+                should_refresh_pause_invalidation(false, true, false, 1, 0) &&
+                !should_refresh_pause_invalidation(true, true, true, 1, 1) &&
+                should_refresh_pause_invalidation(true, true, true, 2, 1) &&
+                !should_refresh_pause_invalidation(true, true, false, 2, 1) &&
+                !should_refresh_pause_invalidation(true, false, false, 2, 1),
+                "should_refresh_pause_invalidation handles initial pause, steady pause, re-hide, and exit");
+
+        // Probe 3: Hide #2 after unobserved brief Restore #1 (35s expired, tick-before-render).
+        SimulatedWindowSource rehide_sim;
+        rehide_sim.render(1920, 1080, 1000);
+        uint64_t rehide_hidden_gen = rehide_sim.usable_frame_generation; // 1 (Hide #1)
+        rehide_sim.reinit_required = true;
+        rehide_sim.render(1920, 1080, 1100); // release old capture
+        // Brief Restore #1 renders a frame (gen 1 -> 2), then Hide #2 happens before status exits Paused.
+        rehide_sim.has_capture = true;
+        rehide_sim.attempted = true;
+        rehide_sim.render(1920, 1080, 1500);
+        require(rehide_sim.usable_frame_generation == 2 && rehide_sim.capture_produced_frame,
+                "Brief Restore #1 advances generation to 2");
+        // Hide #2 poll while already Paused must refresh hidden_gen to 2 and trigger invalidate_for_pause.
+        const bool refresh_on_hide2 = should_refresh_pause_invalidation(
+            /*was_paused=*/true, /*next_paused=*/true, /*hidden=*/true,
+            rehide_sim.usable_frame_generation, rehide_hidden_gen);
+        require(refresh_on_hide2, "Re-hide while already Paused with newer frame triggers pause refresh");
+        rehide_hidden_gen = rehide_sim.usable_frame_generation; // 2
+        rehide_sim.reinit_required = true;
+        // Probe 4: visible no-op redraw right after invalidation releases pre-hide capture without extending timestamp.
+        rehide_sim.render(1920, 1080, 1600);
+        require(!rehide_sim.has_capture && !rehide_sim.capture_produced_frame &&
+                rehide_sim.last_usable_frame_ms == 1500,
+                "Re-hide invalidation releases pre-hide capture without extending last_usable_frame_ms");
+        // Restore #2 ticks 1920x1080 after 35s expiry before first frame renders.
+        rehide_sim.has_capture = true;
+        rehide_sim.attempted = true;
+        rehide_sim.tick(true, 1920, 1080);
+        const bool awaiting_with_poll = !can_exit_paused_after_restore(
+            true, rehide_sim.usable_frame_generation, rehide_hidden_gen,
+            rehide_sim.width, rehide_sim.height, rehide_sim.capture_produced_frame);
+        const bool awaiting_without_poll = !can_exit_paused_after_restore(
+            true, rehide_sim.usable_frame_generation, /*stale_hidden_gen=*/1,
+            rehide_sim.width, rehide_sim.height, rehide_sim.capture_produced_frame);
+        require(awaiting_with_poll && awaiting_without_poll,
+                "Restore #2 tick-before-render stays awaiting restore frame both with and without Hide #2 poll");
+        const auto expired_restore = evaluate_capture_readiness(
+            /*hidden=*/false, /*has_dims=*/true, rehide_sim.has_usable_video_frame, /*history=*/true,
+            1500 + 35000, rehide_sim.last_usable_frame_ms, kRetainedMs, awaiting_without_poll);
+        require(expired_restore.next_state == ReadinessState::Paused &&
+                !expired_restore.is_armed && !expired_restore.save_ready,
+                "Expired buffer stays Paused with save_ready=false on Restore #2 tick-before-render");
+        // Once Restore #2 renders a real frame, generation advances and capture exits Paused cleanly.
+        rehide_sim.render(1920, 1080, 1500 + 35100);
+        require(rehide_sim.capture_produced_frame && rehide_sim.usable_frame_generation == 3 &&
+                can_exit_paused_after_restore(
+                    true, rehide_sim.usable_frame_generation, rehide_hidden_gen,
+                    rehide_sim.width, rehide_sim.height, rehide_sim.capture_produced_frame),
+                "First real frame after Restore #2 advances generation and allows exiting Paused");
+
         // ReplayHistory::has_ready_history mirrors snapshot().save_ready.
         history.reset(30, 16, 30);
         require(!history.has_ready_history(), "Fresh replay history is not ready");

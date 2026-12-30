@@ -366,8 +366,20 @@ inline bool can_exit_paused_after_restore(bool visible,
                                           uint64_t current_generation,
                                           uint64_t hidden_generation,
                                           uint32_t width,
-                                          uint32_t height) {
-    return visible && width > 0 && height > 0 && current_generation > hidden_generation;
+                                          uint32_t height,
+                                          bool capture_produced_frame = true) {
+    return visible && capture_produced_frame && width > 0 && height > 0 &&
+           current_generation > hidden_generation;
+}
+
+inline bool should_refresh_pause_invalidation(bool was_paused,
+                                              bool next_paused,
+                                              bool target_temporarily_hidden,
+                                              uint64_t current_generation,
+                                              uint64_t hidden_generation) {
+    if (!next_paused) return false;
+    if (!was_paused) return true;
+    return target_temporarily_hidden && current_generation > hidden_generation;
 }
 
 inline bool can_save_replay(bool target_temporarily_hidden,

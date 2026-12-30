@@ -2212,9 +2212,10 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             RecordAudioEditFailure(clip, expectedRevision, errMsg);
             StatusDetails = "Couldn't Save Audio Mix: " + errMsg;
             if (ReferenceEquals(clip, SelectedClip)) EditorSaveState = StatusDetails;
-            if (targetClip != null && !ReferenceEquals(targetClip, clip) &&
-                _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var targetFailure))
-                return (false, targetFailure.Error);
+            if (targetClip != null && !ReferenceEquals(targetClip, clip))
+                return _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var targetFailure)
+                    ? (false, targetFailure.Error)
+                    : (true, null);
             return (false, errMsg);
         }
 
@@ -2236,9 +2237,10 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             EditorSaveState = saved
                 ? "Audio mix saved · original unchanged"
                 : "Audio mix not saved · clip removed or source changed";
-        if (targetClip != null && !ReferenceEquals(targetClip, clip) &&
-            _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var otherTargetFailure))
-            return (false, otherTargetFailure.Error);
+        if (targetClip != null && !ReferenceEquals(targetClip, clip))
+            return _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var otherTargetFailure)
+                ? (false, otherTargetFailure.Error)
+                : (true, null);
         return (saved, saved ? null : "clip removed or source changed");
     }
 
