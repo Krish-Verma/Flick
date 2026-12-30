@@ -5,6 +5,7 @@
 #include <dwmapi.h>
 #include "obs.h"
 #include "graphics/graphics.h"
+#include "encoder_policy.hpp"
 #include "game_window_identity.hpp"
 #include <atomic>
 #include <chrono>
@@ -36,6 +37,7 @@ struct ExactWindowSource {
     std::chrono::steady_clock::time_point last_init_attempt{};
     std::atomic<bool> terminal{false};
     std::atomic<bool> init_failed{false};
+    std::atomic<bool> reinit_required{false};
     std::atomic<bool> has_usable_video_frame{false};
     std::atomic<uint64_t> last_usable_frame_ms{0};
     std::atomic<uint64_t> usable_frame_generation{0};
@@ -118,6 +120,10 @@ inline void exact_get_status_proc(void *data, calldata_t *cd) {
     calldata_set_int(cd, "last_usable_frame_ms", source ? static_cast<long long>(source->last_usable_frame_ms.load(std::memory_order_acquire)) : 0);
     calldata_set_int(cd, "usable_frame_generation", source ? static_cast<long long>(source->usable_frame_generation.load(std::memory_order_acquire)) : 0);
 }
+inline void exact_invalidate_for_pause_proc(void *data, calldata_t *) {
+    auto *source = static_cast<ExactWindowSource *>(data);
+    if (source) source->reinit_required.store(true, std::memory_order_release);
+}
 inline void *create_exact_window(obs_data_t *settings, obs_source_t *obs_source) {
     auto *source = new ExactWindowSource;
     source->window = reinterpret_cast<HWND>(static_cast<uintptr_t>(obs_data_get_int(settings, "hwnd")));
@@ -143,8 +149,10 @@ inline void *create_exact_window(obs_data_t *settings, obs_source_t *obs_source)
         delete source; return nullptr;
     }
     if (obs_source) {
-        if (proc_handler_t *ph = obs_source_get_proc_handler(obs_source))
+        if (proc_handler_t *ph = obs_source_get_proc_handler(obs_source)) {
             proc_handler_add(ph, "void get_window_status(out bool terminal, out bool init_failed, out bool has_usable_video_frame, out int last_usable_frame_ms, out int usable_frame_generation)", exact_get_status_proc, source);
+            proc_handler_add(ph, "void invalidate_for_pause()", exact_invalidate_for_pause_proc, source);
+        }
     }
     return source;
 }
@@ -154,19 +162,32 @@ inline void tick_exact_window(void *data, float) {
     // Retire permanently ONLY when the window handle is destroyed or the bound process exited.
     if (!bound_window_exists(source)) { retire_exact_window_from_tick(source); return; }
     // Temporarily minimized, Alt-Tabbed, or cloaked: NEVER set terminal=true.
-    // Clear live dimensions while rendering is suspended, and release an
-    // inactive WinRT capture item so we cleanly re-acquire on restore.
+    // Release the WinRT capture item so restore must re-acquire a fresh
+    // capture and deliver a genuinely new frame, while preserving
+    // ever_captured / has_usable_video_frame / last_usable_frame_ms /
+    // usable_frame_generation so retained buffer expiry still works.
     if (!bound_window_visible(source)) {
-        source->width = 0;
-        source->height = 0;
-        if (source->capture && !winrt_api.active(source->capture)) {
+        if (source->capture || source->loss_registered) {
             obs_enter_graphics();
             release_capture_graphics(source);
             obs_leave_graphics();
-            source->attempted = false;
         }
+        source->width = 0;
+        source->height = 0;
+        source->attempted = false;
         source->reinit_failures = 0;
         return;
+    }
+    if (source->reinit_required.exchange(false, std::memory_order_acq_rel)) {
+        if (source->capture || source->loss_registered) {
+            obs_enter_graphics();
+            release_capture_graphics(source);
+            obs_leave_graphics();
+        }
+        source->width = 0;
+        source->height = 0;
+        source->attempted = false;
+        source->reinit_failures = 0;
     }
     if (source->capture && !winrt_api.active(source->capture)) {
         obs_enter_graphics();
@@ -259,8 +280,21 @@ inline void render_exact_window(void *data, gs_effect_t *) {
         source->width = 0; source->height = 0;
         return;
     }
-    if (!bound_window_visible(source)) return;
+    const bool force_reinit = source->reinit_required.exchange(false, std::memory_order_acq_rel);
+    if (!bound_window_visible(source) || force_reinit) {
+        if (source->capture || source->loss_registered) {
+            release_capture_graphics(source);
+        }
+        source->width = 0;
+        source->height = 0;
+        source->attempted = false;
+        source->reinit_failures = 0;
+        return;
+    }
     if (source->capture && winrt_api.active(source->capture)) {
+        const uint32_t prev_w = source->width.load(std::memory_order_acquire);
+        const uint32_t prev_h = source->height.load(std::memory_order_acquire);
+        const bool was_produced = source->capture_produced_frame;
         winrt_api.render(source->capture);
         if (source->capture && !source->terminal.load() && winrt_api.active(source->capture)) {
             const uint32_t w = winrt_api.width(source->capture);
@@ -271,7 +305,9 @@ inline void render_exact_window(void *data, gs_effect_t *) {
                 source->width = w;
                 source->height = h;
                 source->last_usable_frame_ms.store(steady_now_ms(), std::memory_order_release);
-                source->usable_frame_generation.fetch_add(1, std::memory_order_release);
+                if (flick::capture::should_advance_frame_generation(was_produced, prev_w, prev_h, w, h)) {
+                    source->usable_frame_generation.fetch_add(1, std::memory_order_release);
+                }
                 source->has_usable_video_frame.store(true, std::memory_order_release);
             } else {
                 source->width = 0;

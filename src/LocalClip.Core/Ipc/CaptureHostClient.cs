@@ -495,7 +495,7 @@ public class CaptureHostClient : IDisposable
         return values;
     }
 
-    public async Task<CaptureHostCapabilities> GetCapabilitiesAsync()
+    public async Task<CaptureHostCapabilities> GetCapabilitiesAsync(Action<long>? onGenerationAcquired = null)
     {
         Task<IpcResponse> reply;
         System.Diagnostics.Process? helper;
@@ -503,6 +503,9 @@ public class CaptureHostClient : IDisposable
         {
             if (!IsRunning) StartCore();
             helper = _process;
+            // Record the exact launched generation before awaiting IPC so callers
+            // can scope cancellation cleanup to this helper without nested locks.
+            onGenerationAcquired?.Invoke(_helperGeneration);
             reply = SendCommandAsync("get_capabilities");
         }
         var capabilities = CaptureHostCapabilities.FromResponse(await reply.ConfigureAwait(false));
@@ -517,10 +520,11 @@ public class CaptureHostClient : IDisposable
 
     public async Task<bool> StartCaptureAsync(AppSettings settings, CaptureStartOptions? options = null)
     {
+        long? ownedGeneration = null;
         if ((options?.EnableSystemAudio ?? true) && LocalClip.Core.Audio.AudioCapturePolicy.IsSeparated(settings))
         {
             LocalClip.Core.Audio.AudioCapturePolicy.Validate(settings);
-            var capabilities = await GetCapabilitiesAsync().ConfigureAwait(false);
+            var capabilities = await GetCapabilitiesAsync(gen => ownedGeneration = gen).ConfigureAwait(false);
             if (!capabilities.ExactProcessAudio) throw new InvalidOperationException("This Windows/helper version does not support exact app audio. Select System Audio explicitly or update Flick.");
         }
         CurrentProfile = null;
@@ -538,6 +542,7 @@ public class CaptureHostClient : IDisposable
                         throw new InvalidOperationException(options.RequiresDiagnosticCapabilities
                             ? "Verify capture helper capabilities before starting a consented recording test."
                             : "Verify capture helper capabilities before starting identity-bound capture.");
+                    ownedGeneration = _helperGeneration;
                     if (options.RequiresDiagnosticCapabilities && !_capabilities.SupportsSafeDiagnostics)
                         throw new InvalidOperationException("Verify capture helper capabilities before starting a consented recording test.");
                     if (options.RequiresSourceIdentityBinding && !_capabilities.SourceIdentityBinding)
@@ -545,14 +550,18 @@ public class CaptureHostClient : IDisposable
                 }
                 reply = SendCommandCoreAsync("start_capture", CreateStartParameters(settings, options), 60000,
                     options?.RequiresCapabilities == true ? _process : null);
+                // Capture after SendCommandCoreAsync's synchronous start preamble so a
+                // cold start owns the newly launched helper generation, not the old one.
+                ownedGeneration = _helperGeneration;
             }
             response = await reply.ConfigureAwait(false);
         }
         catch
         {
             // A timed-out native startup must not later begin an unacknowledged
-            // capture. Closing the confined helper also ends pending attempts.
-            Dispose();
+            // capture. Scope cleanup to the generation this attempt owned so it
+            // never kills a replacement helper started concurrently.
+            if (ownedGeneration is long gen) DisposeIfGenerationMatches(gen);
             throw;
         }
         var result = CaptureStartResult.FromResponse(response);

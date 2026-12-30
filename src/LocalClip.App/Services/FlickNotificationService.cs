@@ -454,7 +454,11 @@ public sealed class FlickNotificationService : IDisposable
                     try
                     {
                         using var fallback = CreateToneWave(ToneKind.Chime);
-                        await PlayWaveAsync(fallback, epoch, () => defaultPlayed = true);
+                        bool playedFallback = await PlayWaveAsync(fallback, epoch, () => defaultPlayed = true);
+                        if (!playedFallback && !defaultPlayed)
+                        {
+                            lock (_soundGate) cancelled = _disposed || epoch != _soundEpoch;
+                        }
                     }
                     catch (OperationCanceledException)
                     {

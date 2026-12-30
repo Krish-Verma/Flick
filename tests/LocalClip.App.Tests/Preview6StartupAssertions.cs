@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -9,6 +10,7 @@ using System.Windows.Interop;
 using System.Windows.Threading;
 using LocalClip.App.Services;
 using LocalClip.Core.Diagnostics;
+using LocalClip.Core.Ipc;
 using LocalClip.Core.Models;
 using Xunit;
 
@@ -397,6 +399,38 @@ public sealed class Preview6StartupAssertions
         Assert.Contains("defaultPlayed = true", playSound, StringComparison.Ordinal);
         Assert.Contains("ReportCustomChimeFailure(error, defaultPlayed, defaultError);", playSound, StringComparison.Ordinal);
         Assert.Contains("and the default chime also failed.", notify, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CancelledCustomChimeFallbackDoesNotReportFailureOrPostBanner()
+    {
+        RunOnSta(() =>
+        {
+            var banners = new BannerService();
+            using var host = new CaptureHostClient(Path.Combine(Path.GetTempPath(), "flick-no-host.exe"));
+            using var service = new FlickNotificationService(Dispatcher.CurrentDispatcher);
+            service.ObserveAudioSilence(host, banners, () => { });
+            int reported = 0;
+            service.CustomChimeLoadFailed += _ => Interlocked.Increment(ref reported);
+
+            var playSound = typeof(FlickNotificationService).GetMethod("PlaySound", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var soundBusy = typeof(FlickNotificationService).GetField("_soundBusy", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Func<MemoryStream> failingCustomWave = () =>
+            {
+                service.StopSound();
+                throw new IOException("Simulated unreadable custom WAV");
+            };
+            playSound.Invoke(service, [failingCustomWave, true]);
+
+            var deadline = Stopwatch.StartNew();
+            while ((int)soundBusy.GetValue(service)! != 0 && deadline.Elapsed < TimeSpan.FromSeconds(5))
+                Thread.Sleep(15);
+
+            Assert.Equal(0, (int)soundBusy.GetValue(service)!);
+            Assert.Equal(0, Volatile.Read(ref reported));
+            Assert.False(banners.Contains(FlickNotificationService.CustomChimeBannerKey));
+            Assert.Empty(banners.Items);
+        });
     }
 
     private static void RunOnSta(Action action)

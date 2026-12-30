@@ -301,6 +301,127 @@ int main() {
                                  kLastFrameMs + 5000, kLastFrameMs, kRetainedMs),
                 "Visible window with 0x0 dimensions refuses save");
 
+        // Readiness parity: expired hidden gameplay with nonzero dimensions must report
+        // save_ready=false from BOTH evaluate_capture_readiness and can_save_replay, and
+        // the two functions must agree across the entire input matrix.
+        const auto expired_hidden_nonzero = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs);
+        const bool expired_hidden_nonzero_save = can_save_replay(
+            /*hidden=*/true, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs);
+        require(!expired_hidden_nonzero.source_ready && !expired_hidden_nonzero.has_retained_video &&
+                !expired_hidden_nonzero.save_ready && !expired_hidden_nonzero_save &&
+                expired_hidden_nonzero.next_state == ReadinessState::Paused && !expired_hidden_nonzero.is_armed,
+                "Expired hidden gameplay with nonzero dimensions refuses save in both readiness evaluators");
+        for (bool hidden : {false, true}) {
+            for (bool dims : {false, true}) {
+                for (bool usable : {false, true}) {
+                    for (bool hist : {false, true}) {
+                        for (bool awaiting : {false, true}) {
+                            for (uint64_t last_ms : {uint64_t{0}, kLastFrameMs}) {
+                                for (uint64_t now_ms : {kLastFrameMs - 1, kLastFrameMs, kLastFrameMs + kRetainedMs - 1, kLastFrameMs + kRetainedMs}) {
+                                    const auto r = evaluate_capture_readiness(hidden, dims, usable, hist, now_ms, last_ms, kRetainedMs, awaiting);
+                                    const bool c = can_save_replay(hidden, dims, usable, hist, now_ms, last_ms, kRetainedMs, awaiting);
+                                    require(r.save_ready == c, "evaluate_capture_readiness.save_ready must always match can_save_replay");
+                                    if (hidden || awaiting) {
+                                        require(!r.source_ready, "Paused capture must never report source_ready=true");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Simulated ExactWindowSource frame generation & pause-invalidation lifecycle:
+        // no-op redraws never fabricate a fresh restore frame, while pause invalidation
+        // releases the old capture so the new capture's first frame permits exiting Paused.
+        struct SimulatedWindowSource {
+            bool has_capture = true;
+            bool attempted = true;
+            bool reinit_required = false;
+            bool ever_captured = false;
+            bool capture_produced_frame = false;
+            bool has_usable_video_frame = false;
+            uint64_t last_usable_frame_ms = 0;
+            uint64_t usable_frame_generation = 0;
+            uint32_t width = 0;
+            uint32_t height = 0;
+            void release_capture() {
+                width = 0;
+                height = 0;
+                capture_produced_frame = false;
+                has_capture = false;
+            }
+            void render(uint32_t w, uint32_t h, uint64_t now_ms) {
+                if (reinit_required) {
+                    reinit_required = false;
+                    release_capture();
+                    attempted = false;
+                    return;
+                }
+                if (!has_capture) return;
+                const uint32_t prev_w = width;
+                const uint32_t prev_h = height;
+                const bool was_produced = capture_produced_frame;
+                if (w > 0 && h > 0) {
+                    ever_captured = true;
+                    capture_produced_frame = true;
+                    width = w;
+                    height = h;
+                    last_usable_frame_ms = now_ms;
+                    if (should_advance_frame_generation(was_produced, prev_w, prev_h, w, h)) {
+                        ++usable_frame_generation;
+                    }
+                    has_usable_video_frame = true;
+                }
+            }
+        };
+        SimulatedWindowSource sim;
+        sim.render(1920, 1080, 1000);
+        require(sim.ever_captured && sim.capture_produced_frame && sim.usable_frame_generation == 1 &&
+                sim.last_usable_frame_ms == 1000 && sim.has_usable_video_frame,
+                "Initial capture delivering its first frame advances usable_frame_generation");
+        const uint64_t hidden_gen = sim.usable_frame_generation;
+        // No-op redraw without pause invalidation / fresh capture acquisition.
+        sim.render(1920, 1080, 1500);
+        require(sim.usable_frame_generation == hidden_gen && sim.last_usable_frame_ms == 1500 &&
+                !can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "No-op redraw does not increment usable_frame_generation or allow exiting Paused");
+        // Pause invalidation releases the old capture while retaining buffer expiry state.
+        sim.reinit_required = true;
+        sim.render(1920, 1080, 2000);
+        require(!sim.has_capture && !sim.attempted && !sim.capture_produced_frame &&
+                sim.width == 0 && sim.height == 0 &&
+                sim.ever_captured && sim.has_usable_video_frame && sim.last_usable_frame_ms == 1500 &&
+                sim.usable_frame_generation == hidden_gen &&
+                !can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "Pause invalidation releases old capture while preserving retained-frame expiry metadata");
+        // Re-initialized capture ticks dimensions before first frame renders.
+        sim.has_capture = true;
+        sim.attempted = true;
+        sim.width = 1920;
+        sim.height = 1080;
+        require(!can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "Re-initialized capture dimensions alone do not allow exiting Paused before first frame renders");
+        // First real frame from the newly initialized capture advances generation and permits exit.
+        sim.render(1920, 1080, 2500);
+        require(sim.capture_produced_frame && sim.usable_frame_generation == hidden_gen + 1 &&
+                can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "First frame from newly initialized capture increments usable_frame_generation and permits exiting Paused");
+        // Subsequent same-size redraw stays steady; resize advances generation; zero dims do not.
+        sim.render(1920, 1080, 2600);
+        require(sim.usable_frame_generation == hidden_gen + 1,
+                "Redraw after restore at unchanged dimensions does not increment usable_frame_generation");
+        require(!should_advance_frame_generation(false, 0, 0, 0, 1080) &&
+                !should_advance_frame_generation(false, 0, 0, 1920, 0),
+                "Zero-dimension frames never advance usable_frame_generation");
+        sim.render(1280, 720, 2700);
+        require(sim.usable_frame_generation == hidden_gen + 2,
+                "Dimension change on an active capture advances usable_frame_generation");
+
         // ReplayHistory::has_ready_history mirrors snapshot().save_ready.
         history.reset(30, 16, 30);
         require(!history.has_ready_history(), "Fresh replay history is not ready");

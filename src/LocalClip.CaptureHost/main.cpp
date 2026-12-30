@@ -11,6 +11,8 @@
 #include <thread>
 #include <atomic>
 #include <chrono>
+#include <cstring>
+#include <limits>
 #include <sstream>
 #include <iomanip>
 #include <filesystem>
@@ -359,6 +361,165 @@ static bool delete_if_same_file(const std::filesystem::path &path, const flick::
     return deleted;
 }
 
+static bool move_verified_file_by_handle(const std::filesystem::path &src_path,
+                                         const std::filesystem::path &dst_path,
+                                         const flick::capture::FileIdentity &expected_identity,
+                                         bool allow_cross_volume,
+                                         DWORD &out_err,
+                                         bool &out_identity_mismatch) {
+    out_err = 0;
+    out_identity_mismatch = false;
+    if (!expected_identity.has_identity() || !expected_identity.non_empty()) {
+        out_identity_mismatch = true;
+        return false;
+    }
+
+    const DWORD desired_access = DELETE | FILE_READ_ATTRIBUTES |
+                                 (allow_cross_volume ? static_cast<DWORD>(GENERIC_READ) : DWORD{0});
+    HANDLE src_handle = CreateFileW(
+        src_path.c_str(),
+        desired_access,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (src_handle == INVALID_HANDLE_VALUE) {
+        out_err = GetLastError();
+        return false;
+    }
+
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(src_handle, &info)) {
+        out_err = GetLastError();
+        CloseHandle(src_handle);
+        return false;
+    }
+    flick::capture::FileIdentity current{};
+    current.volume_serial = info.dwVolumeSerialNumber;
+    current.index_high = info.nFileIndexHigh;
+    current.index_low = info.nFileIndexLow;
+    current.size_high = info.nFileSizeHigh;
+    current.size_low = info.nFileSizeLow;
+    if (!expected_identity.same_file(current)) {
+        out_identity_mismatch = true;
+        CloseHandle(src_handle);
+        return false;
+    }
+
+    const std::wstring dst_wstr = dst_path.wstring();
+    const DWORD max_dword = (std::numeric_limits<DWORD>::max)();
+    if (dst_wstr.empty() ||
+        dst_wstr.size() > (static_cast<size_t>(max_dword) - sizeof(FILE_RENAME_INFO)) / sizeof(wchar_t)) {
+        out_err = ERROR_FILENAME_EXCED_RANGE;
+        CloseHandle(src_handle);
+        return false;
+    }
+    const size_t name_bytes = dst_wstr.size() * sizeof(wchar_t);
+    const size_t rename_bytes = sizeof(FILE_RENAME_INFO) + name_bytes;
+    static_assert(alignof(uint64_t) >= alignof(FILE_RENAME_INFO), "FILE_RENAME_INFO alignment");
+    std::vector<uint64_t> rename_storage((rename_bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t), 0);
+    auto *rename_info = reinterpret_cast<FILE_RENAME_INFO *>(rename_storage.data());
+    rename_info->ReplaceIfExists = FALSE;
+    rename_info->RootDirectory = nullptr;
+    rename_info->FileNameLength = static_cast<DWORD>(name_bytes);
+    std::memcpy(rename_info->FileName, dst_wstr.data(), name_bytes);
+
+    if (SetFileInformationByHandle(src_handle, FileRenameInfo, rename_info, static_cast<DWORD>(rename_bytes)) != FALSE) {
+        CloseHandle(src_handle);
+        return true;
+    }
+    const DWORD rename_err = GetLastError();
+    if (rename_err != ERROR_NOT_SAME_DEVICE || !allow_cross_volume) {
+        out_err = rename_err;
+        CloseHandle(src_handle);
+        return false;
+    }
+
+    LARGE_INTEGER src_size{};
+    LARGE_INTEGER zero{};
+    if (!GetFileSizeEx(src_handle, &src_size)) {
+        out_err = GetLastError();
+        CloseHandle(src_handle);
+        return false;
+    }
+    if (src_size.QuadPart <= 0) {
+        out_err = ERROR_INVALID_DATA;
+        CloseHandle(src_handle);
+        return false;
+    }
+    if (!SetFilePointerEx(src_handle, zero, nullptr, FILE_BEGIN)) {
+        out_err = GetLastError();
+        CloseHandle(src_handle);
+        return false;
+    }
+
+    HANDLE dst_handle = CreateFileW(
+        dst_path.c_str(),
+        GENERIC_WRITE | DELETE,
+        0,
+        nullptr,
+        CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
+        nullptr);
+    if (dst_handle == INVALID_HANDLE_VALUE) {
+        out_err = GetLastError();
+        CloseHandle(src_handle);
+        return false;
+    }
+
+    auto abort_dst = [&](DWORD err) {
+        out_err = err ? err : ERROR_WRITE_FAULT;
+        // Aggregate init avoids the Win32 DeleteFile -> DeleteFileW macro on UNICODE builds.
+        FILE_DISPOSITION_INFO dst_disposition = {TRUE};
+        (void)SetFileInformationByHandle(dst_handle, FileDispositionInfo, &dst_disposition, sizeof(dst_disposition));
+        CloseHandle(dst_handle);
+        CloseHandle(src_handle);
+        return false;
+    };
+
+    const uint64_t expected_bytes = static_cast<uint64_t>(src_size.QuadPart);
+    std::vector<char> buffer(65536);
+    uint64_t total_copied = 0;
+    for (;;) {
+        DWORD bytes_read = 0;
+        if (!ReadFile(src_handle, buffer.data(), static_cast<DWORD>(buffer.size()), &bytes_read, nullptr)) {
+            return abort_dst(GetLastError());
+        }
+        if (bytes_read == 0) break;
+        if (bytes_read > expected_bytes - total_copied) {
+            return abort_dst(ERROR_INVALID_DATA);
+        }
+        DWORD offset = 0;
+        while (offset < bytes_read) {
+            DWORD bytes_written = 0;
+            const BOOL write_ok = WriteFile(dst_handle, buffer.data() + offset, bytes_read - offset, &bytes_written, nullptr);
+            if (!write_ok || bytes_written == 0) {
+                return abort_dst(write_ok ? ERROR_WRITE_FAULT : GetLastError());
+            }
+            offset += bytes_written;
+        }
+        total_copied += bytes_read;
+    }
+    if (total_copied != expected_bytes) {
+        return abort_dst(ERROR_HANDLE_EOF);
+    }
+    if (!FlushFileBuffers(dst_handle)) {
+        return abort_dst(GetLastError());
+    }
+    CloseHandle(dst_handle);
+
+    // Aggregate init avoids the Win32 DeleteFile -> DeleteFileW macro on UNICODE builds.
+    FILE_DISPOSITION_INFO src_disposition = {TRUE};
+    if (SetFileInformationByHandle(src_handle, FileDispositionInfo, &src_disposition, sizeof(src_disposition)) == FALSE) {
+        const DWORD cleanup_err = GetLastError();
+        std::cerr << "[CaptureHost] Warning: flushed cross-volume target but could not remove source file (Win32 error "
+                  << cleanup_err << ")" << std::endl;
+    }
+    CloseHandle(src_handle);
+    return true;
+}
+
 // Replay buffer callbacks: only the current OBS output and save request can
 // publish a clip. Never pick the newest file from a directory (stale-clip bug).
 static void on_replay_saved(void *data, calldata_t *cd) {
@@ -495,19 +656,20 @@ static void on_replay_saved(void *data, calldata_t *cd) {
                 cancelled = true;
                 break;
             }
-            flick::capture::FileIdentity current_identity{};
-            if (!query_file_identity(source, current_identity) || !original_identity.same_file(current_identity)) {
-                identity_changed = true;
-                break;
-            }
+            bool attempt_identity_mismatch = false;
             // Commit ownership and the claim together: timeout cannot
             // concurrently fail this ID and let a late mux publish another save.
-            if (MoveFileW(source.c_str(), claimed.c_str()) != FALSE) {
+            if (move_verified_file_by_handle(source, claimed, original_identity,
+                                             /*allow_cross_volume=*/false,
+                                             last_move_error, attempt_identity_mismatch)) {
                 moved = true;
                 g_cap.save.complete(save_id);
                 break;
             }
-            last_move_error = GetLastError();
+            if (attempt_identity_mismatch) {
+                identity_changed = true;
+                break;
+            }
         }
         if (last_move_error == ERROR_ALREADY_EXISTS || last_move_error == ERROR_FILE_EXISTS) {
             ++name_suffix;
@@ -557,18 +719,17 @@ static void on_replay_saved(void *data, calldata_t *cd) {
         bool rewind_identity_changed = false;
         DWORD rewind_error = 0;
         for (int attempt = 0; attempt < kMaxMoveAttempts; ++attempt) {
-            flick::capture::FileIdentity current_claimed{};
-            if (!query_file_identity(claimed, current_claimed) ||
-                !claimed_identity.same_file(current_claimed) ||
-                !original_identity.same_file(current_claimed)) {
-                rewind_identity_changed = true;
-                break;
-            }
-            if (MoveFileExW(claimed.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED | MOVEFILE_WRITE_THROUGH) != FALSE) {
+            bool attempt_identity_mismatch = false;
+            if (move_verified_file_by_handle(claimed, target, original_identity,
+                                             /*allow_cross_volume=*/true,
+                                             rewind_error, attempt_identity_mismatch)) {
                 rewind_moved = true;
                 break;
             }
-            rewind_error = GetLastError();
+            if (attempt_identity_mismatch) {
+                rewind_identity_changed = true;
+                break;
+            }
             if (rewind_error == ERROR_ALREADY_EXISTS || rewind_error == ERROR_FILE_EXISTS) {
                 ++name_suffix;
                 target = make_target_path(name_suffix);
@@ -1759,6 +1920,14 @@ static json get_current_status() {
         if (g_cap.state != next_state) {
             if (next_state == CaptureState::Paused) {
                 g_cap.hidden_frame_generation = g_cap.usable_frame_generation;
+                if (target_temporarily_hidden && g_cap.target_type == "window" && g_cap.video_source) {
+                    if (proc_handler_t *ph = obs_source_get_proc_handler(g_cap.video_source)) {
+                        calldata_t cd;
+                        calldata_init(&cd);
+                        (void)proc_handler_call(ph, "invalidate_for_pause", &cd);
+                        calldata_free(&cd);
+                    }
+                }
             }
             g_cap.state = next_state;
             send_event("state_changed", {{"state", state_to_string(next_state)}});

@@ -370,38 +370,6 @@ inline bool can_exit_paused_after_restore(bool visible,
     return visible && width > 0 && height > 0 && current_generation > hidden_generation;
 }
 
-// Pure capture readiness & save gating policy shared by main.cpp and portable
-// C++ unit tests. Empty black canvas frames never mark capture ready or allow
-// saving while hidden, and hidden replays expire once genuine gameplay ages out.
-inline CaptureReadiness evaluate_capture_readiness(bool target_temporarily_hidden,
-                                                   bool source_has_dimensions,
-                                                   bool has_usable_video_frame,
-                                                   bool history_save_ready,
-                                                   uint64_t now_ms,
-                                                   uint64_t last_usable_frame_ms,
-                                                   uint64_t retained_duration_ms,
-                                                   bool awaiting_restore_frame = false) {
-    const bool paused = target_temporarily_hidden || awaiting_restore_frame;
-    const bool retained_genuine = has_retained_genuine_gameplay(
-        has_usable_video_frame, paused, now_ms, last_usable_frame_ms, retained_duration_ms);
-    CaptureReadiness result;
-    result.source_ready = source_has_dimensions && has_usable_video_frame && !awaiting_restore_frame;
-    result.has_retained_video = has_usable_video_frame && (result.source_ready || retained_genuine);
-    result.save_ready = history_save_ready && has_usable_video_frame &&
-                        (result.source_ready || (paused && retained_genuine));
-    if (paused) {
-        result.next_state = ReadinessState::Paused;
-        result.is_armed = false;
-    } else if (result.source_ready && history_save_ready) {
-        result.next_state = ReadinessState::Armed;
-        result.is_armed = true;
-    } else {
-        result.next_state = ReadinessState::Buffering;
-        result.is_armed = false;
-    }
-    return result;
-}
-
 inline bool can_save_replay(bool target_temporarily_hidden,
                             bool source_has_dimensions,
                             bool has_usable_video_frame,
@@ -417,6 +385,52 @@ inline bool can_save_replay(bool target_temporarily_hidden,
             now_ms, last_usable_frame_ms, retained_duration_ms);
     }
     return source_has_dimensions;
+}
+
+// Advances usable_frame_generation only when a newly initialized capture
+// delivers its first non-zero frame or when live frame dimensions change.
+// No-op redraws of an already-produced capture never fabricate freshness.
+inline bool should_advance_frame_generation(bool was_produced,
+                                            uint32_t prev_w,
+                                            uint32_t prev_h,
+                                            uint32_t w,
+                                            uint32_t h) {
+    if (w == 0 || h == 0) return false;
+    return !was_produced || w != prev_w || h != prev_h;
+}
+
+// Pure capture readiness & save gating policy shared by main.cpp and portable
+// C++ unit tests. Empty black canvas frames never mark capture ready or allow
+// saving while hidden, and hidden replays expire once genuine gameplay ages out.
+inline CaptureReadiness evaluate_capture_readiness(bool target_temporarily_hidden,
+                                                   bool source_has_dimensions,
+                                                   bool has_usable_video_frame,
+                                                   bool history_save_ready,
+                                                   uint64_t now_ms,
+                                                   uint64_t last_usable_frame_ms,
+                                                   uint64_t retained_duration_ms,
+                                                   bool awaiting_restore_frame = false) {
+    const bool paused = target_temporarily_hidden || awaiting_restore_frame;
+    const bool retained_genuine = has_retained_genuine_gameplay(
+        has_usable_video_frame, paused, now_ms, last_usable_frame_ms, retained_duration_ms);
+    CaptureReadiness result;
+    result.source_ready = !paused && source_has_dimensions && has_usable_video_frame;
+    result.has_retained_video = has_usable_video_frame && (result.source_ready || retained_genuine);
+    result.save_ready = can_save_replay(target_temporarily_hidden, source_has_dimensions,
+                                        has_usable_video_frame, history_save_ready,
+                                        now_ms, last_usable_frame_ms, retained_duration_ms,
+                                        awaiting_restore_frame);
+    if (paused) {
+        result.next_state = ReadinessState::Paused;
+        result.is_armed = false;
+    } else if (result.source_ready && history_save_ready) {
+        result.next_state = ReadinessState::Armed;
+        result.is_armed = true;
+    } else {
+        result.next_state = ReadinessState::Buffering;
+        result.is_armed = false;
+    }
+    return result;
 }
 
 } // namespace flick::capture

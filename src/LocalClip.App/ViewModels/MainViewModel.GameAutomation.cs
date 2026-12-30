@@ -475,10 +475,11 @@ public partial class MainViewModel
         }));
         try
         {
-            var capabilities = await _captureHost.GetCapabilitiesAsync();
-            long observedGeneration = host.HelperGeneration;
-            if (Volatile.Read(ref _captureEpoch) == startEpoch && ReferenceEquals(_captureHost, host))
-                Volatile.Write(ref helperGeneration, observedGeneration);
+            var capabilities = await host.GetCapabilitiesAsync(gen =>
+            {
+                if (Volatile.Read(ref _captureEpoch) == startEpoch && ReferenceEquals(_captureHost, host))
+                    Volatile.Write(ref helperGeneration, gen);
+            });
             token.ThrowIfCancellationRequested();
             if (!capabilities.ExactWindowBinding) throw new InvalidOperationException("The helper cannot bind an approved game exactly.");
             // Automatic game audio is a session-only upgrade on a further copy;

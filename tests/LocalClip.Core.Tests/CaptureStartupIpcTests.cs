@@ -99,18 +99,115 @@ public sealed class CaptureStartupIpcTests
         await client.GetCapabilitiesAsync().WaitAsync(TimeSpan.FromSeconds(12));
         int? verified = client.HostProcessId;
         await client.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(8));
+        long? replacementGeneration = null;
+        int? replacementPid = null;
         if (replace)
         {
             client.Start();
+            replacementGeneration = client.HelperGeneration;
+            replacementPid = client.HostProcessId;
             Assert.True(client.IsRunning);
-            Assert.NotEqual(verified, client.HostProcessId);
+            Assert.NotEqual(verified, replacementPid);
             Assert.False(client.HasResponded);
         }
         await Assert.ThrowsAsync<InvalidOperationException>(() => client.StartCaptureAsync(Settings(fixture.Root), Monitor));
         Assert.Equal(new[] { "get_capabilities", "shutdown" },
             fixture.Requests().Select(request => request.GetProperty("cmd").GetString()).ToArray());
-        Assert.False(client.IsRunning);
+        Assert.Equal(replace, client.IsRunning);
         Assert.False(client.HasResponded);
+        if (replace)
+        {
+            Assert.Equal(replacementGeneration, client.HelperGeneration);
+            Assert.Equal(replacementPid, client.HostProcessId);
+            await client.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(8));
+        }
+    }
+
+    [Fact]
+    public async Task GetCapabilitiesAsyncReportsLaunchedGenerationBeforeAwaitingReply()
+    {
+        using var fixture = new CaptureHostPipeFixture();
+        using var client = fixture.CreateClient();
+        long? observed = null;
+        var capabilities = await client.GetCapabilitiesAsync(gen => observed = gen).WaitAsync(TimeSpan.FromSeconds(12));
+        Assert.True(capabilities.SourceIdentityBinding);
+        Assert.NotNull(observed);
+        Assert.True(observed.Value > 0);
+        Assert.Equal(client.HelperGeneration, observed.Value);
+        Assert.True(client.DisposeIfGenerationMatches(observed.Value));
+        Assert.False(client.IsRunning);
+    }
+
+    [Fact]
+    public async Task StartCaptureAsyncFailureDoesNotDisposeReplacementGeneration()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "Flick-Gen-Fixture-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            string entered = Path.Combine(root, "entered");
+            string script = Path.Combine(root, "helper.ps1");
+            File.WriteAllText(script, """
+                $ErrorActionPreference = 'Stop'
+                $entered = Join-Path $PSScriptRoot 'entered'
+                function Send($value) {
+                    [Console]::Out.WriteLine(($value | ConvertTo-Json -Depth 12 -Compress))
+                    [Console]::Out.Flush()
+                }
+                while ($null -ne ($line = [Console]::In.ReadLine())) {
+                    $request = $line | ConvertFrom-Json
+                    $reply = @{ id = $request.id; ok = $true }
+                    switch ($request.cmd) {
+                        'get_capabilities' {
+                            $reply.result = @{ protocol_version = 2; diagnostic_no_system_audio = $true; source_identity_binding = $true; exact_window_binding = $true; exact_process_audio = $true }
+                            Send $reply
+                        }
+                        'start_capture' {
+                            [System.IO.File]::WriteAllText($entered, 'entered')
+                            while ($true) { Start-Sleep -Milliseconds 50 }
+                        }
+                        'shutdown' {
+                            Send $reply
+                            return
+                        }
+                        default {
+                            $reply.ok = $false
+                            $reply.error = 'Unexpected fixture command'
+                            Send $reply
+                        }
+                    }
+                }
+                """);
+            string ps = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe");
+            using var client = new CaptureHostClient(ps, "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\"");
+            long? initialGeneration = null;
+            await client.GetCapabilitiesAsync(gen => initialGeneration = gen).WaitAsync(TimeSpan.FromSeconds(12));
+            Assert.NotNull(initialGeneration);
+            Assert.True(initialGeneration.Value > 0);
+
+            Task<bool> startTask = client.StartCaptureAsync(Settings(root), Monitor);
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            while (!File.Exists(entered) && deadline.Elapsed < TimeSpan.FromSeconds(10))
+                await Task.Delay(25);
+            Assert.True(File.Exists(entered), "Fixture helper did not enter start_capture.");
+
+            Assert.True(client.DisposeIfGenerationMatches(initialGeneration.Value));
+            client.Start();
+            long replacementGeneration = client.HelperGeneration;
+            int? replacementPid = client.HostProcessId;
+            Assert.True(client.IsRunning);
+
+            await Assert.ThrowsAnyAsync<Exception>(() => startTask.WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.True(client.IsRunning);
+            Assert.Equal(replacementGeneration, client.HelperGeneration);
+            Assert.Equal(replacementPid, client.HostProcessId);
+            await client.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(8));
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); }
+            catch { }
+        }
     }
 
     [Fact]

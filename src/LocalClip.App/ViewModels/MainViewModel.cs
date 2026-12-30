@@ -53,7 +53,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly System.Collections.Generic.List<AudioTrackInfo> _subscribedAudioTracks = new();
     private readonly System.Collections.Generic.List<(AudioTrackInfo Track, double Gain, bool IsMuted)> _committedAudioMix = new();
     private bool _restoringAudioMix;
-    private Task _audioEditWriteTask = Task.CompletedTask;
+    private Task<bool> _audioEditWriteTask = Task.FromResult(true);
+    private ClipMetadata? _audioEditWriteClip;
+    private int _audioEditWriteRevision = -1;
+    private bool _audioEditPersistFailed;
+    private string _lastAudioEditError = "";
 
     private static void TryCancel(CancellationTokenSource? cts)
     {
@@ -797,6 +801,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 if (_selectedClip != null && value != null && HasUnsavedOrganization && ConfirmDiscardEditorChanges?.Invoke() != true)
                 { OnPropertyChanged(); return; }
                 FlushPendingAudioEdits();
+                _audioEditPersistFailed = false;
+                _lastAudioEditError = "";
                 UnsubscribeAudioEvents();
                 _selectedClip = value;
                 OrganizationSelectionChanged();
@@ -2107,7 +2113,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public void FlushPendingAudioEdits() => _ = FlushPendingAudioEditsAsync();
 
-    private async Task FlushPendingAudioEditsAsync()
+    private async Task<bool> FlushPendingAudioEditsAsync()
     {
         _audioEditCommitTimer?.Stop();
         var clip = _pendingAudioClip;
@@ -2116,9 +2122,21 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _pendingAudioOriginalPath = _pendingAudioFolderId = "";
         if (clip is null)
         {
-            try { await _audioEditWriteTask; }
-            catch { }
-            return;
+            var pendingWrite = _audioEditWriteTask;
+            var pendingClip = _audioEditWriteClip;
+            int pendingRevision = _audioEditWriteRevision;
+            bool pendingSaved = true;
+            Exception? pendingFailure = null;
+            try { pendingSaved = await pendingWrite; }
+            catch (Exception ex) { pendingFailure = ex; }
+            if ((pendingFailure != null || !pendingSaved) &&
+                ReferenceEquals(pendingClip, SelectedClip) && pendingRevision == _audioMixRevision)
+            {
+                _audioEditPersistFailed = true;
+                _lastAudioEditError = pendingFailure?.Message ?? "clip removed or source changed";
+                return false;
+            }
+            return !_audioEditPersistFailed;
         }
 
         int expectedRevision = _audioMixRevision;
@@ -2136,6 +2154,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             return storage.TryUpdateExistingClip(clip, originalPath, folderId, _ => { });
         });
         _audioEditWriteTask = writeTask;
+        _audioEditWriteClip = clip;
+        _audioEditWriteRevision = expectedRevision;
 
         bool saved = false;
         Exception? failure = null;
@@ -2160,21 +2180,34 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 }
                 finally { _restoringAudioMix = false; }
             }
+            if (ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
+            {
+                _audioEditPersistFailed = true;
+                _lastAudioEditError = failure.Message;
+            }
             StatusDetails = "Couldn't Save Audio Mix: " + failure.Message;
             if (ReferenceEquals(clip, SelectedClip)) EditorSaveState = StatusDetails;
-            return;
+            return false;
         }
 
         if (saved && ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
         {
+            _audioEditPersistFailed = false;
+            _lastAudioEditError = "";
             _committedAudioMix.Clear();
             _committedAudioMix.AddRange(targetMix);
+        }
+        else if (!saved && ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
+        {
+            _audioEditPersistFailed = true;
+            _lastAudioEditError = "clip removed or source changed";
         }
 
         if (ReferenceEquals(clip, SelectedClip) && EditorSaveState == "Saving audio mix…")
             EditorSaveState = saved
                 ? "Audio mix saved · original unchanged"
                 : "Audio mix not saved · clip removed or source changed";
+        return saved;
     }
 
     public void ResetAudioMix()
@@ -2332,7 +2365,13 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
-            await FlushPendingAudioEditsAsync();
+            if (!await FlushPendingAudioEditsAsync())
+            {
+                string reason = string.IsNullOrWhiteSpace(_lastAudioEditError)
+                    ? "audio mix could not be saved."
+                    : _lastAudioEditError;
+                throw new InvalidOperationException("Couldn't save audio mix before exporting: " + reason);
+            }
             if (!await StopSelectedThumbnailAsync()) throw new InvalidOperationException("Thumbnail work is still stopping. Wait before exporting.");
             if (!await StopFilmstripAsync()) throw new InvalidOperationException("Preview frames are still stopping. Wait before exporting.");
             var outcome = await _shareService.ExportAsync(clip, targetMb, progress, cancellation.Token);
