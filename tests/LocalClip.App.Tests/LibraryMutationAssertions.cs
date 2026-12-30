@@ -478,7 +478,7 @@ internal static class LibraryMutationAssertions
         LibraryObservationAssertions.Settle(vm);
         var held = new HeldExporter();
         Set(vm, "_exporter", held);
-        var frameImage = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, [0, 0, 0, 255], 4);
+        var frameImage = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { 0, 0, 0, 255 }, 4);
         frameImage.Freeze();
         vm.FilmstripFrames.Add(new TimelineFrame(clip.Id, frameImage, 0.5, "0:00.5"));
         var timer = (DispatcherTimer)Get(vm, "_audioEditCommitTimer");
