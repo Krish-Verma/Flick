@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using LocalClip.Core.Models;
@@ -53,6 +54,9 @@ public class ClipExporter
     private readonly MediaProber _prober;
     private readonly EncoderFailureSet _encoderFailures;
     private static readonly SemaphoreSlim ExportGate = new(1, 1);
+    private static readonly Regex OrphanedExportTempNamePattern = new(
+        @"^\.flick-export-[0-9a-f]{32}(?:\.copy)?\.tmp\.mp4$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // Size-driven retries (overshoot safety net). Encoder failures don't consume these:
     // they walk the encoder ladder, which always ends at libx264.
@@ -700,6 +704,8 @@ public class ClipExporter
             {
                 try
                 {
+                    if (!OrphanedExportTempNamePattern.IsMatch(Path.GetFileName(path)))
+                        continue;
                     var info = new FileInfo(path);
                     if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
                         continue;

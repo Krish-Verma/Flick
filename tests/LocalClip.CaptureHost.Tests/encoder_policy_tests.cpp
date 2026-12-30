@@ -196,41 +196,109 @@ int main() {
             require(rejected, "Invalid or disallowed encoder IDs fail bootstrap before OBS init");
         }
 
-        // Capture readiness & hidden-save gating: empty black canvas frames never arm or permit saving.
-        const auto black_visible = evaluate_capture_readiness(/*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true);
-        require(!black_visible.source_ready && !black_visible.has_retained_video &&
+        // Capture readiness & hidden-save gating: empty black canvas frames never arm or permit saving,
+        // hidden replays expire once genuine gameplay ages out, and restore requires a fresh rendered frame.
+        constexpr uint64_t kRetainedMs = 30000;
+        constexpr uint64_t kLastFrameMs = 100000;
+        const auto black_visible = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true,
+            kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs);
+        require(!black_visible.source_ready && !black_visible.has_retained_video && !black_visible.save_ready &&
                 black_visible.next_state == ReadinessState::Buffering && !black_visible.is_armed,
                 "Non-zero OBS canvas without a usable captured frame must stay Buffering");
-        require(!can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true),
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true,
+                                 kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs),
                 "Visible capture without a usable captured frame refuses save");
 
-        const auto black_hidden = evaluate_capture_readiness(/*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true);
-        require(!black_hidden.source_ready && !black_hidden.has_retained_video &&
+        const auto black_hidden = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true,
+            kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs);
+        require(!black_hidden.source_ready && !black_hidden.has_retained_video && !black_hidden.save_ready &&
                 black_hidden.next_state == ReadinessState::Paused && !black_hidden.is_armed,
                 "Hidden capture before any usable frame transitions to Paused without reporting buffered video");
-        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true),
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true,
+                                 kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs),
                 "Hidden capture without prior usable gameplay refuses black-frame save");
 
-        const auto live_armed = evaluate_capture_readiness(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true);
-        require(live_armed.source_ready && live_armed.has_retained_video &&
+        const auto live_armed = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs, kLastFrameMs, kRetainedMs);
+        require(live_armed.source_ready && live_armed.has_retained_video && live_armed.save_ready &&
                 live_armed.next_state == ReadinessState::Armed && live_armed.is_armed,
                 "Visible capture with usable video and retained history arms");
-        require(can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true),
+        require(can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+                                kLastFrameMs, kLastFrameMs, kRetainedMs),
                 "Armed visible capture permits saving");
 
-        const auto alt_tab_paused = evaluate_capture_readiness(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true);
-        require(!alt_tab_paused.source_ready && alt_tab_paused.has_retained_video &&
+        require(has_retained_genuine_gameplay(true, true, kLastFrameMs, kLastFrameMs, kRetainedMs),
+                "Zero elapsed hidden time retains genuine gameplay");
+        require(has_retained_genuine_gameplay(true, true, kLastFrameMs + kRetainedMs - 1, kLastFrameMs, kRetainedMs),
+                "Hidden replay stays saveable while elapsed hide time is strictly below retained window duration");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs),
+                "Hidden replay expires when elapsed hide time equals retained window duration");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs + kRetainedMs + 5000, kLastFrameMs, kRetainedMs),
+                "Hidden replay expires when elapsed hide time exceeds retained window duration");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs - 1, kLastFrameMs, kRetainedMs),
+                "Clock going backwards while hidden fails closed");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs, 0, kRetainedMs) &&
+                !has_retained_genuine_gameplay(true, true, kLastFrameMs, kLastFrameMs, 0) &&
+                !has_retained_genuine_gameplay(false, false, kLastFrameMs, kLastFrameMs, kRetainedMs),
+                "Missing frame timestamp, zero retention window, or unusable video fails closed");
+
+        const auto alt_tab_paused = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs - 1, kLastFrameMs, kRetainedMs);
+        require(!alt_tab_paused.source_ready && alt_tab_paused.has_retained_video && alt_tab_paused.save_ready &&
                 alt_tab_paused.next_state == ReadinessState::Paused && !alt_tab_paused.is_armed,
-                "Alt-Tabbed capture transitions to Paused rather than falsely remaining Armed");
-        require(can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true),
-                "Alt-Tabbed capture permits saving genuine retained gameplay");
-        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/false),
+                "Alt-Tabbed capture transitions to Paused while retaining genuine gameplay inside the buffer window");
+        require(can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+                                kLastFrameMs + kRetainedMs - 1, kLastFrameMs, kRetainedMs),
+                "Alt-Tabbed capture permits saving genuine retained gameplay before expiry");
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+                                 kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs),
+                "Alt-Tabbed capture refuses saving once elapsed hide time reaches retained window duration");
+        const auto alt_tab_expired = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs);
+        require(!alt_tab_expired.source_ready && !alt_tab_expired.has_retained_video && !alt_tab_expired.save_ready &&
+                alt_tab_expired.next_state == ReadinessState::Paused && !alt_tab_expired.is_armed,
+                "Expired hidden replay reports save_ready=false and zero retained video while remaining Paused");
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/false,
+                                 kLastFrameMs + 1000, kLastFrameMs, kRetainedMs),
                 "Alt-Tabbed capture without ready replay history refuses save");
 
-        const auto restored_zero = evaluate_capture_readiness(/*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true);
-        require(!restored_zero.source_ready && restored_zero.next_state == ReadinessState::Buffering && !restored_zero.is_armed,
+        require(!can_exit_paused_after_restore(/*visible=*/false, 11, 10, 1920, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 10, 10, 1920, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 9, 10, 1920, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 11, 10, 0, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 11, 10, 1920, 0) &&
+                can_exit_paused_after_restore(/*visible=*/true, 11, 10, 1920, 1080),
+                "Exiting Paused after restore requires visibility, non-zero dimensions, and a newer rendered frame generation");
+
+        const auto awaiting_fresh_restore = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + 5000, kLastFrameMs, kRetainedMs, /*awaiting_restore_frame=*/true);
+        require(!awaiting_fresh_restore.source_ready && awaiting_fresh_restore.has_retained_video && awaiting_fresh_restore.save_ready &&
+                awaiting_fresh_restore.next_state == ReadinessState::Paused && !awaiting_fresh_restore.is_armed,
+                "Restored visible window stays Paused until a fresh post-restore frame renders");
+        const auto awaiting_expired_restore = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs, /*awaiting_restore_frame=*/true);
+        require(!awaiting_expired_restore.source_ready && !awaiting_expired_restore.has_retained_video && !awaiting_expired_restore.save_ready &&
+                awaiting_expired_restore.next_state == ReadinessState::Paused && !awaiting_expired_restore.is_armed,
+                "Restored visible window with expired buffer refuses save while awaiting a fresh frame");
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+                                 kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs, /*awaiting_restore_frame=*/true),
+                "can_save_replay rejects an expired restore before a fresh frame renders");
+
+        const auto restored_zero = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + 5000, kLastFrameMs, kRetainedMs);
+        require(!restored_zero.source_ready && !restored_zero.save_ready &&
+                restored_zero.next_state == ReadinessState::Buffering && !restored_zero.is_armed,
                 "Visible window with 0x0 live dimensions stays Buffering until replacement frames arrive");
-        require(!can_save_replay(/*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true),
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true,
+                                 kLastFrameMs + 5000, kLastFrameMs, kRetainedMs),
                 "Visible window with 0x0 dimensions refuses save");
 
         // ReplayHistory::has_ready_history mirrors snapshot().save_ready.
@@ -240,13 +308,19 @@ int main() {
         history.observe({33333, 33333, 100, true, false});
         require(history.has_ready_history(), "Keyframe + subsequent frame marks replay history ready");
 
-        // FileIdentity verification rejects swapped volume serial or NTFS file index.
+        // FileIdentity verification rejects swapped volume serial, NTFS file index, and empty identity.
         const FileIdentity orig{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 4096u};
         const FileIdentity same_resized{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 8192u};
         const FileIdentity swapped_index{0x12345678u, 0x00000001u, 0x0000ABCEu, 0u, 4096u};
         const FileIdentity swapped_vol{0x87654321u, 0x00000001u, 0x0000ABCDu, 0u, 4096u};
         const FileIdentity empty_file{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 0u};
-        require(orig.non_empty() && !empty_file.non_empty(), "FileIdentity distinguishes non-empty files");
+        const FileIdentity empty_identity{};
+        const FileIdentity zero_identity_sized{0u, 0u, 0u, 0u, 4096u};
+        require(orig.has_identity() && orig.non_empty() && !empty_file.non_empty(),
+                "FileIdentity distinguishes populated identity and non-empty files");
+        require(!empty_identity.has_identity() && !empty_identity.same_file(empty_identity) &&
+                !empty_identity.same_file(orig) && !zero_identity_sized.same_file(zero_identity_sized),
+                "FileIdentity rejects empty or zeroed volume/index identity");
         require(orig.same_file(same_resized) && !orig.same_file(swapped_index) && !orig.same_file(swapped_vol),
                 "FileIdentity matches only identical volume serial and file index");
 

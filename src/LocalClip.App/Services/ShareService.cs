@@ -33,8 +33,10 @@ public sealed class ShareService : IDisposable
     private readonly Func<ClipStorage> _storage;
     private readonly Func<AppSettings> _settings;
     private readonly Queue<string> _autoPrepareQueue = new();
+    private readonly object _backgroundGate = new();
     private CancellationTokenSource? _backgroundJob;
     private Task? _backgroundTask;
+    private int _backgroundInFlightCount;
     private int _foregroundExports;
     private bool _disposed;
     private bool _paused;
@@ -53,7 +55,7 @@ public sealed class ShareService : IDisposable
     /// <summary>The capture host's encoder (for example "jim_nvenc"); export tries the matching vendor first.</summary>
     public string? PreferredCaptureEncoderId { get; private set; }
 
-    public bool IsBackgroundPreparing => _backgroundTask != null;
+    public bool IsBackgroundPreparing => Volatile.Read(ref _backgroundInFlightCount) > 0;
     public bool IsPaused => _paused;
 
     /// <summary>The most recent error reported by <see cref="EnsureShareFileDetailedAsync"/> or <see cref="CopyForDiscordDetailedAsync"/>.</summary>
@@ -74,7 +76,7 @@ public sealed class ShareService : IDisposable
     public void Pause()
     {
         _paused = true;
-        TryCancel(_backgroundJob);
+        CancelCurrentBackgroundJob();
     }
 
     /// <summary>The window is visible again; the next idle check may start queued work.</summary>
@@ -106,7 +108,7 @@ public sealed class ShareService : IDisposable
         if (!background)
         {
             Interlocked.Increment(ref _foregroundExports);
-            TryCancel(_backgroundJob);
+            CancelCurrentBackgroundJob();
         }
         lock (_activeExports)
             _activeExports[clip.Id] = _activeExports.TryGetValue(clip.Id, out int count) ? count + 1 : 1;
@@ -296,13 +298,13 @@ public sealed class ShareService : IDisposable
     public void OnIdleCheck(bool replayArmed, bool appBusy)
     {
         if (_disposed || _paused) return;
-        if (_backgroundTask == null && _autoPrepareQueue.Count == 0) return;
+        if (!IsBackgroundPreparing && _autoPrepareQueue.Count == 0) return;
         long now = Environment.TickCount64;
         if (_lastIdleCheckMs != long.MinValue && now - _lastIdleCheckMs < (long)IdleCheckInterval.TotalMilliseconds) return;
         _lastIdleCheckMs = now;
         bool idle = !appBusy && Volatile.Read(ref _foregroundExports) == 0 && IdleMonitor.IsIdle(replayArmed);
-        if (!idle) { TryCancel(_backgroundJob); return; }
-        if (_backgroundTask != null) return;
+        if (!idle) { CancelCurrentBackgroundJob(); return; }
+        if (IsBackgroundPreparing) return;
         if (!string.Equals(_settings().AutoPrepareShareFile, "WhenIdle", StringComparison.Ordinal))
         {
             _autoPrepareQueue.Clear();
@@ -315,8 +317,36 @@ public sealed class ShareService : IDisposable
             int targetMb = _settings().DiscordTargetSizeMb;
             string exportsFolder = _settings().ExportsFolder;
             var job = new CancellationTokenSource();
-            _backgroundJob = job;
-            _backgroundTask = RunBackgroundAsync(clip, targetMb, exportsFolder, job);
+            lock (_backgroundGate)
+            {
+                _backgroundJob = job;
+                _backgroundTask = null;
+            }
+            Interlocked.Increment(ref _backgroundInFlightCount);
+            Task task;
+            try
+            {
+                task = RunBackgroundAsync(clip, targetMb, exportsFolder, job);
+            }
+            catch
+            {
+                lock (_backgroundGate)
+                {
+                    if (ReferenceEquals(_backgroundJob, job))
+                    {
+                        _backgroundJob = null;
+                        _backgroundTask = null;
+                    }
+                }
+                Interlocked.Decrement(ref _backgroundInFlightCount);
+                job.Dispose();
+                throw;
+            }
+            lock (_backgroundGate)
+            {
+                if (ReferenceEquals(_backgroundJob, job) && !task.IsCompleted)
+                    _backgroundTask = task;
+            }
             return;
         }
     }
@@ -345,8 +375,15 @@ public sealed class ShareService : IDisposable
         }
         finally
         {
-            if (ReferenceEquals(_backgroundJob, job)) _backgroundJob = null;
-            _backgroundTask = null;
+            lock (_backgroundGate)
+            {
+                if (ReferenceEquals(_backgroundJob, job))
+                {
+                    _backgroundJob = null;
+                    _backgroundTask = null;
+                }
+            }
+            Interlocked.Decrement(ref _backgroundInFlightCount);
             job.Dispose();
         }
     }
@@ -355,7 +392,14 @@ public sealed class ShareService : IDisposable
     public void CancelBackgroundWork()
     {
         _autoPrepareQueue.Clear();
-        TryCancel(_backgroundJob);
+        CancelCurrentBackgroundJob();
+    }
+
+    private void CancelCurrentBackgroundJob()
+    {
+        CancellationTokenSource? job;
+        lock (_backgroundGate) job = _backgroundJob;
+        TryCancel(job);
     }
 
     private static void TryCancel(CancellationTokenSource? cts)

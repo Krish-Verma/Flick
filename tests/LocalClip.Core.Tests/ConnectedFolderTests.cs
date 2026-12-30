@@ -368,6 +368,23 @@ public sealed class ConnectedFolderTests
         Assert.True(File.Exists(badPath));
     }
 
+    [Fact]
+    public async Task RescanMediaFolderPropagatesIndexPersistenceFailure()
+    {
+        using var env = new Sandbox();
+        string goodPath = env.Video("01_good.mkv");
+        string indexPath = Path.Combine(env.Metadata, "clips_index.json");
+        const string badContents = "{THIS IS NOT A VALID CLIP INDEX";
+        File.WriteAllText(indexPath, badContents);
+
+        var storage = new ClipStorage(AppSettings.CreateDefault(),
+            new SelectiveTestProber(goodPath), metadataDirectory: env.Metadata);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => storage.RescanMediaFolderAsync(env.Media));
+        Assert.Empty(storage.GetAllClips());
+        Assert.Equal(badContents, File.ReadAllText(indexPath));
+    }
+
     private sealed class SelectiveTestProber(string validPath) : MediaProber("unused-ffprobe", "unused-ffmpeg")
     {
         public override Task<ProbeResult> ProbeFileAsync(string filePath, CancellationToken cancellationToken = default)

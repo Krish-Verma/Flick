@@ -387,32 +387,47 @@ public sealed class FlickNotificationService : IDisposable
         bool isCustom = tone == "Custom";
         PlaySound(() =>
         {
-            try
-            {
-                if (isCustom)
-                {
-                    var stream = new MemoryStream(NotificationSoundFile.Read(customPath));
-                    _silenceBanners?.Remove(CustomChimeBannerKey);
-                    return stream;
-                }
-                _silenceBanners?.Remove(CustomChimeBannerKey);
-                return CreateToneWave(tone == "Quiet" ? ToneKind.Quiet : ToneKind.Chime);
-            }
-            catch (Exception error)
-            {
-                if (isCustom) ReportCustomChimeFailure(error);
-                return CreateToneWave(ToneKind.Chime);
-            }
+            if (isCustom)
+                return new MemoryStream(NotificationSoundFile.Read(customPath));
+            return CreateToneWave(tone == "Quiet" ? ToneKind.Quiet : ToneKind.Chime);
         }, isCustom);
     }
 
-    private void ReportCustomChimeFailure(Exception error)
+    private void ReportCustomChimeFailure(Exception error, bool defaultPlayed, Exception? defaultError = null)
     {
-        const string warning = "Custom save sound couldn't be loaded; used the default chime instead.";
-        FlickLog.Write("Notifications", "Custom chime WAV failed to load; falling back to default chime: " + FlickLog.Describe(error));
+        string warning = defaultPlayed
+            ? "Custom save sound couldn't be played; used the default chime instead."
+            : "Custom save sound couldn't be played, and the default chime also failed.";
+        string logDetail = defaultPlayed
+            ? "Custom chime WAV failed; fell back to default chime: " + FlickLog.Describe(error)
+            : "Custom chime WAV failed (" + FlickLog.Describe(error) + ") and default chime fallback failed: " +
+              (defaultError != null ? FlickLog.Describe(defaultError) : "playback cancelled or unavailable");
+        FlickLog.Write("Notifications", logDetail);
         _silenceBanners?.Post(CustomChimeBannerKey, BannerKind.Warning, warning, "", null);
         try { CustomChimeLoadFailed?.Invoke(warning); }
         catch { }
+    }
+
+    private async Task<bool> PlayWaveAsync(MemoryStream wave, int epoch, Action? onPlayed = null)
+    {
+        using var stop = new CancellationTokenSource();
+        _ = NotificationWaveRules.TryGetDuration(wave.ToArray(), out double seconds);
+        using (wave)
+        using (var player = new SoundPlayer(wave))
+        {
+            player.Load();
+            lock (_soundGate)
+            {
+                if (_disposed || epoch != _soundEpoch) return false;
+                _chime = player;
+                _soundStop = stop;
+                player.Play(); // Start atomically with the disabled/disposed check.
+            }
+            onPlayed?.Invoke();
+            await Task.Delay(TimeSpan.FromSeconds(seconds + .05), stop.Token);
+            lock (_soundGate) if (ReferenceEquals(_chime, player)) _chime = null;
+        }
+        return true;
     }
 
     private void PlaySound(Func<MemoryStream> createWave, bool isCustom)
@@ -425,30 +440,35 @@ public sealed class FlickNotificationService : IDisposable
         {
             try
             {
-                MemoryStream wave = createWave();
-                using var stop = new CancellationTokenSource();
-                _ = NotificationWaveRules.TryGetDuration(wave.ToArray(), out double seconds);
-                using (wave)
-                using (var player = new SoundPlayer(wave))
-                {
-                    player.Load();
-                    lock (_soundGate)
-                    {
-                        if (_disposed || epoch != _soundEpoch) return;
-                        _chime = player;
-                        _soundStop = stop;
-                        player.Play(); // Start atomically with the disabled/disposed check.
-                    }
-                    await Task.Delay(TimeSpan.FromSeconds(seconds + .05), stop.Token);
-                    lock (_soundGate) if (ReferenceEquals(_chime, player)) _chime = null;
-                }
+                using MemoryStream wave = createWave();
+                await PlayWaveAsync(wave, epoch, () => _silenceBanners?.Remove(CustomChimeBannerKey));
             }
             catch (OperationCanceledException) { }
             catch (Exception error)
             {
-                // Confirmation audio never invalidates a saved clip, but log failures visibly.
-                if (isCustom) ReportCustomChimeFailure(error);
-                else FlickLog.Write("Notifications", "Notification sound failed: " + FlickLog.Describe(error));
+                if (isCustom)
+                {
+                    bool defaultPlayed = false;
+                    Exception? defaultError = null;
+                    bool cancelled = false;
+                    try
+                    {
+                        using var fallback = CreateToneWave(ToneKind.Chime);
+                        await PlayWaveAsync(fallback, epoch, () => defaultPlayed = true);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        lock (_soundGate) cancelled = _disposed || epoch != _soundEpoch;
+                    }
+                    catch (Exception fallbackError) { defaultError = fallbackError; }
+                    if (!cancelled || defaultPlayed)
+                        ReportCustomChimeFailure(error, defaultPlayed, defaultError);
+                }
+                else
+                {
+                    // Confirmation audio never invalidates a saved clip, but log failures visibly.
+                    FlickLog.Write("Notifications", "Notification sound failed: " + FlickLog.Describe(error));
+                }
             }
             finally
             {

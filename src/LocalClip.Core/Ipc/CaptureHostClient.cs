@@ -14,6 +14,7 @@ public class CaptureHostClient : IDisposable
 {
     private readonly object _lifecycleGate = new();
     private System.Diagnostics.Process? _process;
+    private long _helperGeneration;
     private StreamWriter? _writer;
     private JobObject? _jobObject;
     private readonly PendingReplaySaves _pendingSaves = new();
@@ -57,6 +58,10 @@ public class CaptureHostClient : IDisposable
         }
     }
     public int? HostProcessId => IsRunning ? _process?.Id : null;
+    public long HelperGeneration
+    {
+        get { lock (_lifecycleGate) return _helperGeneration; }
+    }
     // A live process alone is not evidence that its IPC is responsive. Reset
     // this evidence whenever the owned helper is replaced or disposed.
     public bool HasResponded
@@ -141,6 +146,7 @@ public class CaptureHostClient : IDisposable
         try
         {
             _process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch CaptureHost");
+            _helperGeneration++;
             _hostExitConfirmed = false;
             if (!_jobObject.AssignProcess(_process))
             {
@@ -657,6 +663,16 @@ public class CaptureHostClient : IDisposable
         await Task.Run(Dispose);
     }
 
+    public bool DisposeIfGenerationMatches(long expectedGeneration)
+    {
+        lock (_lifecycleGate)
+        {
+            if (_helperGeneration != expectedGeneration) return false;
+            DisposeCore();
+            return true;
+        }
+    }
+
     public void Dispose()
     {
         lock (_lifecycleGate) DisposeCore();
@@ -664,6 +680,7 @@ public class CaptureHostClient : IDisposable
 
     private void DisposeCore()
     {
+        _helperGeneration++;
         _expectedShutdown = true;
         CurrentProfile = null;
         _capabilities = null;

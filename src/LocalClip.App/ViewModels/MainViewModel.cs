@@ -420,6 +420,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly RecordingHealthLedger _health = new();
     private Guid _healthSession;
     private int _captureEpoch;
+    private bool _localStopRequested;
+    private bool _nativeStartTeardownActive;
+    private bool IsLocalStopActive => _localStopRequested || _manualStopOperation != null || _stopCaptureTask != null;
     private bool _pollInProgress;
     // RequestedUtc anchors mark-moment offsets; TrimToLastSeconds > 0 is a save-length shortcut.
     private readonly System.Collections.Generic.Dictionary<string, (Guid Session, string Target, bool Validating, DateTime RequestedUtc, int TrimToLastSeconds)> _saveContexts = new(StringComparer.Ordinal);
@@ -640,7 +643,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         private set { _isImporting = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanStartExport)); }
     }
 
-    private bool CaptureActive => CaptureStatus is "Starting" or "Buffering" or "Armed" or "Stopping";
+    private bool CaptureActive => CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused" or "Stopping";
 
     public void RefreshConnectedFolders()
     {
@@ -665,8 +668,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             bool engineChanged = _captureStatus != value;
             _captureStatus = value;
+            if (value != "Stopping") _nativeStartTeardownActive = false;
             IsArmed = value == "Armed";
-            if (value is "Off" or "Faulted" or "Paused")
+            if (value is "Off" or "Faulted")
             {
                 SetCaptureProfile(null);
                 BufferedDurationText = "No active replay buffer";
@@ -675,6 +679,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 "Starting" => RecordingEngineState.Starting,
                 "Buffering" => RecordingEngineState.Buffering,
                 "Armed" => RecordingEngineState.Ready,
+                "Paused" => RecordingEngineState.Buffering,
                 "Stopping" => RecordingEngineState.Stopping,
                 "Faulted" => RecordingEngineState.Faulted,
                 _ => RecordingEngineState.Off
@@ -715,7 +720,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
-            if (CaptureStatus is "Starting" or "Buffering" or "Armed") SetCaptureProfile(profile);
+            if (CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused") SetCaptureProfile(profile);
         });
     }
 
@@ -757,7 +762,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (_selectedTarget != value)
             {
                 if (!CanChangeCaptureSource) { OnPropertyChanged(); return; }
-                bool active = CaptureStatus is "Starting" or "Buffering" or "Armed" or "Stopping";
+                bool active = CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused" or "Stopping";
                 if (_selectedTarget != null && active)
                 {
                     bool allowed = CaptureStatus is not ("Starting" or "Stopping")
@@ -1067,7 +1072,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (CaptureStatus == "Stopping") return;
         bool stopping = _automaticGame != null ||
-            CaptureStatus is not ("Off" or "Faulted" or "Paused");
+            CaptureStatus is not ("Off" or "Faulted");
         if (stopping && origin == DiagnosticControlOrigin.GlobalHotkey && IsReplaySavePending)
         {
             // A save key event must never incidentally stop the buffer while
@@ -1264,13 +1269,16 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private async Task StopCaptureCoreAsync()
     {
         _captureEpoch++;
+        _localStopRequested = true;
+        _nativeStartTeardownActive = false;
         CaptureStatus = "Stopping";
         bool stopped = false;
         try { stopped = await _captureHost.StopCaptureAsync(); }
         catch (Exception ex) { RecordCaptureFailure("stop-failed", "Capture stop error: " + ex.Message); }
         finally
         {
-            await _captureHost.ShutdownAsync();
+            try { await _captureHost.ShutdownAsync(); }
+            finally { _localStopRequested = false; }
             CaptureStatus = "Off";
             IsArmed = false;
             _health.ObserveEngine(_healthSession, RecordingEngineState.Stopped);
@@ -1388,7 +1396,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             // When Flick is minimized to tray (5 s hidden poll), CaptureHost may already
             // have retained keyframes while CaptureStatus is still "Buffering". Probe once
             // on demand so pressing Save Clip arms and saves immediately.
-            if (CaptureStatus == "Buffering" && _captureHost.IsRunning && !_pollInProgress)
+            if (CaptureStatus is ("Buffering" or "Paused") && _captureHost.IsRunning && !_pollInProgress)
             {
                 int epoch = _captureEpoch;
                 var host = _captureHost;
@@ -1402,6 +1410,15 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     if (st.State == "Armed" && st.IsArmed && st.TargetValid && string.IsNullOrWhiteSpace(st.FaultReason))
                     {
                         CaptureStatus = "Armed";
+                        if (st.Profile != null) SetCaptureProfile(st.Profile);
+                        BufferedDurationText = $"{(st.BufferedDurationEstimated ? "~" : "")}{st.BufferedSec:F1}s / {st.MaxSec:F0}s";
+                        _health.ObserveBuffer(_healthSession, st.BufferedSec, st.MaxSec,
+                            st.BufferedDurationEstimated, st.BufferTrackingLimited);
+                        PublishHealth();
+                    }
+                    else if (st.State == "Paused" && st.TargetValid && string.IsNullOrWhiteSpace(st.FaultReason))
+                    {
+                        CaptureStatus = "Paused";
                         if (st.Profile != null) SetCaptureProfile(st.Profile);
                         BufferedDurationText = $"{(st.BufferedDurationEstimated ? "~" : "")}{st.BufferedSec:F1}s / {st.MaxSec:F0}s";
                         _health.ObserveBuffer(_healthSession, st.BufferedSec, st.MaxSec,
@@ -1422,6 +1439,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 {
                     "Off" => $"Replay is off. Start replay ({_settings.CaptureToggleHotkey}) before saving a clip.",
                     "Starting" => "Replay is starting. Wait until Replay Ready before saving.",
+                    "Paused" => "Replay is paused while the game is minimized or hidden. Return to the game before saving.",
                     "Faulted" when !string.IsNullOrWhiteSpace(StatusDetails) => StatusDetails,
                     "Faulted" => "Replay capture failed. Review the capture error and start replay again.",
                     _ => "Replay is not ready to save. Start replay and wait until Replay Ready."
@@ -1534,8 +1552,23 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
-            if (CaptureStatus == "Stopping" ||
-                (state is "Armed" or "Buffering" && CaptureStatus is not ("Starting" or "Armed" or "Buffering"))) return;
+            if (IsLocalStopActive) return;
+            if (CaptureStatus == "Stopping" && !_nativeStartTeardownActive) return;
+            if (state == "Stopping")
+            {
+                // A late native Stopping event must never overwrite terminal Off/Faulted.
+                if (CaptureStatus is "Off" or "Faulted") return;
+                _nativeStartTeardownActive = true;
+                CaptureStatus = "Stopping";
+                IsArmed = false;
+                _health.ObserveHost(_healthSession, CaptureHostHealth.Responsive);
+                PublishHealth();
+                return;
+            }
+            if (CaptureStatus == "Faulted" && state == "Off") return;
+            if (state is "Armed" or "Buffering" or "Paused" &&
+                CaptureStatus is not ("Starting" or "Armed" or "Buffering" or "Paused") &&
+                !_nativeStartTeardownActive) return;
             CaptureStatus = state;
             _health.ObserveHost(_healthSession, CaptureHostHealth.Responsive);
             PublishHealth();
@@ -1548,6 +1581,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             {
                 IsArmed = false;
                 StatusDetails = "Buffering gameplay frames...";
+            }
+            else if (state == "Paused")
+            {
+                IsArmed = false;
+                StatusDetails = "Replay paused while game window is minimized or hidden.";
             }
             else if (state == "Off")
             {
@@ -1699,8 +1737,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private async void OnPollTick(object? sender, EventArgs e)
     {
-        if (_isRecordingDiagnosticRunning || _isPreparingToQuit || _gameAutomationBusy) return;
-        if (_pollInProgress || CaptureStatus is "Starting" or "Stopping") return;
+        if (_isRecordingDiagnosticRunning || _isPreparingToQuit || _gameAutomationBusy || IsLocalStopActive) return;
+        if (_pollInProgress || CaptureStatus == "Starting" ||
+            (CaptureStatus == "Stopping" && !_nativeStartTeardownActive)) return;
         if (!_captureHost.IsRunning)
         {
             bool hostChanged = _health.Snapshot.HostHealth != CaptureHostHealth.Exited &&
@@ -1746,10 +1785,12 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                     RecordCaptureFailure("target-or-engine-fault", message);
                 }
             }
-            else if (CaptureStatus != "Faulted" && st.State is ("Buffering" or "Armed"))
+            else if (CaptureStatus != "Faulted" && st.State is ("Buffering" or "Armed" or "Paused"))
             {
                 // Inconsistent readiness is not permission to save.
-                CaptureStatus = st.State == "Armed" && st.IsArmed ? "Armed" : "Buffering";
+                CaptureStatus = st.State == "Armed" && st.IsArmed ? "Armed"
+                    : st.State == "Paused" ? "Paused"
+                    : "Buffering";
                 if (st.Profile != null) SetCaptureProfile(st.Profile);
                 BufferedDurationText = $"{(st.BufferedDurationEstimated ? "~" : "")}{st.BufferedSec:F1}s / {st.MaxSec:F0}s";
                 _health.ObserveBuffer(_healthSession, st.BufferedSec, st.MaxSec,

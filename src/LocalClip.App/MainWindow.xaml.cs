@@ -464,7 +464,7 @@ public partial class MainWindow : Window
     {
         var health = _vm.RecordingHealth;
         bool activeSoftwareFallback = !string.IsNullOrWhiteSpace(_vm.SoftwareFallbackWarning) &&
-            _vm.CaptureStatus is "Starting" or "Buffering" or "Armed";
+            _vm.CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused";
         if (!activeSoftwareFallback)
         {
             if (_vm.CaptureStatus is "Off" or "Faulted" || health.Profile?.UsesSoftwareEncoding == false)
@@ -838,7 +838,7 @@ public partial class MainWindow : Window
     {
         string status = _vm.CaptureStatus;
         bool ready = status == "Armed" && _vm.IsArmed;
-        bool active = status is "Armed" or "Buffering";
+        bool active = status is "Armed" or "Buffering" or "Paused";
         bool transitional = status == "Starting" || status == "Stopping";
         bool testing = _vm.IsRecordingDiagnosticRunning;
 
@@ -863,9 +863,11 @@ public partial class MainWindow : Window
         // A buffering encoder is not yet guaranteed to hold a decodable replay.
         BtnSaveReplay.IsEnabled = ready && !testing;
         BtnSaveReplay.ToolTip = active || transitional
-            ? (ready ? $"Save the last {_vm.ActiveReplayDurationSeconds} seconds ({_vm.Settings.SaveReplayHotkey})" : "The replay is still building")
+            ? (ready ? $"Save the last {_vm.ActiveReplayDurationSeconds} seconds ({_vm.Settings.SaveReplayHotkey})"
+                : status == "Paused" ? "Replay is paused while the game is minimized or hidden"
+                : "The replay is still building")
             : "Start replay first";
-        BtnRewind.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        BtnRewind.Visibility = status is "Armed" or "Buffering" ? Visibility.Visible : Visibility.Collapsed;
         MenuToggleReplay.Header = active || transitional ? "Stop replay" : "Start replay";
         MenuToggleReplay.IsEnabled = canToggle;
 

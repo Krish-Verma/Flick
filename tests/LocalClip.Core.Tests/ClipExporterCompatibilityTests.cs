@@ -236,19 +236,21 @@ public class ClipExporterCompatibilityTests
         string exportsDir = fixture.Settings.ExportsFolder;
         Directory.CreateDirectory(exportsDir);
 
-        string staleTemp = Path.Combine(exportsDir, ".flick-export-aaa.tmp.mp4");
-        string staleCopy = Path.Combine(exportsDir, ".flick-export-bbb.copy.tmp.mp4");
-        string freshTemp = Path.Combine(exportsDir, ".flick-export-ccc.tmp.mp4");
-        string lockedTemp = Path.Combine(exportsDir, ".flick-export-ddd.tmp.mp4");
+        string staleTemp = Path.Combine(exportsDir, ".flick-export-0123456789abcdef0123456789abcdef.tmp.mp4");
+        string staleCopy = Path.Combine(exportsDir, ".flick-export-fedcba9876543210fedcba9876543210.copy.tmp.mp4");
+        string freshTemp = Path.Combine(exportsDir, ".flick-export-11111111222222223333333344444444.tmp.mp4");
+        string lockedTemp = Path.Combine(exportsDir, ".flick-export-aaaaaaaabbbbbbbbccccccccdddddddd.tmp.mp4");
+        string customTemp = Path.Combine(exportsDir, ".flick-export-custom.tmp.mp4");
         string realExport = Path.Combine(exportsDir, "clip-10MB.mp4");
 
-        foreach (string path in new[] { staleTemp, staleCopy, freshTemp, lockedTemp, realExport })
+        foreach (string path in new[] { staleTemp, staleCopy, freshTemp, lockedTemp, customTemp, realExport })
             File.WriteAllBytes(path, [1, 2, 3, 4]);
 
         DateTime oldUtc = DateTime.UtcNow.AddHours(-2);
         File.SetLastWriteTimeUtc(staleTemp, oldUtc);
         File.SetLastWriteTimeUtc(staleCopy, oldUtc);
         File.SetLastWriteTimeUtc(lockedTemp, oldUtc);
+        File.SetLastWriteTimeUtc(customTemp, oldUtc);
         File.SetLastWriteTimeUtc(realExport, oldUtc);
 
         using (new FileStream(lockedTemp, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -261,6 +263,7 @@ public class ClipExporterCompatibilityTests
         Assert.False(File.Exists(staleCopy));
         Assert.True(File.Exists(freshTemp));
         Assert.True(File.Exists(lockedTemp));
+        Assert.True(File.Exists(customTemp));
         Assert.True(File.Exists(realExport));
         Assert.Equal(0, ClipExporter.SweepOrphanedExportTemps(Path.Combine(exportsDir, "missing"), TimeSpan.FromMinutes(1)));
     }

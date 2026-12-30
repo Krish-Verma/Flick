@@ -286,13 +286,16 @@ public partial class MainViewModel
             {
                 string? failureReason = helperFailed && _health.Snapshot.LastRecordingIssue is { } issue &&
                     issue.SessionId == _healthSession ? issue.Message : null;
+                string? hostStartError = helperFailed ? _captureHost.LastStartError : null;
+                bool protectedFailure = helperFailed &&
+                    (IsProtectedWindowCaptureFailure(failureReason) || IsProtectedWindowCaptureFailure(hostStartError));
                 if (helperFailed) _automaticReplaySession.RecordGameFailure(active.Process);
                 await StopCaptureManagedAsync(); ClearAutomaticGame();
-                if (helperFailed && IsProtectedWindowCaptureFailure(failureReason))
+                if (protectedFailure)
                 {
                     string message = ProtectedWindowCaptureMessage(recognized!.Name);
                     _gameReplayWaitingHint = "Protected game window";
-                    StatusDetails = message;
+                    RecordCaptureFailure("target-or-engine-fault", message);
                     NotifyProtectedGameOnce(active.Process, message);
                     PublishGameAutomation(message);
                 }
@@ -411,11 +414,21 @@ public partial class MainViewModel
         }
         catch (Exception error)
         {
+            string? startErrorDetail = error.Message;
+            string? hostStartError = _captureHost.LastStartError;
+            string? sessionIssue = _health.Snapshot.LastRecordingIssue is { } issue &&
+                issue.SessionId == _healthSession ? issue.Message : null;
+            string effectiveFailure = !string.IsNullOrWhiteSpace(startErrorDetail) ? startErrorDetail
+                : !string.IsNullOrWhiteSpace(hostStartError) ? hostStartError
+                : sessionIssue ?? "";
+            bool protectedFailure = IsProtectedWindowCaptureFailure(startErrorDetail) ||
+                IsProtectedWindowCaptureFailure(hostStartError) ||
+                IsProtectedWindowCaptureFailure(sessionIssue);
             await StopCaptureManagedAsync(); ClearAutomaticGame();
             if (error is not OperationCanceledException)
             {
                 _automaticReplaySession.RecordGameFailure(candidate.Process);
-                if (IsProtectedWindowCaptureFailure(error.Message))
+                if (protectedFailure)
                 {
                     string message = ProtectedWindowCaptureMessage(game.Name);
                     _gameReplayWaitingHint = "Protected game window";
@@ -426,7 +439,7 @@ public partial class MainViewModel
                 else
                 {
                     _gameReplayWaitingHint = "Start replay to retry";
-                    RecordCaptureFailure("automatic-start-failed", "Game replay couldn't start: " + error.Message);
+                    RecordCaptureFailure("automatic-start-failed", "Game replay couldn't start: " + effectiveFailure);
                     PublishGameAutomation("Game replay couldn't start. Start replay to retry.");
                 }
             }
@@ -447,6 +460,7 @@ public partial class MainViewModel
         _importCancellation?.Cancel(); _thumbnailCancellation?.Cancel();
         int startEpoch = ++_captureEpoch;
         var host = _captureHost;
+        long helperGeneration = host.HelperGeneration;
         int[] startActive = { 1 };
         _healthSession = _health.BeginSession(new RecordingSource("Window", game.Name + " (automatic)", settings.WindowExecutable));
         SetCaptureProfile(null); CaptureStatus = "Starting";
@@ -457,11 +471,14 @@ public partial class MainViewModel
             if (Volatile.Read(ref startActive[0]) == 1 &&
                 Volatile.Read(ref _captureEpoch) == startEpoch &&
                 ReferenceEquals(_captureHost, host))
-                host.Dispose();
+                host.DisposeIfGenerationMatches(Volatile.Read(ref helperGeneration));
         }));
         try
         {
             var capabilities = await _captureHost.GetCapabilitiesAsync();
+            long observedGeneration = host.HelperGeneration;
+            if (Volatile.Read(ref _captureEpoch) == startEpoch && ReferenceEquals(_captureHost, host))
+                Volatile.Write(ref helperGeneration, observedGeneration);
             token.ThrowIfCancellationRequested();
             if (!capabilities.ExactWindowBinding) throw new InvalidOperationException("The helper cannot bind an approved game exactly.");
             // Automatic game audio is a session-only upgrade on a further copy;
@@ -506,9 +523,16 @@ public partial class MainViewModel
                         throw new InvalidOperationException(noGameAudio);
                     }
                     string fallbackNotice = $"Game audio for {game.Name} couldn't be recorded separately, so Flick used your audio settings.";
+                    // Attempt 1 may have emitted native Stopping -> Off and closed _healthSession.
+                    // Start a fresh session before fallback so its Starting/Buffering/Armed events
+                    // are accepted cleanly and stale Attempt 1 events are ignored.
+                    _healthSession = _health.BeginSession(new RecordingSource("Window", game.Name + " (automatic)", settings.WindowExecutable));
                     _health.RecordRecordingIssue(_healthSession, "automatic-game-audio-failed",
                         fallbackNotice + " " + audioFailure, false);
+                    SetCaptureProfile(null);
+                    CaptureStatus = "Starting";
                     StatusDetails = fallbackNotice;
+                    PublishHealth();
                     _banners?.Post(AutomaticGameAudioBannerKey, BannerKind.Warning, fallbackNotice,
                         "Audio settings", () => SettingsPageRequested?.Invoke("Audio"));
                     started = await _captureHost.StartCaptureAsync(settings, sourceOptions);

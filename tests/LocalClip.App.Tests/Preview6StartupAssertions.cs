@@ -324,6 +324,81 @@ public sealed class Preview6StartupAssertions
         Assert.Contains("tray-only", publishedMatrix, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Preview6Round2ContractsGuardPausedLifecycleNativeStoppingGenerationSweepAndBackgroundQuit()
+    {
+        string vm = ReadRepoFile("src", "LocalClip.App", "ViewModels", "MainViewModel.cs");
+        string automation = ReadRepoFile("src", "LocalClip.App", "ViewModels", "MainViewModel.GameAutomation.cs");
+        string mainWindow = ReadRepoFile("src", "LocalClip.App", "MainWindow.xaml.cs");
+        string hostClient = ReadRepoFile("src", "LocalClip.Core", "Ipc", "CaptureHostClient.cs");
+        string exporter = ReadRepoFile("src", "LocalClip.Core", "Media", "ClipExporter.cs");
+        string storage = ReadRepoFile("src", "LocalClip.Core", "Storage", "ClipStorage.cs");
+        string share = ReadRepoFile("src", "LocalClip.App", "Services", "ShareService.cs");
+        string notify = ReadRepoFile("src", "LocalClip.App", "Services", "FlickNotificationService.cs");
+
+        // P1-1: Paused is an active capture session across lifecycle, toggle, health, and UI,
+        // without overriding SaveReady / IsArmed gating.
+        Assert.Contains("private bool CaptureActive => CaptureStatus is \"Starting\" or \"Buffering\" or \"Armed\" or \"Paused\" or \"Stopping\";", vm, StringComparison.Ordinal);
+        string statusSetter = ExtractBlock(vm, "public string CaptureStatus");
+        Assert.Contains("\"Paused\" => RecordingEngineState.Buffering", statusSetter, StringComparison.Ordinal);
+        Assert.Contains("if (value is \"Off\" or \"Faulted\")", statusSetter, StringComparison.Ordinal);
+        string toggle = ExtractBlock(vm, "public async Task ToggleCaptureAsync(");
+        Assert.Contains("CaptureStatus is not (\"Off\" or \"Faulted\")", toggle, StringComparison.Ordinal);
+        string saveReplay = ExtractBlock(vm, "public async Task SaveReplayAsync(");
+        Assert.Contains("CaptureStatus != \"Armed\" || !IsArmed || _health.Snapshot.EngineState != RecordingEngineState.Ready", saveReplay, StringComparison.Ordinal);
+        string updateBadge = ExtractBlock(mainWindow, "private void UpdateStatusBadgeColor()");
+        Assert.Contains("bool active = status is \"Armed\" or \"Buffering\" or \"Paused\";", updateBadge, StringComparison.Ordinal);
+        string settingsChanged = ExtractBlock(mainWindow, "private async void OnSettingsServiceChanged(AppSettings current)");
+        Assert.Contains("effects.HasFlag(SettingsEffects.MicrophoneTurnedOff) && _vm.IsCaptureActive", settingsChanged, StringComparison.Ordinal);
+
+        // P1-3: Distinguish local stops from native start teardown so failed starts never strand in Stopping.
+        string onHostState = ExtractBlock(vm, "private void OnHostStateChanged(string state)");
+        Assert.Contains("if (IsLocalStopActive) return;", onHostState, StringComparison.Ordinal);
+        Assert.Contains("if (CaptureStatus == \"Stopping\" && !_nativeStartTeardownActive) return;", onHostState, StringComparison.Ordinal);
+        Assert.Contains("_nativeStartTeardownActive = true;", onHostState, StringComparison.Ordinal);
+        string onPoll = ExtractBlock(vm, "private async void OnPollTick(object? sender, EventArgs e)");
+        Assert.Contains("(CaptureStatus == \"Stopping\" && !_nativeStartTeardownActive)", onPoll, StringComparison.Ordinal);
+        Assert.Contains("st.State is (\"Buffering\" or \"Armed\" or \"Paused\")", onPoll, StringComparison.Ordinal);
+        string stopCore = ExtractBlock(vm, "private async Task StopCaptureCoreAsync()");
+        Assert.Contains("_localStopRequested = true;", stopCore, StringComparison.Ordinal);
+        Assert.Contains("_localStopRequested = false;", stopCore, StringComparison.Ordinal);
+
+        // P1-1 protected-game guidance & audio-fallback fresh session.
+        string runGameTick = ExtractBlock(automation, "private async Task<bool> RunGameTickAsync(CancellationToken token)");
+        Assert.Contains("bool protectedFailure =", runGameTick, StringComparison.Ordinal);
+        string startPlan = ExtractBlock(automation, "private async Task StartAutomaticCaptureWithPlanAsync(");
+        Assert.Contains("host.DisposeIfGenerationMatches(Volatile.Read(ref helperGeneration));", startPlan, StringComparison.Ordinal);
+        Assert.DoesNotContain("host.Dispose();", startPlan, StringComparison.Ordinal);
+        int fallbackBegin = startPlan.IndexOf("_healthSession = _health.BeginSession(", startPlan.IndexOf("fallbackNotice", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.True(fallbackBegin >= 0, "Audio fallback must start a fresh health session before restarting.");
+
+        // P2-2: Exact GUID temp regex in SweepOrphanedExportTemps.
+        Assert.Contains(@"^\.flick-export-[0-9a-f]{32}(?:\.copy)?\.tmp\.mp4$", exporter, StringComparison.Ordinal);
+        string sweep = ExtractBlock(exporter, "public static int SweepOrphanedExportTemps(");
+        Assert.Contains("OrphanedExportTempNamePattern.IsMatch(Path.GetFileName(path))", sweep, StringComparison.Ordinal);
+
+        // P2-3: Atomic in-flight counter in ShareService so sync completion never blocks quit.
+        Assert.Contains("public bool IsBackgroundPreparing => Volatile.Read(ref _backgroundInFlightCount) > 0;", share, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Increment(ref _backgroundInFlightCount);", share, StringComparison.Ordinal);
+        Assert.Contains("Interlocked.Decrement(ref _backgroundInFlightCount);", share, StringComparison.Ordinal);
+
+        // P2-4: Generation-guarded helper disposal on CaptureHostClient.
+        Assert.Contains("public long HelperGeneration", hostClient, StringComparison.Ordinal);
+        Assert.Contains("public bool DisposeIfGenerationMatches(long expectedGeneration)", hostClient, StringComparison.Ordinal);
+        Assert.Contains("_helperGeneration++;", hostClient, StringComparison.Ordinal);
+
+        // P2-5: Separate index persistence errors from per-file media errors in RescanMediaFolderAsync.
+        string rescan = ExtractBlock(storage, "public async Task RescanMediaFolderAsync(");
+        Assert.Contains("wrapIndexPersistenceFailure: true", rescan, StringComparison.Ordinal);
+        Assert.Contains("catch (IndexPersistenceException error)", rescan, StringComparison.Ordinal);
+
+        // P3-1: Default chime fallback executes before reporting outcome wording.
+        string playSound = ExtractBlock(notify, "private void PlaySound(");
+        Assert.Contains("defaultPlayed = true", playSound, StringComparison.Ordinal);
+        Assert.Contains("ReportCustomChimeFailure(error, defaultPlayed, defaultError);", playSound, StringComparison.Ordinal);
+        Assert.Contains("and the default chime also failed.", notify, StringComparison.Ordinal);
+    }
+
     private static void RunOnSta(Action action)
     {
         Exception? failure = null;

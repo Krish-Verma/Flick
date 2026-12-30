@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -77,6 +78,9 @@ public sealed class ClipStorage
         public List<ConnectedClipFolder> Folders { get; set; } = new();
         public List<string> IgnoredImportedPaths { get; set; } = new();
     }
+
+    private sealed class IndexPersistenceException(Exception innerException)
+        : Exception(innerException.Message, innerException);
 
     /// <param name="metadataDirectory">Optional test-only isolated metadata root.</param>
     public ClipStorage(AppSettings settings, MediaProber? prober = null,
@@ -311,7 +315,7 @@ public sealed class ClipStorage
     private async Task<ClipMetadata> RegisterOriginalAsync(
         string normalized, string targetName, ConnectedClipFolder? source,
         IReadOnlyList<string>? trackNames, bool thumbnail,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool wrapIndexPersistenceFailure = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!File.Exists(normalized))
@@ -400,7 +404,13 @@ public sealed class ClipStorage
                 else if (++_unflushedImportedEntries >= ImportIndexBatchSize)
                     SaveIndexLocked();
             }
-            catch { _clips.Remove(clip); throw; }
+            catch (Exception error)
+            {
+                _clips.Remove(clip);
+                if (wrapIndexPersistenceFailure)
+                    throw new IndexPersistenceException(error);
+                throw;
+            }
             IndexSetLocked(clip);
         }
         return clip;
@@ -539,10 +549,15 @@ public sealed class ClipStorage
                 try
                 {
                     await RegisterOriginalAsync(path, "Discovered Original", null,
-                        trackNames: null, thumbnail: true, cancellationToken);
+                        trackNames: null, thumbnail: true, cancellationToken,
+                        wrapIndexPersistenceFailure: true);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception error) when (error is MediaWorkerExitUnconfirmedException or LocalClip.Core.Audio.MediaWorkerCleanupException) { throw; }
+                catch (IndexPersistenceException error)
+                {
+                    ExceptionDispatchInfo.Capture(error.InnerException!).Throw();
+                }
                 catch (Exception)
                 {
                     // Skip a single unreadable or corrupt file so the rest of the folder still indexes.
