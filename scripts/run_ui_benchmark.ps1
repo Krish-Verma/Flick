@@ -1,84 +1,51 @@
 <#
 .SYNOPSIS
-Matched synthetic WPF diagnostics on one fresh Windows GitHub Actions runner.
+Matched synthetic WPF diagnostics on fresh Windows GitHub Actions runners.
 .DESCRIPTION
 Builds the same harness source against pinned baseline and candidate checkouts.
 Three repetitions of 0/50/1000/5000 offline rows with 64 bounded local PNG
 stills, with balanced overall AB/BA ordering. Each observation runs in a fresh process and marker-owned profile.
+Supports sharding by -RowCounts (keeping matched AB/BA baseline+candidate pairs on the
+same runner per row count) and final aggregation via -AggregateFrom producing the exact
+same comparison.json schema.
 Default 15-second samples are short CI diagnostics. Set SampleSeconds 300 for
 five-minute synthetic samples; neither protocol measures gameplay or normal
 app idle, capture, video playback, audio, Narrator, external drag or per-monitor DPI.
 #>
+[CmdletBinding(DefaultParameterSetName='Run')]
 param(
-    [Parameter(Mandatory=$true)][string]$BaselineCheckout,
-    [Parameter(Mandatory=$true)][string]$CandidateCheckout,
+    [Parameter(Mandatory=$true, ParameterSetName='Run')][string]$BaselineCheckout,
+    [Parameter(Mandatory=$true, ParameterSetName='Run')][string]$CandidateCheckout,
+    [Parameter(Mandatory=$true, ParameterSetName='Aggregate')][string]$AggregateFrom,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
-    [ValidateRange(15,300)][int]$SampleSeconds = 15
+    [ValidateRange(15,300)][int]$SampleSeconds = 15,
+    [Parameter(ParameterSetName='Run')][int[]]$RowCounts = @(0,50,1000,5000)
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
-if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true') {
-    throw 'Use a fresh Windows GitHub Actions runner. No existing Flick profile will be replaced.'
-}
+
 $baselineRevision = '49844256bf5f160b4777d0fa057cd79ddcf27eaf'
-$BaselineCheckout = (Resolve-Path -LiteralPath $BaselineCheckout).Path
-$CandidateCheckout = (Resolve-Path -LiteralPath $CandidateCheckout).Path
-$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
-if ($BaselineCheckout -eq $CandidateCheckout) { throw 'Baseline and candidate need separate checkouts.' }
-if (Test-Path -LiteralPath $OutputDirectory) { throw 'Choose a fresh output directory; earlier evidence is preserved.' }
-New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
-$actualBaseline = (& git -C $BaselineCheckout rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $actualBaseline -ne $baselineRevision) { throw 'Baseline checkout does not match the pinned main revision.' }
-$candidateRevision = (& git -C $CandidateCheckout rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0) { throw 'Could not resolve candidate revision.' }
-foreach ($checkout in @($BaselineCheckout,$CandidateCheckout)) {
-    $dirty = @(& git -C $checkout status --porcelain --untracked-files=normal)
-    if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw "Use a clean checkout for exact-revision evidence: $checkout" }
-}
-$harnessSource = Join-Path $CandidateCheckout 'tools/Flick.UiBenchmark'
-$baselineHarness = Join-Path $BaselineCheckout 'tools/Flick.UiBenchmark'
-if (Test-Path -LiteralPath $baselineHarness) { throw 'Use a fresh baseline checkout without an existing benchmark harness.' }
-New-Item -ItemType Directory -Path $baselineHarness | Out-Null
-$harnessFiles = @(Get-ChildItem -LiteralPath $harnessSource -File -Recurse |
-    Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' } | Sort-Object FullName | ForEach-Object {
-    $relative = [IO.Path]::GetRelativePath($harnessSource, $_.FullName)
-    $destination = Join-Path $baselineHarness $relative
-    New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
-    Copy-Item -LiteralPath $_.FullName -Destination $destination
-    $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
-    $copiedDigest = (Get-FileHash -LiteralPath (Join-Path $baselineHarness $relative) -Algorithm SHA256).Hash
-    if ($digest -ne $copiedDigest) { throw "Harness source differs after copying: $relative" }
-    [pscustomobject]@{ path=$relative; sha256=$digest }
-})
-$counts = @(0,50,1000,5000)
-$sequence = @()
-for ($repetition = 1; $repetition -le 3; $repetition++) {
-    for ($dataset = 0; $dataset -lt $counts.Count; $dataset++) {
-        # Three is odd: per-dataset first-position counts cannot match exactly.
-        # Reversing adjacent datasets balances total AB/BA exposure 6:6.
-        $order = if (($repetition + $dataset) % 2 -eq 0) { @('candidate','baseline') } else { @('baseline','candidate') }
-        foreach ($variant in $order) {
-            $sequence += [pscustomobject]@{
-                ordinal=$sequence.Count+1; repetition=$repetition; rowCount=$counts[$dataset]; variant=$variant
-                revision=$(if ($variant -eq 'baseline') { $baselineRevision } else { $candidateRevision })
-                file=('rep{0}-rows{1}-{2}.json' -f $repetition,$counts[$dataset],$variant)
+$allCounts = @(0,50,1000,5000)
+
+function Get-Sequence([int[]]$SelectedCounts, [string]$BaseRev, [string]$CandRev) {
+    $seq = @()
+    for ($repetition = 1; $repetition -le 3; $repetition++) {
+        foreach ($count in $SelectedCounts) {
+            $datasetIndex = [Array]::IndexOf($allCounts, $count)
+            # Three is odd: per-dataset first-position counts cannot match exactly.
+            # Reversing adjacent datasets balances total AB/BA exposure 6:6 across all four datasets.
+            $order = if (($repetition + $datasetIndex) % 2 -eq 0) { @('candidate','baseline') } else { @('baseline','candidate') }
+            foreach ($variant in $order) {
+                $seq += [pscustomobject]@{
+                    ordinal=$seq.Count+1; repetition=$repetition; rowCount=$count; variant=$variant
+                    revision=$(if ($variant -eq 'baseline') { $BaseRev } else { $CandRev })
+                    file=('rep{0}-rows{1}-{2}.json' -f $repetition,$count,$variant)
+                }
             }
         }
     }
+    return ,$seq
 }
-$manifest = [pscustomobject]@{
-    schemaVersion=1; baselineRevision=$baselineRevision; candidateRevision=$candidateRevision
-    sampleSeconds=$SampleSeconds; repetitions=3; counts=$counts; sequence=$sequence; harnessFiles=$harnessFiles
-    evidenceClass=$(if ($SampleSeconds -lt 300) { 'synthetic-short-CI-diagnostic' } else { 'synthetic-five-minute-protocol' })
-    runner=$env:RUNNER_NAME; startedUtc=[DateTimeOffset]::UtcNow.ToString('o')
-    order='12 matched pairs; 6 baseline-first and 6 candidate-first overall; odd per-dataset repetitions leave 2:1 first-position exposure'
-    quantiles='Nearest-rank empirical quantiles, pooled raw observations within each dataset; no confidence interval or independence claim'
-    notes='Same runner and harness sources; fresh processes and marker-owned profiles; real synthetic PNG still decoding; no normal-app polling, capture, gameplay, video playback, audio, global hotkeys, registry operations or performance certification. Startup/font/OS cache effects and runner noise remain possible. Memory delta over 10 MiB is an investigation flag, not an automatic performance failure.'
-}
-$manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
-$buildRoot = Join-Path $env:RUNNER_TEMP ('Flick-UiBenchmark-build-' + [Guid]::NewGuid().ToString('N'))
-$checkouts = @{ baseline=$BaselineCheckout; candidate=$CandidateCheckout }
-$executables = @{}
 
 function Get-Quantile([double[]]$Values, [double]$Probability) {
     if ($Values.Count -eq 0) { return $null }
@@ -162,14 +129,16 @@ function Write-Comparison([string]$Status, [string]$Failure = '') {
             metrics=$observations
         }
     }
-    [pscustomobject]@{
+    $result = [pscustomobject]@{
         schemaVersion=1; status=$Status; failure=$Failure; evidenceClass=$manifest.evidenceClass
         baselineRevision=$baselineRevision; candidateRevision=$candidateRevision
         completedRuns=$runs.Count; expectedRuns=$sequence.Count; comparisons=$comparisons; investigations=$investigations
         evidenceReadErrors=$evidenceReadErrors
         interpretation='Descriptive same-runner synthetic comparison. Pooled samples are correlated; this is not statistical significance, normal app idle, gameplay FPS or hardware acceptance. Baseline/candidate raw files and run order are retained.'
-    } | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'comparison.json') -Encoding utf8
+    }
+    $result | ConvertTo-Json -Depth 15 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'comparison.json') -Encoding utf8
     foreach ($note in $investigations) { Write-Warning $note }
+    return $result
 }
 
 function Save-ChildStream([object]$ReadTask, [string]$Path) {
@@ -180,6 +149,183 @@ function Save-ChildStream([object]$ReadTask, [string]$Path) {
     }
     catch { $_.Exception.ToString() | Set-Content -LiteralPath $Path -Encoding utf8 }
 }
+
+if ($PSCmdlet.ParameterSetName -eq 'Aggregate') {
+    if ($env:GITHUB_ACTIONS -cne 'true') {
+        throw 'Aggregate synthetic WPF benchmark shards inside GitHub Actions.'
+    }
+    $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+    if (Test-Path -LiteralPath $OutputDirectory) { throw 'Choose a fresh output directory; earlier evidence is preserved.' }
+    New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
+
+    $counts = $allCounts
+    $candidateRevision = ''
+    $referenceHarnessFiles = @()
+    $referenceHarnessJson = ''
+    $shardRunners = [ordered]@{}
+    $coveredCounts = [System.Collections.Generic.HashSet[int]]::new()
+    $shardErrors = @()
+
+    if (Test-Path -LiteralPath $AggregateFrom) {
+        $AggregateFrom = (Resolve-Path -LiteralPath $AggregateFrom).Path
+        $shardManifestPaths = @(Get-ChildItem -LiteralPath $AggregateFrom -Filter 'manifest.json' -File -Recurse | Sort-Object FullName)
+    }
+    else {
+        $shardManifestPaths = @()
+        $shardErrors += "Shard directory not found: $AggregateFrom"
+    }
+    foreach ($manifestFile in $shardManifestPaths) {
+        $shardDir = $manifestFile.DirectoryName
+        $shardManifest = Get-Content -LiteralPath $manifestFile.FullName -Raw | ConvertFrom-Json
+        if ($shardManifest.baselineRevision -cne $baselineRevision) {
+            $shardErrors += "Shard baselineRevision mismatch in $($manifestFile.FullName)"
+        }
+        if ([int]$shardManifest.sampleSeconds -ne $SampleSeconds) {
+            $shardErrors += "Shard sampleSeconds ($($shardManifest.sampleSeconds)) != expected ($SampleSeconds) in $($manifestFile.FullName)"
+        }
+        if (-not $candidateRevision) {
+            $candidateRevision = [string]$shardManifest.candidateRevision
+            $referenceHarnessFiles = @($shardManifest.harnessFiles)
+            $referenceHarnessJson = ($referenceHarnessFiles | ConvertTo-Json -Depth 8 -Compress)
+        }
+        else {
+            if ([string]$shardManifest.candidateRevision -cne $candidateRevision) {
+                $shardErrors += "Shard candidateRevision mismatch in $($manifestFile.FullName)"
+            }
+            $shardHarnessJson = (@($shardManifest.harnessFiles) | ConvertTo-Json -Depth 8 -Compress)
+            if ($shardHarnessJson -cne $referenceHarnessJson) {
+                $shardErrors += "Shard harnessFiles digest mismatch in $($manifestFile.FullName)"
+            }
+        }
+        $shardCounts = @($shardManifest.counts | ForEach-Object { [int]$_ })
+        $shardLabel = ($shardCounts -join '-')
+        $duplicateShard = $false
+        foreach ($c in $shardCounts) {
+            if ($allCounts -notcontains $c) {
+                $shardErrors += "Unexpected shard rowCount $c in $($manifestFile.FullName)"
+            }
+            elseif (!$coveredCounts.Add($c)) {
+                $shardErrors += "Duplicate shard coverage for rowCount $c"
+                $duplicateShard = $true
+            }
+            else {
+                $shardRunners["rows$c"] = [string]$shardManifest.runner
+            }
+        }
+        $shardComparisonPath = Join-Path $shardDir 'comparison.json'
+        if (Test-Path -LiteralPath $shardComparisonPath -PathType Leaf) {
+            $shardComparison = Get-Content -LiteralPath $shardComparisonPath -Raw | ConvertFrom-Json
+            if ($shardComparison.status -cne 'completed') {
+                $shardErrors += "Shard rows=$shardLabel incomplete: $($shardComparison.failure)"
+            }
+        }
+        else {
+            $shardErrors += "Shard rows=$shardLabel missing comparison.json"
+        }
+        if (-not $duplicateShard) {
+            Copy-Item -LiteralPath $manifestFile.FullName -Destination (Join-Path $OutputDirectory "manifest-rows$shardLabel.json")
+            foreach ($logName in @('build-baseline.log', 'build-candidate.log')) {
+                $logPath = Join-Path $shardDir $logName
+                if (Test-Path -LiteralPath $logPath -PathType Leaf) {
+                    $stem = [IO.Path]::GetFileNameWithoutExtension($logName)
+                    Copy-Item -LiteralPath $logPath -Destination (Join-Path $OutputDirectory "$stem-rows$shardLabel.log")
+                }
+            }
+        }
+        foreach ($obsFile in @(Get-ChildItem -LiteralPath $shardDir -Filter 'rep*-rows*-*' -File | Sort-Object Name)) {
+            $dest = Join-Path $OutputDirectory $obsFile.Name
+            if (Test-Path -LiteralPath $dest) {
+                $shardErrors += "Duplicate raw observation file across shards: $($obsFile.Name)"
+                continue
+            }
+            Copy-Item -LiteralPath $obsFile.FullName -Destination $dest
+        }
+    }
+
+    $missingCounts = @($allCounts | Where-Object { !$coveredCounts.Contains($_) })
+    if ($missingCounts.Count -gt 0) {
+        $shardErrors += "Missing benchmark shard(s) for row counts: $($missingCounts -join ', ')"
+    }
+
+    $sequence = @(Get-Sequence $counts $baselineRevision $candidateRevision)
+    $runnerSummary = (@($shardRunners.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" })) -join '; '
+    $manifest = [pscustomobject]@{
+        schemaVersion=1; baselineRevision=$baselineRevision; candidateRevision=$candidateRevision
+        sampleSeconds=$SampleSeconds; repetitions=3; counts=$counts; sequence=$sequence; harnessFiles=$referenceHarnessFiles
+        evidenceClass=$(if ($SampleSeconds -lt 300) { 'synthetic-short-CI-diagnostic' } else { 'synthetic-five-minute-protocol' })
+        runner=$runnerSummary; shardRunners=$shardRunners; startedUtc=[DateTimeOffset]::UtcNow.ToString('o')
+        order='12 matched pairs sharded by rowCount (matched AB/BA baseline+candidate pairs on the same runner per rowCount); 6 baseline-first and 6 candidate-first overall; odd per-dataset repetitions leave 2:1 first-position exposure'
+        quantiles='Nearest-rank empirical quantiles, pooled raw observations within each dataset; no confidence interval or independence claim'
+        notes='Same runner and harness sources within each rowCount shard; fresh processes and marker-owned profiles; real synthetic PNG still decoding; no normal-app polling, capture, gameplay, video playback, audio, global hotkeys, registry operations or performance certification. Startup/font/OS cache effects and runner noise remain possible. Memory delta over 10 MiB is an investigation flag, not an automatic performance failure.'
+    }
+    $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
+
+    if ($shardErrors.Count -gt 0) {
+        $failure = $shardErrors -join '; '
+        $null = Write-Comparison 'incomplete' $failure
+        throw "Sharded synthetic WPF diagnostics incomplete: $failure"
+    }
+    $summary = Write-Comparison 'completed'
+    if ($summary.completedRuns -ne $sequence.Count -or @($summary.comparisons).Count -ne $counts.Count) {
+        $failure = "Expected $($sequence.Count) completed runs across $($counts.Count) datasets, found $($summary.completedRuns) runs and $(@($summary.comparisons).Count) comparisons."
+        $null = Write-Comparison 'incomplete' $failure
+        throw $failure
+    }
+    Write-Host 'Aggregated matched synthetic diagnostics completed. Review comparison.json alongside raw runs; physical and normal-app qualification remain separate.'
+    return
+}
+
+if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true') {
+    throw 'Use a fresh Windows GitHub Actions runner. No existing Flick profile will be replaced.'
+}
+$counts = @($RowCounts | Select-Object -Unique)
+if ($counts.Count -eq 0) { throw 'Specify at least one row count from 0, 50, 1000, 5000.' }
+foreach ($count in $counts) {
+    if ($allCounts -notcontains $count) { throw "Unsupported row count: $count. Allowed values: 0, 50, 1000, 5000." }
+}
+$BaselineCheckout = (Resolve-Path -LiteralPath $BaselineCheckout).Path
+$CandidateCheckout = (Resolve-Path -LiteralPath $CandidateCheckout).Path
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+if ($BaselineCheckout -eq $CandidateCheckout) { throw 'Baseline and candidate need separate checkouts.' }
+if (Test-Path -LiteralPath $OutputDirectory) { throw 'Choose a fresh output directory; earlier evidence is preserved.' }
+New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
+$actualBaseline = (& git -C $BaselineCheckout rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0 -or $actualBaseline -ne $baselineRevision) { throw 'Baseline checkout does not match the pinned main revision.' }
+$candidateRevision = (& git -C $CandidateCheckout rev-parse HEAD).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Could not resolve candidate revision.' }
+foreach ($checkout in @($BaselineCheckout,$CandidateCheckout)) {
+    $dirty = @(& git -C $checkout status --porcelain --untracked-files=normal)
+    if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw "Use a clean checkout for exact-revision evidence: $checkout" }
+}
+$harnessSource = Join-Path $CandidateCheckout 'tools/Flick.UiBenchmark'
+$baselineHarness = Join-Path $BaselineCheckout 'tools/Flick.UiBenchmark'
+if (Test-Path -LiteralPath $baselineHarness) { throw 'Use a fresh baseline checkout without an existing benchmark harness.' }
+New-Item -ItemType Directory -Path $baselineHarness | Out-Null
+$harnessFiles = @(Get-ChildItem -LiteralPath $harnessSource -File -Recurse |
+    Where-Object { $_.FullName -notmatch '[\\/](bin|obj)[\\/]' } | Sort-Object FullName | ForEach-Object {
+    $relative = [IO.Path]::GetRelativePath($harnessSource, $_.FullName)
+    $destination = Join-Path $baselineHarness $relative
+    New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($destination)) -Force | Out-Null
+    Copy-Item -LiteralPath $_.FullName -Destination $destination
+    $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+    $copiedDigest = (Get-FileHash -LiteralPath (Join-Path $baselineHarness $relative) -Algorithm SHA256).Hash
+    if ($digest -ne $copiedDigest) { throw "Harness source differs after copying: $relative" }
+    [pscustomobject]@{ path=$relative; sha256=$digest }
+})
+$sequence = @(Get-Sequence $counts $baselineRevision $candidateRevision)
+$manifest = [pscustomobject]@{
+    schemaVersion=1; baselineRevision=$baselineRevision; candidateRevision=$candidateRevision
+    sampleSeconds=$SampleSeconds; repetitions=3; counts=$counts; sequence=$sequence; harnessFiles=$harnessFiles
+    evidenceClass=$(if ($SampleSeconds -lt 300) { 'synthetic-short-CI-diagnostic' } else { 'synthetic-five-minute-protocol' })
+    runner=$env:RUNNER_NAME; startedUtc=[DateTimeOffset]::UtcNow.ToString('o')
+    order='Matched pairs on one runner per shard; 6 baseline-first and 6 candidate-first overall across 0/50/1000/5000; odd per-dataset repetitions leave 2:1 first-position exposure'
+    quantiles='Nearest-rank empirical quantiles, pooled raw observations within each dataset; no confidence interval or independence claim'
+    notes='Same runner and harness sources; fresh processes and marker-owned profiles; real synthetic PNG still decoding; no normal-app polling, capture, gameplay, video playback, audio, global hotkeys, registry operations or performance certification. Startup/font/OS cache effects and runner noise remain possible. Memory delta over 10 MiB is an investigation flag, not an automatic performance failure.'
+}
+$manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'manifest.json') -Encoding utf8
+$buildRoot = Join-Path $env:RUNNER_TEMP ('Flick-UiBenchmark-build-' + [Guid]::NewGuid().ToString('N'))
+$checkouts = @{ baseline=$BaselineCheckout; candidate=$CandidateCheckout }
+$executables = @{}
 
 try {
     foreach ($variant in @('baseline','candidate')) {
@@ -245,10 +391,10 @@ try {
             $process.Dispose()
         }
     }
-    Write-Comparison 'completed'
+    $null = Write-Comparison 'completed'
     Write-Host 'Matched synthetic diagnostics completed. Review comparison.json alongside raw runs; physical and normal-app qualification remain separate.'
 }
 catch {
-    Write-Comparison 'incomplete' $_.Exception.Message
+    $null = Write-Comparison 'incomplete' $_.Exception.Message
     throw
 }

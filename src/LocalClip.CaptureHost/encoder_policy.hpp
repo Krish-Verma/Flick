@@ -445,4 +445,23 @@ inline CaptureReadiness evaluate_capture_readiness(bool target_temporarily_hidde
     return result;
 }
 
+// Caches tick-evaluated window visibility/cloak state so render_exact_window
+// avoids cross-process DwmGetWindowAttribute(DWMWA_CLOAKED) IPC inside OBS's
+// D3D11 render lock, while still failing closed on local hide/minimize.
+struct WindowVisibilityCache {
+    std::atomic<bool> tick_visible{false};
+
+    void update_from_tick(bool visible) noexcept {
+        tick_visible.store(visible, std::memory_order_release);
+    }
+
+    void mark_hidden() noexcept {
+        tick_visible.store(false, std::memory_order_release);
+    }
+
+    bool is_visible_for_render(bool locally_shown) const noexcept {
+        return locally_shown && tick_visible.load(std::memory_order_acquire);
+    }
+};
+
 } // namespace flick::capture

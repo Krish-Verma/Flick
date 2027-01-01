@@ -384,6 +384,17 @@ public partial class ShelfView : UserControl
         }
     }
 
+    private void CardMenu_Closed(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ContextMenu menu) return;
+        // Release PlacementTarget after any MenuItem.Click dispatched for this close completes,
+        // so the shared ContextMenu never pins a scrolled-away ClipCard.
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            if (!menu.IsOpen) menu.PlacementTarget = null;
+        }));
+    }
+
     private void CardOpen_Click(object sender, RoutedEventArgs e)
     {
         if (MenuItemOwner(sender) is { } item) { _shelf?.SelectOnly(item); OpenRequested?.Invoke(item, ShelfOpenTarget.Editor); }

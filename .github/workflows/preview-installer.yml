@@ -103,6 +103,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.402'
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'global.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -118,9 +125,27 @@ jobs:
           $programFiles = [Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFilesX86)
           $iscc = Join-Path $programFiles 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) { throw "ISCC.exe missing after pinned installation" }
+      - name: Restore cached OBS and FFmpeg runtime assets (re-verified below)
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tools/ffmpeg
+            tools/obs/runtime
+            dist/obs-upstream-*.zip
+          key: flick-deps-${{ runner.os }}-${{ hashFiles('dependencies.lock.json') }}
       - name: Download and SHA-256 verify OBS and FFmpeg runtime assets
         shell: pwsh
         run: ./scripts/setup_tools.ps1
+      - name: Save verified OBS and FFmpeg runtime assets cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tools/ffmpeg
+            tools/obs/runtime
+            dist/obs-upstream-*.zip
+          key: flick-deps-${{ runner.os }}-${{ hashFiles('dependencies.lock.json') }}
       - name: Build native capture host in qualified MSYS2 environment
         shell: msys2 {0}
         run: |

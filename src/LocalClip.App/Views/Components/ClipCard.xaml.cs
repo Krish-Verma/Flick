@@ -11,7 +11,6 @@ using LocalClip.App.Services;
 using LocalClip.App.ViewModels;
 using LocalClip.App.Views;
 using LocalClip.Core.Rules;
-using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
 using Colors = System.Windows.Media.Colors;
@@ -27,13 +26,55 @@ namespace LocalClip.App.Views.Components;
 /// </summary>
 public partial class ClipCard : UserControl
 {
+    public static BooleanToVisibilityConverter BoolToVis { get; } = new();
+    public static SolidColorBrush BadgeFill { get; } = CreateFrozenBadgeFill();
+    public static LinearGradientBrush PrepareOverlayMask { get; } = CreateFrozenPrepareOverlayMask();
+
+    private static Style? s_iconStyle;
+    private static Style? s_iconSolidStyle;
+
     private ShelfCardItem? _item;
+    private bool _itemSubscribed;
     private ShelfView? _owner;
     private ImageBrush? _scrubBrush;
     private int _hoverGeneration;
     private int _stillGeneration;
+    private string? _inFlightThumbnailPath;
+    private string? _verifiedThumbnailPath;
     private int _lastFrame = -1;
+    private bool _lastStarVisible;
+    private bool _lastFavorite;
+    private bool _lastPreparing;
+    private bool _lastHasReady;
+    private bool _lastHovered;
+    private bool _lastSelected;
     private readonly RectangleGeometry _clip = new() { RadiusX = 12, RadiusY = 12 };
+
+    private static SolidColorBrush CreateFrozenBadgeFill()
+    {
+        var color = System.Windows.Application.Current?.TryFindResource("Flick.Color.Canvas") is Color canvas
+            ? canvas
+            : Color.FromRgb(0x0D, 0x0A, 0x14);
+        var brush = new SolidColorBrush(color) { Opacity = 0.78 };
+        brush.Freeze();
+        return brush;
+    }
+
+    private static LinearGradientBrush CreateFrozenPrepareOverlayMask()
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(0, 1),
+            GradientStops =
+            {
+                new GradientStop(Colors.Transparent, 0),
+                new GradientStop(Colors.Black, 0.7)
+            }
+        };
+        brush.Freeze();
+        return brush;
+    }
 
     public ClipCard()
     {
@@ -51,6 +92,8 @@ public partial class ClipCard : UserControl
             {
                 EndScrub();
                 _stillGeneration++;
+                _inFlightThumbnailPath = null;
+                _verifiedThumbnailPath = null;
                 StillSurface.Fill = null;
                 StillSurface.Visibility = Visibility.Collapsed;
             }
@@ -79,9 +122,25 @@ public partial class ClipCard : UserControl
         return null;
     }
 
+    private void AttachItem()
+    {
+        if (_item == null || _itemSubscribed) return;
+        _item.PropertyChanged += ItemChanged;
+        _itemSubscribed = true;
+    }
+
+    private void DetachItem()
+    {
+        if (_item == null || !_itemSubscribed) return;
+        _item.PropertyChanged -= ItemChanged;
+        _itemSubscribed = false;
+    }
+
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         _owner = FindOwner(this);
+        AttachItem();
+        UpdateChrome();
         Realized();
     }
 
@@ -92,27 +151,34 @@ public partial class ClipCard : UserControl
     /// </summary>
     private void Realized()
     {
-        if (_item == null || !IsLoaded) return;
+        if (_item == null || !IsLoaded || !IsVisible) return;
         _item.Shelf.Sprites.Request(_item.Clip);
         LoadStillIfNeeded();
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        // Detach from ShelfCardItem so scrolled-away cards are never pinned in memory by ShelfViewModel._items.
+        DetachItem();
+        _owner = null;
         EndScrub();
         _stillGeneration++;
+        _inFlightThumbnailPath = null;
+        _verifiedThumbnailPath = null;
         StillSurface.Fill = null;
         StillSurface.Visibility = Visibility.Collapsed;
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
-        if (_item != null) _item.PropertyChanged -= ItemChanged;
+        DetachItem();
         _item = e.NewValue as ShelfCardItem;
-        if (_item != null) _item.PropertyChanged += ItemChanged;
+        AttachItem();
         // A recycled card must never show the previous clip's frames.
         EndScrub();
         _stillGeneration++;
+        _inFlightThumbnailPath = null;
+        _verifiedThumbnailPath = null;
         StillSurface.Fill = null;
         StillSurface.Visibility = Visibility.Collapsed;
         UpdateChrome();
@@ -121,12 +187,26 @@ public partial class ClipCard : UserControl
 
     private void ItemChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(ShelfCardItem.ThumbnailPath)) LoadStillIfNeeded();
-        if (e.PropertyName is nameof(ShelfCardItem.PreviewsRevision)) Realized();
+        if (e.PropertyName is nameof(ShelfCardItem.ThumbnailPath))
+        {
+            _inFlightThumbnailPath = null;
+            _verifiedThumbnailPath = null;
+            LoadStillIfNeeded(forceReload: true);
+        }
+        if (e.PropertyName is nameof(ShelfCardItem.PreviewsRevision))
+        {
+            _inFlightThumbnailPath = null;
+            _verifiedThumbnailPath = null;
+            Realized();
+        }
         if (e.PropertyName is nameof(ShelfCardItem.SpriteRevision))
         {
-            // The strip just landed: show it as the still, and start scrubbing if the pointer is here.
-            LoadStillIfNeeded();
+            // The strip just landed: show it as the still if no thumbnail exists, and start scrubbing if the pointer is here.
+            if (string.IsNullOrWhiteSpace(_item?.ThumbnailPath) ||
+                !string.Equals(_verifiedThumbnailPath, _item.ThumbnailPath, StringComparison.Ordinal))
+            {
+                LoadStillIfNeeded(forceReload: true);
+            }
             if (ThumbHost.IsMouseOver && _scrubBrush == null) ThumbHost_MouseEnter(ThumbHost, null);
         }
         if (e.PropertyName is nameof(ShelfCardItem.IsFavorite) or nameof(ShelfCardItem.IsPreparing) or nameof(ShelfCardItem.HasReady)
@@ -134,23 +214,72 @@ public partial class ClipCard : UserControl
             UpdateChrome();
     }
 
+    private Style? GetIconStyle(bool solid)
+    {
+        if (solid)
+        {
+            if (s_iconSolidStyle == null && TryFindResource("Flick.Icon.Solid") is Style found)
+                s_iconSolidStyle = found;
+            return s_iconSolidStyle;
+        }
+        if (s_iconStyle == null && TryFindResource("Flick.Icon") is Style foundNormal)
+            s_iconStyle = foundNormal;
+        return s_iconStyle;
+    }
+
     private void UpdateChrome()
     {
         bool hovered = IsMouseOver;
         bool favorite = _item?.IsFavorite == true;
         bool preparing = _item?.IsPreparing == true;
-        BtnStar.Visibility = favorite || hovered || IsKeyboardFocusWithin ? Visibility.Visible : Visibility.Collapsed;
-        StarIcon.Style = (Style)FindResource(favorite ? "Flick.Icon.Solid" : "Flick.Icon");
-        StarIcon.Foreground = (Brush)FindResource(favorite ? "Flick.Brush.Warning" : "Flick.Brush.Text1");
-        BtnStar.ToolTip = favorite ? "Remove from favorites" : "Favorite";
-        System.Windows.Automation.AutomationProperties.SetName(BtnStar, favorite ? "Remove from favorites" : "Favorite");
-        PrepareOverlay.Visibility = preparing ? Visibility.Visible : Visibility.Collapsed;
-        ReadyChip.Visibility = _item?.HasReady == true ? Visibility.Visible : Visibility.Collapsed;
-        DurationBadge.Visibility = preparing ? Visibility.Collapsed : Visibility.Visible;
-        ThumbStroke.BorderBrush = (Brush)FindResource(hovered ? "Flick.Brush.StrokeHover" : "Flick.Brush.Stroke");
+        bool hasReady = _item?.HasReady == true;
         bool selected = _item?.IsSelected == true;
-        SelectionChrome.Background = selected ? (Brush)FindResource("Flick.Brush.Hover") : Brushes.Transparent;
-        SelectionChrome.BorderBrush = selected ? (Brush)FindResource("Flick.Brush.BorderStrong") : Brushes.Transparent;
+        bool starVisible = favorite || hovered || IsKeyboardFocusWithin;
+
+        if (starVisible != _lastStarVisible)
+        {
+            _lastStarVisible = starVisible;
+            BtnStar.Visibility = starVisible ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (favorite != _lastFavorite)
+        {
+            _lastFavorite = favorite;
+            if (GetIconStyle(favorite) is { } iconStyle) StarIcon.Style = iconStyle;
+            StarIcon.SetResourceReference(Control.ForegroundProperty, favorite ? "Flick.Brush.Warning" : "Flick.Brush.Text1");
+            string starLabel = favorite ? "Remove from favorites" : "Favorite";
+            BtnStar.ToolTip = starLabel;
+            System.Windows.Automation.AutomationProperties.SetName(BtnStar, starLabel);
+        }
+        if (preparing != _lastPreparing)
+        {
+            _lastPreparing = preparing;
+            PrepareOverlay.Visibility = preparing ? Visibility.Visible : Visibility.Collapsed;
+            DurationBadge.Visibility = preparing ? Visibility.Collapsed : Visibility.Visible;
+        }
+        if (hasReady != _lastHasReady)
+        {
+            _lastHasReady = hasReady;
+            ReadyChip.Visibility = hasReady ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (hovered != _lastHovered)
+        {
+            _lastHovered = hovered;
+            ThumbStroke.SetResourceReference(Border.BorderBrushProperty, hovered ? "Flick.Brush.StrokeHover" : "Flick.Brush.Stroke");
+        }
+        if (selected != _lastSelected)
+        {
+            _lastSelected = selected;
+            if (selected)
+            {
+                SelectionChrome.SetResourceReference(Border.BackgroundProperty, "Flick.Brush.Hover");
+                SelectionChrome.SetResourceReference(Border.BorderBrushProperty, "Flick.Brush.BorderStrong");
+            }
+            else
+            {
+                SelectionChrome.Background = Brushes.Transparent;
+                SelectionChrome.BorderBrush = Brushes.Transparent;
+            }
+        }
     }
 
     private void ThumbHost_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -166,10 +295,16 @@ public partial class ClipCard : UserControl
 
     // ---- Still from the sprite strip when a clip has no thumbnail (imported libraries) ----
 
-    private async void LoadStillIfNeeded()
+    private async void LoadStillIfNeeded(bool forceReload = false)
     {
-        if (_item == null) { StillSurface.Visibility = Visibility.Collapsed; return; }
-        int generation = ++_stillGeneration;
+        if (_item == null)
+        {
+            _inFlightThumbnailPath = null;
+            _verifiedThumbnailPath = null;
+            StillSurface.Fill = null;
+            StillSurface.Visibility = Visibility.Collapsed;
+            return;
+        }
         var item = _item;
         // A ThumbnailPath whose file is gone counts as no thumbnail: fall back to the sprite's
         // middle frame, then the placeholder. The file check runs off the UI thread (spec 6.4).
@@ -177,22 +312,64 @@ public partial class ClipCard : UserControl
         bool hasThumbnail = false;
         if (!string.IsNullOrWhiteSpace(thumbnail))
         {
+            if (!forceReload)
+            {
+                if (string.Equals(_verifiedThumbnailPath, thumbnail, StringComparison.Ordinal))
+                {
+                    StillSurface.Fill = null;
+                    StillSurface.Visibility = Visibility.Collapsed;
+                    return;
+                }
+                if (Thumb.Source != null && string.Equals(AsyncThumbnail.GetPath(Thumb), thumbnail, StringComparison.Ordinal))
+                {
+                    _verifiedThumbnailPath = thumbnail;
+                    _inFlightThumbnailPath = null;
+                    StillSurface.Fill = null;
+                    StillSurface.Visibility = Visibility.Collapsed;
+                    return;
+                }
+                if (string.Equals(_inFlightThumbnailPath, thumbnail, StringComparison.Ordinal))
+                    return;
+            }
+            int generation = ++_stillGeneration;
+            _inFlightThumbnailPath = thumbnail;
             try { hasThumbnail = await Task.Run(() => File.Exists(thumbnail)); }
             catch { hasThumbnail = false; }
             await UiThread.Of(this);
             if (generation != _stillGeneration || !ReferenceEquals(item, _item)) return;
-        }
-        if (hasThumbnail)
-        {
-            StillSurface.Visibility = Visibility.Collapsed;
+            _inFlightThumbnailPath = null;
+            if (hasThumbnail)
+            {
+                _verifiedThumbnailPath = thumbnail;
+                StillSurface.Fill = null;
+                StillSurface.Visibility = Visibility.Collapsed;
+                return;
+            }
+            _verifiedThumbnailPath = null;
+            BitmapSource? stripAfterCheck;
+            try { stripAfterCheck = await item.Shelf.Sprites.GetAsync(item.Clip); }
+            catch { return; }
+            await UiThread.Of(this);
+            if (stripAfterCheck == null || generation != _stillGeneration || !ReferenceEquals(item, _item)) return;
+            var stillBrush = FrameBrush(stripAfterCheck, SpriteStrip.FrameCount / 2);
+            stillBrush.Freeze();
+            StillSurface.Fill = stillBrush;
+            StillSurface.Visibility = Visibility.Visible;
             return;
         }
+        _inFlightThumbnailPath = null;
+        _verifiedThumbnailPath = null;
+        if (!forceReload && StillSurface.Visibility == Visibility.Visible && StillSurface.Fill != null)
+            return;
+        int fallbackGeneration = ++_stillGeneration;
         BitmapSource? strip;
         try { strip = await item.Shelf.Sprites.GetAsync(item.Clip); }
         catch { return; }
         await UiThread.Of(this);
-        if (strip == null || generation != _stillGeneration || !ReferenceEquals(item, _item)) return;
-        StillSurface.Fill = FrameBrush(strip, SpriteStrip.FrameCount / 2);
+        if (strip == null || fallbackGeneration != _stillGeneration || !ReferenceEquals(item, _item)) return;
+        var brush = FrameBrush(strip, SpriteStrip.FrameCount / 2);
+        brush.Freeze();
+        StillSurface.Fill = brush;
         StillSurface.Visibility = Visibility.Visible;
     }
 

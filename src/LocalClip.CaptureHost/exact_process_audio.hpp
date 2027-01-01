@@ -21,6 +21,7 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+#include "audio_policy.hpp"
 #include "obs.h"
 
 #ifndef AUDCLNT_S_BUFFER_EMPTY
@@ -41,14 +42,16 @@ inline std::wstring wide(const std::string &text) {
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), result.data(), count)) return {};
     return result;
 }
-inline bool process_matches(HANDLE process, uint64_t birth, const std::wstring &path, bool has_synchronize = true) {
+inline bool process_handle_alive(HANDLE process, bool has_synchronize = true) {
     if (!process) return false;
     if (has_synchronize) {
-        if (WaitForSingleObject(process, 0) != WAIT_TIMEOUT) return false;
-    } else {
-        DWORD exit_code = 0;
-        if (GetExitCodeProcess(process, &exit_code) == FALSE || exit_code != STILL_ACTIVE) return false;
+        return WaitForSingleObject(process, 0) == WAIT_TIMEOUT;
     }
+    DWORD exit_code = 0;
+    return GetExitCodeProcess(process, &exit_code) != FALSE && exit_code == STILL_ACTIVE;
+}
+inline bool process_matches(HANDLE process, uint64_t birth, const std::wstring &path, bool has_synchronize = true) {
+    if (!process_handle_alive(process, has_synchronize)) return false;
     FILETIME created{}, exited{}, kernel{}, user{};
     wchar_t image[32768]; DWORD size = 32768;
     if (!GetProcessTimes(process, &created, &exited, &kernel, &user) || !QueryFullProcessImageNameW(process, 0, image, &size)) return false;
@@ -112,24 +115,28 @@ class ProcessSource {
     HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE process = nullptr;
     bool has_synchronize = true;
+    BoundProcessGuard process_guard;
     std::thread worker;
     DWORD pid;
-    uint64_t birth;
-    std::wstring path;
     static bool is_transient_invalidation(HRESULT hr) {
         return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_RESOURCES_INVALIDATED;
     }
 public:
     std::atomic<bool> attached{false}, failed{false}, signal{false};
     ProcessSource(obs_source_t *source_, DWORD pid_, uint64_t birth_, std::wstring path_)
-        : source(source_), pid(pid_), birth(birth_), path(std::move(path_)) {
+        : source(source_), pid(pid_) {
         has_synchronize = true;
         process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, pid);
         if (!process && GetLastError() == ERROR_ACCESS_DENIED) {
             has_synchronize = false;
             process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
         }
-        if (!stop || !ready || !process_matches(process, birth, path, has_synchronize)) { failed = true; return; }
+        // Verify creation time and image path ONCE when binding the immutable kernel
+        // process handle. While held open, the OS cannot recycle the PID or mutate
+        // process identity, so the 10 ms WASAPI loop only checks handle liveness.
+        if (!stop || !ready || !process_guard.bind_once([&] {
+                return process_matches(process, birth_, path_, has_synchronize);
+            })) { failed = true; return; }
         worker = std::thread([this] { run(); });
         if (WaitForSingleObject(ready, 10000) != WAIT_OBJECT_0) { failed = true; SetEvent(stop); }
     }
@@ -169,8 +176,14 @@ private:
                     if (completion) { completion->Release(); completion = nullptr; }
                 };
 
+                auto process_still_alive = [&] {
+                    return process_guard.is_alive_fast([&] {
+                        return process_handle_alive(process, has_synchronize);
+                    });
+                };
+
                 do {
-                    if (!completion->done || !process_matches(process, birth, path, has_synchronize)) break;
+                    if (!completion->done || !process_still_alive()) break;
                     ResetEvent(samples);
                     ActivationParameters parameters{};
                     parameters.type = 1; // AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK
@@ -186,8 +199,8 @@ private:
                     HANDLE waits[] = {stop, completion->done};
                     if (WaitForMultipleObjects(2, waits, FALSE, 8000) != WAIT_OBJECT_0 + 1) break;
                     client = completion->take();
-                    if (!client || !process_matches(process, birth, path, has_synchronize)) {
-                        should_retry = recovering && process_matches(process, birth, path, has_synchronize);
+                    if (!client || !process_still_alive()) {
+                        should_retry = recovering && process_still_alive();
                         break;
                     }
                     WAVEFORMATEXTENSIBLE format{};
@@ -233,7 +246,7 @@ private:
 
                     HANDLE events[] = {stop, samples};
                     while (WaitForMultipleObjects(2, events, FALSE, 250) != WAIT_OBJECT_0) {
-                        if (!process_matches(process, birth, path, has_synchronize)) break;
+                        if (!process_still_alive()) break;
                         UINT32 packet = 0;
                         HRESULT packet_result = capture->GetNextPacketSize(&packet);
                         if (packet_result == AUDCLNT_S_BUFFER_EMPTY) continue;
@@ -280,7 +293,7 @@ private:
                 release_session();
 
                 if (!should_retry || invalidation_retries >= kMaxInvalidationRetries) break;
-                if (WaitForSingleObject(stop, 0) == WAIT_OBJECT_0 || !process_matches(process, birth, path, has_synchronize)) break;
+                if (WaitForSingleObject(stop, 0) == WAIT_OBJECT_0 || !process_still_alive()) break;
                 ++invalidation_retries;
                 recovering = true;
                 if (WaitForSingleObject(stop, 150) == WAIT_OBJECT_0) break;
