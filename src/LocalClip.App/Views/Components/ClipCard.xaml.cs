@@ -173,7 +173,8 @@ public partial class ClipCard : UserControl
     {
         DetachItem();
         _item = e.NewValue as ShelfCardItem;
-        AttachItem();
+        // Only subscribe while loaded so containers dropped before Loaded never stay pinned by ShelfViewModel._items.
+        if (IsLoaded) AttachItem();
         // A recycled card must never show the previous clip's frames.
         EndScrub();
         _stillGeneration++;
@@ -183,6 +184,14 @@ public partial class ClipCard : UserControl
         StillSurface.Visibility = Visibility.Collapsed;
         UpdateChrome();
         Realized();
+    }
+
+    protected override System.Windows.Size MeasureOverride(System.Windows.Size constraint)
+    {
+        // Offscreen snapshot harnesses (Flick.UiRender) measure and rasterize without firing
+        // Loaded, so sync chrome from _item before measuring when detached from a live Window.
+        if (!IsLoaded && _item != null) UpdateChrome();
+        return base.MeasureOverride(constraint);
     }
 
     private void ItemChanged(object? sender, PropertyChangedEventArgs e)

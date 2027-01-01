@@ -44,7 +44,7 @@ function Get-Sequence([int[]]$SelectedCounts, [string]$BaseRev, [string]$CandRev
             }
         }
     }
-    return ,$seq
+    return $seq
 }
 
 function Get-Quantile([double[]]$Values, [double]$Probability) {

@@ -303,6 +303,10 @@ inline void render_exact_window(void *data, gs_effect_t *) {
         return;
     }
     const bool force_reinit = source->reinit_required.exchange(false, std::memory_order_acq_rel);
+    // Accepted <1-frame cloak trade-off: DwmGetWindowAttribute(DWMWA_CLOAKED) is sampled
+    // in tick_exact_window and cached here so render_exact_window avoids cross-process DWM
+    // IPC inside OBS's D3D11 render lock. Fast local minimize/hide (bound_window_shown) is
+    // still checked at render time, and PR #79 replay-expiry/pause invariants remain intact.
     if (!source->visibility_cache.is_visible_for_render(bound_window_shown(source)) || force_reinit) {
         if (source->capture || source->loss_registered) {
             release_capture_graphics(source);
