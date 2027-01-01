@@ -32,4 +32,22 @@ inline bool process_identity_valid(uint32_t pid, uint64_t birth, const std::stri
     return pid != 0 && birth != 0 && !path.empty() && path.size() <= 32768;
 }
 inline bool distinct_processes(uint32_t game, uint32_t voice) { return !game || !voice || game != voice; }
+
+// Verifies an immutable OS process handle's creation time and executable path
+// once when opened/bound, then runs a zero-allocation liveness check on the
+// high-frequency (10 ms / up to 200 Hz) WASAPI loopback capture loop.
+struct BoundProcessGuard {
+    bool identity_verified = false;
+
+    template <typename VerifyIdentityFn>
+    bool bind_once(VerifyIdentityFn &&verify_identity) {
+        identity_verified = static_cast<bool>(verify_identity());
+        return identity_verified;
+    }
+
+    template <typename CheckAliveFn>
+    bool is_alive_fast(CheckAliveFn &&check_alive) const {
+        return identity_verified && static_cast<bool>(check_alive());
+    }
+};
 }

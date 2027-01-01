@@ -44,6 +44,7 @@ struct ExactWindowSource {
     std::atomic<uint64_t> last_usable_frame_ms{0};
     std::atomic<uint64_t> usable_frame_generation{0};
     std::atomic<uint32_t> width{0}, height{0};
+    flick::capture::WindowVisibilityCache visibility_cache;
 };
 inline uint64_t steady_now_ms() {
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -63,12 +64,17 @@ inline bool bound_window_exists(ExactWindowSource *source) {
         pid != source->identity.pid) return false;
     return true;
 }
+inline bool bound_window_shown(ExactWindowSource *source) {
+    return source && IsWindowVisible(source->window) && !IsIconic(source->window);
+}
+inline bool bound_window_cloaked(HWND window) {
+    DWORD cloaked = 0;
+    return SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0;
+}
 inline bool bound_window_visible(ExactWindowSource *source) {
     if (!bound_window_exists(source)) return false;
-    if (!IsWindowVisible(source->window) || IsIconic(source->window)) return false;
-    DWORD cloaked = 0;
-    const bool is_cloaked = SUCCEEDED(DwmGetWindowAttribute(source->window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked != 0;
-    return !is_cloaked;
+    if (!bound_window_shown(source)) return false;
+    return !bound_window_cloaked(source->window);
 }
 inline bool bound_window_alive(ExactWindowSource *source) {
     return bound_window_visible(source);
@@ -91,6 +97,7 @@ inline void release_capture_graphics(ExactWindowSource *source) {
 }
 inline void retire_exact_window(ExactWindowSource *source) {
     source->terminal = true;
+    source->visibility_cache.mark_hidden();
     source->has_usable_video_frame.store(false, std::memory_order_release);
     source->last_usable_frame_ms.store(0, std::memory_order_release);
     source->capture_produced_frame.store(false, std::memory_order_release);
@@ -100,6 +107,7 @@ inline void retire_exact_window(ExactWindowSource *source) {
 }
 inline void retire_exact_window_from_tick(ExactWindowSource *source) {
     source->terminal = true;
+    source->visibility_cache.mark_hidden();
     source->has_usable_video_frame.store(false, std::memory_order_release);
     source->last_usable_frame_ms.store(0, std::memory_order_release);
     source->capture_produced_frame.store(false, std::memory_order_release);
@@ -155,6 +163,7 @@ inline void *create_exact_window(obs_data_t *settings, obs_source_t *obs_source)
         if (source->process) CloseHandle(source->process);
         delete source; return nullptr;
     }
+    source->visibility_cache.update_from_tick(true);
     if (obs_source) {
         if (proc_handler_t *ph = obs_source_get_proc_handler(obs_source)) {
             proc_handler_add(ph, "void get_window_status(out bool terminal, out bool init_failed, out bool has_usable_video_frame, out int last_usable_frame_ms, out int usable_frame_generation, out bool capture_produced_frame)", exact_get_status_proc, source);
@@ -173,7 +182,11 @@ inline void tick_exact_window(void *data, float) {
     // capture and deliver a genuinely new frame, while preserving
     // ever_captured / has_usable_video_frame / last_usable_frame_ms /
     // usable_frame_generation so retained buffer expiry still works.
-    if (!bound_window_visible(source)) {
+    // Evaluate cloak state once here on tick and cache it for render_exact_window
+    // so the D3D11 render lock never performs cross-process DWM IPC.
+    const bool visible = bound_window_shown(source) && !bound_window_cloaked(source->window);
+    source->visibility_cache.update_from_tick(visible);
+    if (!visible) {
         if (source->capture || source->loss_registered) {
             obs_enter_graphics();
             release_capture_graphics(source);
@@ -282,6 +295,7 @@ inline void render_exact_window(void *data, gs_effect_t *) {
     if (!source) return;
     if (!bound_window_exists(source)) {
         source->terminal = true;
+        source->visibility_cache.mark_hidden();
         source->has_usable_video_frame.store(false, std::memory_order_release);
         source->last_usable_frame_ms.store(0, std::memory_order_release);
         source->width = 0; source->height = 0;
@@ -289,7 +303,11 @@ inline void render_exact_window(void *data, gs_effect_t *) {
         return;
     }
     const bool force_reinit = source->reinit_required.exchange(false, std::memory_order_acq_rel);
-    if (!bound_window_visible(source) || force_reinit) {
+    // Accepted <1-frame cloak trade-off: DwmGetWindowAttribute(DWMWA_CLOAKED) is sampled
+    // in tick_exact_window and cached here so render_exact_window avoids cross-process DWM
+    // IPC inside OBS's D3D11 render lock. Fast local minimize/hide (bound_window_shown) is
+    // still checked at render time, and PR #79 replay-expiry/pause invariants remain intact.
+    if (!source->visibility_cache.is_visible_for_render(bound_window_shown(source)) || force_reinit) {
         if (source->capture || source->loss_registered) {
             release_capture_graphics(source);
         }
@@ -333,6 +351,7 @@ inline void render_exact_window(void *data, gs_effect_t *) {
 inline void destroy_exact_window_on_graphics(void *data) {
     auto *source = static_cast<ExactWindowSource *>(data);
     source->terminal = true;
+    source->visibility_cache.mark_hidden();
     source->has_usable_video_frame.store(false, std::memory_order_release);
     source->last_usable_frame_ms.store(0, std::memory_order_release);
     source->width = 0; source->height = 0;

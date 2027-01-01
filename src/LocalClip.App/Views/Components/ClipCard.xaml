@@ -7,30 +7,9 @@
              FocusVisualStyle="{StaticResource Flick.FocusVisual.ClipCard}"
              AutomationProperties.Name="{Binding AccessibleName}">
     <!-- Spec 5.2 shelf card: 16:9 still with hover scrub, duration badge, star, Ready chip
-         and the horizon band as export progress. 1 px strokes, no effects (spec 6.3). -->
-    <UserControl.Resources>
-        <BooleanToVisibilityConverter x:Key="BoolToVis"/>
-        <SolidColorBrush x:Key="BadgeFill" Color="{StaticResource Flick.Color.Canvas}" Opacity="0.78"/>
-        <Style x:Key="StarButton" TargetType="{x:Type Button}">
-            <Setter Property="OverridesDefaultStyle" Value="True"/>
-            <Setter Property="services:FlickHoverFeedback.Enabled" Value="True"/>
-            <Setter Property="Focusable" Value="False"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Foreground" Value="{DynamicResource Flick.Brush.Text1}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="{x:Type Button}">
-                        <Border Background="{StaticResource BadgeFill}" CornerRadius="{StaticResource Flick.Radius.Inner}">
-                            <Grid>
-                                <Border x:Name="PART_FlickHoverSurface" Background="White" Opacity="0" IsHitTestVisible="False" CornerRadius="{StaticResource Flick.Radius.Inner}"/>
-                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Grid>
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-    </UserControl.Resources>
+         and the horizon band as export progress. 1 px strokes, no effects (spec 6.3).
+         Shared brushes/converters are frozen statics on ClipCard and the star button style
+         is hoisted to ShelfView so virtualized cards allocate zero per-card resources. -->
     <Grid>
     <!-- Selection: a Hover fill and a 1 px BorderStrong stroke around the whole card. Keyboard
          focus keeps the only accent ring (Flick.FocusVisual.ClipCard), so the two never double up.
@@ -53,11 +32,11 @@
                         Background="{DynamicResource Flick.Brush.Text1}" Opacity="0.75"/>
 
                 <Border x:Name="OfflineBadge" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8" Padding="6,1" CornerRadius="{StaticResource Flick.Radius.Inner}"
-                        Background="{StaticResource BadgeFill}" Visibility="{Binding IsOffline, Converter={StaticResource BoolToVis}}">
+                        Background="{x:Static components:ClipCard.BadgeFill}" Visibility="{Binding IsOffline, Converter={x:Static components:ClipCard.BoolToVis}}">
                     <TextBlock Text="Offline" FontSize="{StaticResource Flick.FontSize.Caption}" FontWeight="SemiBold" Foreground="{DynamicResource Flick.Brush.Warning}"/>
                 </Border>
                 <Border x:Name="ReadyChip" HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="8" Padding="5,2,7,2" CornerRadius="{StaticResource Flick.Radius.Inner}"
-                        Background="{StaticResource BadgeFill}" Visibility="Collapsed" ToolTip="A Discord file is ready. Drag the card or press Ctrl+C.">
+                        Background="{x:Static components:ClipCard.BadgeFill}" Visibility="Collapsed" ToolTip="A Discord file is ready. Drag the card or press Ctrl+C.">
                     <StackPanel Orientation="Horizontal">
                         <ContentControl Style="{StaticResource Flick.Icon}" Width="12" Height="12" Margin="0,0,5,0" Foreground="{DynamicResource Flick.Brush.Success}"
                                         Content="{StaticResource Flick.Icon.Geometry.Check}" VerticalAlignment="Center"/>
@@ -66,23 +45,17 @@
                     </StackPanel>
                 </Border>
                 <Border x:Name="DurationBadge" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="8" Padding="6,1" CornerRadius="{StaticResource Flick.Radius.Inner}"
-                        Background="{StaticResource BadgeFill}">
+                        Background="{x:Static components:ClipCard.BadgeFill}">
                     <TextBlock Text="{Binding DurationText}" FontSize="{StaticResource Flick.FontSize.Caption}" FontWeight="SemiBold"
                                Foreground="{DynamicResource Flick.Brush.Text1}" Typography.NumeralAlignment="Tabular"/>
                 </Border>
-                <Button x:Name="BtnStar" Style="{StaticResource StarButton}" Width="28" Height="28" Margin="6" HorizontalAlignment="Right" VerticalAlignment="Top"
+                <Button x:Name="BtnStar" Style="{DynamicResource CardStarButtonStyle}" Width="28" Height="28" Margin="6" HorizontalAlignment="Right" VerticalAlignment="Top"
                         Visibility="Collapsed" Click="Star_Click" ToolTip="Favorite" AutomationProperties.Name="Favorite">
                     <ContentControl x:Name="StarIcon" Style="{StaticResource Flick.Icon}" Content="{StaticResource Flick.Icon.Geometry.Star}"/>
                 </Button>
                 <Grid x:Name="PrepareOverlay" VerticalAlignment="Bottom" Visibility="Collapsed" IsHitTestVisible="False">
-                    <Border Background="{DynamicResource Flick.Brush.Canvas}" Opacity="0.85">
-                        <Border.OpacityMask>
-                            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                                <GradientStop Color="Transparent" Offset="0"/>
-                                <GradientStop Color="Black" Offset="0.7"/>
-                            </LinearGradientBrush>
-                        </Border.OpacityMask>
-                    </Border>
+                    <Border Background="{DynamicResource Flick.Brush.Canvas}" Opacity="0.85"
+                            OpacityMask="{x:Static components:ClipCard.PrepareOverlayMask}"/>
                     <StackPanel Margin="8,14,8,8" AutomationProperties.LiveSetting="Polite">
                         <TextBlock Text="{Binding PrepareText}" FontSize="{StaticResource Flick.FontSize.Caption}" FontWeight="SemiBold"
                                    Foreground="{DynamicResource Flick.Brush.Text1}" Typography.NumeralAlignment="Tabular"/>

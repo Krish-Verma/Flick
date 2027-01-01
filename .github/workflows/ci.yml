@@ -28,9 +28,34 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.402'
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'global.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+      - name: Restore cached OBS and FFmpeg runtime assets (re-verified below)
+        id: deps-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            tools/ffmpeg
+            tools/obs/runtime
+            dist/obs-upstream-*.zip
+          key: flick-deps-${{ runner.os }}-${{ hashFiles('dependencies.lock.json') }}
       - name: Restore verified media runtimes
         shell: pwsh
         run: ./scripts/setup_tools.ps1
+      - name: Save verified OBS and FFmpeg runtime assets cache
+        if: steps.deps-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            tools/ffmpeg
+            tools/obs/runtime
+            dist/obs-upstream-*.zip
+          key: flick-deps-${{ runner.os }}-${{ hashFiles('dependencies.lock.json') }}
       - name: Exercise real trim, audio, export, validation and cancellation
         shell: pwsh
         run: |
@@ -93,6 +118,11 @@ jobs:
             tests/LocalClip.CaptureHost.Tests/audio_policy_tests.cpp \
             -o native-policy-ci/audio-policy-tests
           native-policy-ci/audio-policy-tests
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror \
+            -Isrc/LocalClip.CaptureHost \
+            tests/LocalClip.CaptureHost.Tests/capture_hotpath_tests.cpp \
+            -o native-policy-ci/capture-hotpath-tests
+          native-policy-ci/capture-hotpath-tests
 
   dotnet:
     name: WPF build and hardware-independent tests
@@ -107,6 +137,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.402'
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('**/*.csproj', 'global.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
       - name: Restore solution
         run: dotnet restore LocalClip.slnx
       - name: Audit direct and transitive NuGet dependencies
@@ -215,17 +252,27 @@ jobs:
           update: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
+      - name: Cache pinned OBS archive (re-verified below)
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/obs-cache
+          key: flick-obs-zip-${{ runner.os }}-${{ hashFiles('dependencies.lock.json') }}
       - name: Download verified pinned OBS runtime
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $url = "https://github.com/obsproject/obs-studio/releases/download/32.2.2/OBS-Studio-32.2.2-Windows-x64.zip"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/obs.zip"
-          $actual = (Get-FileHash "$env:RUNNER_TEMP/obs.zip" -Algorithm SHA256).Hash
           $expected = "4D6E40E3AB155F56B30DE517380566A206D74B63CDF5AD49AA596924768F97E1"
+          $zipPath = Join-Path $env:RUNNER_TEMP "obs-cache/obs-32.2.2.zip"
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf) -or
+              (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash -ne $expected) {
+            New-Item -ItemType Directory -Path (Split-Path -Parent $zipPath) -Force | Out-Null
+            Invoke-WebRequest -Uri $url -OutFile $zipPath
+          }
+          $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash
           if ($actual -ne $expected) { throw "OBS archive hash mismatch" }
           New-Item -ItemType Directory -Path tools/obs/runtime -Force | Out-Null
-          Expand-Archive -Path "$env:RUNNER_TEMP/obs.zip" -DestinationPath tools/obs/runtime -Force
+          Expand-Archive -Path $zipPath -DestinationPath tools/obs/runtime -Force
           if (-not (Test-Path tools/obs/runtime/bin/64bit/obs.dll)) {
             throw "Missing obs.dll after OBS runtime extraction"
           }

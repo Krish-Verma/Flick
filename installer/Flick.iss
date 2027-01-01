@@ -34,6 +34,7 @@ OutputBaseFilename=Flick-Setup
 PrivilegesRequired=lowest
 WizardStyle=modern
 Compression=lzma2
+LZMANumBlockThreads=4
 SolidCompression=yes
 CloseApplications=no
 RestartApplications=no

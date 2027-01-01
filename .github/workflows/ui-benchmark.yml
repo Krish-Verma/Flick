@@ -18,9 +18,14 @@ on:
 permissions:
   contents: read
 jobs:
-  compare:
+  compare-shard:
+    name: Synthetic WPF shard (${{ matrix.row_count }} rows)
     runs-on: windows-latest
-    timeout-minutes: ${{ inputs.sample_seconds == '300' && 180 || 30 }}
+    timeout-minutes: ${{ inputs.sample_seconds == '300' && 60 || 20 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        row_count: [0, 50, 1000, 5000]
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: 'true'
@@ -40,7 +45,14 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.402'
-      - name: Compare identical synthetic fixtures
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('candidate/**/*.csproj', 'baseline/**/*.csproj', 'candidate/global.json') }}
+          restore-keys: |
+            nuget-${{ runner.os }}-
+      - name: Compare identical synthetic fixtures (${{ matrix.row_count }} rows, same-runner AB/BA pairs)
         shell: pwsh
         env:
           BENCHMARK_SAMPLE_SECONDS: ${{ inputs.sample_seconds || '15' }}
@@ -48,6 +60,44 @@ jobs:
           ./candidate/scripts/run_ui_benchmark.ps1 `
             -BaselineCheckout (Join-Path $env:GITHUB_WORKSPACE 'baseline') `
             -CandidateCheckout (Join-Path $env:GITHUB_WORKSPACE 'candidate') `
+            -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'ui-benchmark') `
+            -SampleSeconds ([int]$env:BENCHMARK_SAMPLE_SECONDS) `
+            -RowCounts ${{ matrix.row_count }}
+      - name: Upload shard observations
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: flick-ui-benchmark-shard-${{ matrix.row_count }}-${{ github.run_id }}
+          path: ui-benchmark/
+          if-no-files-found: warn
+          compression-level: 0
+          overwrite: true
+          retention-days: 5
+
+  compare:
+    needs: compare-shard
+    if: ${{ !cancelled() && (needs.compare-shard.result == 'success' || needs.compare-shard.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out candidate aggregation script
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: candidate
+          persist-credentials: false
+      - name: Download shard observations
+        uses: actions/download-artifact@v4
+        with:
+          pattern: flick-ui-benchmark-shard-*-${{ github.run_id }}
+          path: ui-benchmark-shards
+      - name: Aggregate sharded matched observations into comparison.json
+        shell: pwsh
+        env:
+          BENCHMARK_SAMPLE_SECONDS: ${{ inputs.sample_seconds || '15' }}
+        run: |
+          ./candidate/scripts/run_ui_benchmark.ps1 `
+            -AggregateFrom (Join-Path $env:GITHUB_WORKSPACE 'ui-benchmark-shards') `
             -OutputDirectory (Join-Path $env:GITHUB_WORKSPACE 'ui-benchmark') `
             -SampleSeconds ([int]$env:BENCHMARK_SAMPLE_SECONDS)
       - name: Retain raw observations and diagnostic comparison
