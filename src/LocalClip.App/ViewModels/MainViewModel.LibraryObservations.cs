@@ -53,7 +53,7 @@ public partial class MainViewModel
 
     private void StartLibraryAvailabilityRefresh()
     {
-        _libraryAvailabilityCancellation?.Cancel();
+        TryCancel(_libraryAvailabilityCancellation);
         if (_libraryObservationsDisposed) return;
         var cancellation = new CancellationTokenSource();
         _libraryAvailabilityCancellation = cancellation;
@@ -125,7 +125,7 @@ public partial class MainViewModel
     private void CancelSelectedLibraryRead()
     {
         _selectedLibraryGeneration++;
-        _selectedLibraryCancellation?.Cancel();
+        TryCancel(_selectedLibraryCancellation);
     }
 
     private void StartSelectedLibraryRead()
@@ -182,7 +182,7 @@ public partial class MainViewModel
 
     private void StartRecentExportsRead()
     {
-        _recentLibraryCancellation?.Cancel();
+        TryCancel(_recentLibraryCancellation);
         RecentExports.Clear(); _recentExportIds.Clear();
         if (_libraryObservationsDisposed) return;
         var reads = _allClips.Where(clip => clip.LastExportedAtUtc != null && clip.IsExportReady)
@@ -197,6 +197,15 @@ public partial class MainViewModel
     {
         try
         {
+            if (reads.Length == 0)
+            {
+                await OnLibraryDispatcherAsync(() =>
+                {
+                    if (_libraryObservationsDisposed || cancellation.IsCancellationRequested || generation != _recentLibraryGeneration) return;
+                    if (LibrarySort == "Recently Exported") ApplyFilter();
+                }).ConfigureAwait(false);
+                return;
+            }
             for (int offset = 0; offset < reads.Length && !cancellation.IsCancellationRequested; offset += 4)
             {
                 var batch = reads.Skip(offset).Take(4).ToArray();
@@ -238,7 +247,7 @@ public partial class MainViewModel
     private void StopLibraryObservations(bool disposing = false)
     {
         _libraryAvailabilityGeneration++; _selectedLibraryGeneration++; _recentLibraryGeneration++;
-        _libraryAvailabilityCancellation?.Cancel(); _selectedLibraryCancellation?.Cancel(); _recentLibraryCancellation?.Cancel();
+        TryCancel(_libraryAvailabilityCancellation); TryCancel(_selectedLibraryCancellation); TryCancel(_recentLibraryCancellation);
         if (disposing) { _libraryObservationsDisposed = true; _libraryReader.Dispose(); }
     }
 

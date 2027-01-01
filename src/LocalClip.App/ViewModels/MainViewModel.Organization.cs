@@ -162,11 +162,14 @@ public partial class MainViewModel
     private int _filmstripGeneration;
     private bool _isLoadingFilmstrip;
     private bool _filmstripCleanupUnconfirmed;
-    public ObservableCollection<TimelineFrame> FilmstripFrames { get; } = [];
+    private readonly LibraryObservableCollection<TimelineFrame> _filmstripFrames = new();
+    public ObservableCollection<TimelineFrame> FilmstripFrames => _filmstripFrames;
     public bool IsLoadingFilmstrip { get => _isLoadingFilmstrip; private set { _isLoadingFilmstrip = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanLoadFilmstrip)); OnPropertyChanged(nameof(IsBackgroundWorkActive)); } }
     public void ClearFilmstrip()
     {
-        _filmstripGeneration++; _filmstripCancellation?.Cancel(); FilmstripFrames.Clear();
+        _filmstripGeneration++;
+        TryCancel(_filmstripCancellation);
+        if (_filmstripFrames.Count > 0) _filmstripFrames.Clear();
     }
     public async Task<bool> StopFilmstripAsync(bool allowUnconfirmedShutdown = false)
     {
@@ -187,18 +190,23 @@ public partial class MainViewModel
         try
         {
             Directory.CreateDirectory(cache);
+            var decoded = new List<TimelineFrame>(FilmstripFrameDecoder.FrameCount);
             for (int frame = 0; frame < FilmstripFrameDecoder.FrameCount; frame++)
             {
                 cancellation.Token.ThrowIfCancellationRequested();
                 double seconds = clip.DurationSeconds * (frame + .5) / FilmstripFrameDecoder.FrameCount;
                 string file = Path.Combine(cache, frame + ".jpg");
-                await _prober.GenerateThumbnailAsync(clip.OriginalFilePath, file, seconds, cancellation.Token);
+                string generated = await _prober.GenerateThumbnailAsync(clip.OriginalFilePath, file, seconds, cancellation.Token);
                 if (generation != _filmstripGeneration || SelectedClip?.Id != clip.Id || IsCaptureActive) return;
-                if (new FileInfo(file).Length > 512 * 1024) throw new InvalidDataException("Timeline frame exceeded its file budget.");
-                using var input = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (string.IsNullOrWhiteSpace(generated)) continue;
+                var fileInfo = new FileInfo(generated);
+                if (!fileInfo.Exists || fileInfo.Length == 0 || fileInfo.Length > 512 * 1024) continue;
+                using var input = new FileStream(generated, FileMode.Open, FileAccess.Read, FileShare.Read);
                 var image = FilmstripFrameDecoder.Decode(input);
-                FilmstripFrames.Add(new(clip.Id, image, seconds, TrimTimelineMath.Format(seconds)));
+                decoded.Add(new(clip.Id, image, seconds, TrimTimelineMath.Format(seconds)));
             }
+            if (generation != _filmstripGeneration || SelectedClip?.Id != clip.Id || IsCaptureActive) return;
+            _filmstripFrames.ReplaceAll(decoded);
         }
         catch (OperationCanceledException) { /* Cancelled or timed out: the strip stays partial or empty. */ }
         catch (Exception error)

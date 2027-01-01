@@ -18,8 +18,9 @@ public partial class MainViewModel
 {
     private string? _rewindFolder;
     private string? _pendingRewindSaveId;
-    private string _pendingRewindTarget = "";
-    private DateTime _pendingRewindRequestedUtc;
+    private readonly Dictionary<string, (string Target, DateTime RequestedUtc)> _pendingRewindContexts = new(StringComparer.Ordinal);
+    private string _lastRewindTarget = "";
+    private int _activeRewindKeepCount;
 
     /// <summary>A Rewind snapshot could not be made; the text names the reason.</summary>
     public event Action<string>? RewindFailed;
@@ -31,7 +32,10 @@ public partial class MainViewModel
     public bool IsRewindSaving => _pendingRewindSaveId != null;
 
     /// <summary>The capture source name recorded when the last Rewind was requested.</summary>
-    internal string PendingRewindTarget => _pendingRewindTarget;
+    internal string PendingRewindTarget =>
+        _pendingRewindSaveId != null && _pendingRewindContexts.TryGetValue(_pendingRewindSaveId, out var context)
+            ? context.Target
+            : _lastRewindTarget;
 
     /// <summary>
     /// Asks the capture host for a temporary snapshot (save_replay with temp:true). The result
@@ -52,9 +56,15 @@ public partial class MainViewModel
             return false;
         }
         string saveId = "rewind_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N");
+        string targetName = _health.Snapshot.Source?.Name ?? SelectedTarget?.DisplayName ?? "Screen";
         _pendingRewindSaveId = saveId;
-        _pendingRewindTarget = _health.Snapshot.Source?.Name ?? SelectedTarget?.DisplayName ?? "Screen";
-        _pendingRewindRequestedUtc = DateTime.UtcNow;
+        if (_pendingRewindContexts.Count >= 16)
+        {
+            string? oldestKey = _pendingRewindContexts.OrderBy(pair => pair.Value.RequestedUtc).FirstOrDefault().Key;
+            if (oldestKey != null) _pendingRewindContexts.Remove(oldestKey);
+        }
+        _pendingRewindContexts[saveId] = (targetName, DateTime.UtcNow);
+        _lastRewindTarget = targetName;
         _saveRequestOperations++;
         OnPropertyChanged(nameof(IsReplaySavePending));
         OnPropertyChanged(nameof(IsRewindSaving));
@@ -99,6 +109,7 @@ public partial class MainViewModel
     private bool TryFailPendingRewind(string reason)
     {
         if (_pendingRewindSaveId == null) return false;
+        _pendingRewindContexts.Remove(_pendingRewindSaveId);
         _pendingRewindSaveId = null;
         OnPropertyChanged(nameof(IsRewindSaving));
         FailRewind(reason);
@@ -122,6 +133,10 @@ public partial class MainViewModel
         if (!probe.IsValid || probe.DurationSeconds <= 0)
             throw new InvalidDataException("The Rewind snapshot couldn't be read." +
                 (string.IsNullOrWhiteSpace(probe.ErrorMessage) ? "" : " " + probe.ErrorMessage));
+        string targetName = _pendingRewindContexts.TryGetValue(info.SaveId, out var context)
+            ? context.Target
+            : _lastRewindTarget;
+        _lastRewindTarget = targetName;
         var clip = new ClipMetadata
         {
             Id = "rewind-" + info.SaveId,
@@ -132,7 +147,7 @@ public partial class MainViewModel
             Width = probe.Width,
             Height = probe.Height,
             Fps = probe.Fps,
-            TargetName = _pendingRewindTarget,
+            TargetName = targetName,
             CreatedAt = DateTime.Now,
             TrimStartSeconds = 0,
             TrimEndSeconds = probe.DurationSeconds,
@@ -158,40 +173,60 @@ public partial class MainViewModel
         if (duration <= 0) throw new InvalidOperationException("Choose a selection to keep.");
         string folder = _settings.OriginalsFolder;
         if (string.IsNullOrWhiteSpace(folder)) throw new IOException("The clips folder is not set. Check Storage.");
+        bool hasContext = _pendingRewindContexts.TryGetValue(info.SaveId, out var rewindContext);
+        DateTime requestedUtc = hasContext ? rewindContext.RequestedUtc : DateTime.UtcNow;
+        string resolvedTarget = !string.IsNullOrWhiteSpace(targetName)
+            ? targetName
+            : (hasContext ? rewindContext.Target : _lastRewindTarget);
         string output = Path.Combine(folder, RewindRules.OriginalFileName(DateTime.UtcNow, Guid.NewGuid()));
         var exporter = _exporter;
-        bool copied = await Task.Run(async () =>
-        {
-            Directory.CreateDirectory(folder);
-            return await exporter.StreamCopyTrimAsync(info.FilePath, output, from, duration, cancellationToken);
-        }, cancellationToken);
-        if (!copied) throw new IOException("FFmpeg couldn't copy the selection.");
-
-        ClipMetadata clip;
+        Interlocked.Increment(ref _activeRewindKeepCount);
+        OnPropertyChanged(nameof(IsBackgroundWorkActive));
         try
         {
-            clip = await _storage.RegisterNewOriginalAsync(output, targetName, info.Tracks, cancellationToken,
-                generateThumbnail: false);
+            bool copied = await Task.Run(async () =>
+            {
+                Directory.CreateDirectory(folder);
+                return await exporter.StreamCopyTrimAsync(info.FilePath, output, from, duration, cancellationToken);
+            }, cancellationToken);
+            if (!copied) throw new IOException("FFmpeg couldn't copy the selection.");
+
+            ClipMetadata clip;
+            try
+            {
+                clip = await _storage.RegisterNewOriginalAsync(output, resolvedTarget, info.Tracks, cancellationToken,
+                    generateThumbnail: false);
+            }
+            catch
+            {
+                // The copy is not a clip until it is registered: never leave an orphan in Originals.
+                await Task.Run(() => DeleteRewindSnapshot(output));
+                throw;
+            }
+            await UiThread.On(_pollTimer.Dispatcher); // ReloadClips and SelectedClip are bound.
+            clip.ApplyAvailabilityObservation(output, true);
+            ApplyKeptClipTrim(clip, output, duration);
+            ApplyKeptClipMix(clip, output, audioMix);
+            await ApplySavedClipMetadataAsync(clip, output, requestedUtc, 0, info, takeMarkers: false);
+            await UiThread.On(_pollTimer.Dispatcher);
+            ReloadClips();
+            SelectedClip = FilteredClips.FirstOrDefault(c => c.Id == clip.Id) ?? clip;
+            StatusDetails = "Clip saved";
+            _shareService.QueueAutoPrepare(clip);
+            _ = RunPostSaveStorageAsync(clip);
+            await Task.Run(() => DeleteRewindSnapshot(info.FilePath));
+            return clip;
         }
-        catch
+        finally
         {
-            // The copy is not a clip until it is registered: never leave an orphan in Originals.
-            await Task.Run(() => DeleteRewindSnapshot(output));
-            throw;
+            _pendingRewindContexts.Remove(info.SaveId);
+            Interlocked.Decrement(ref _activeRewindKeepCount);
+            if (_pollTimer?.Dispatcher is { } dispatcher && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+            {
+                if (dispatcher.CheckAccess()) OnPropertyChanged(nameof(IsBackgroundWorkActive));
+                else _ = dispatcher.BeginInvoke(new Action(() => OnPropertyChanged(nameof(IsBackgroundWorkActive))));
+            }
         }
-        await UiThread.On(_pollTimer.Dispatcher); // ReloadClips and SelectedClip are bound.
-        clip.ApplyAvailabilityObservation(output, true);
-        ApplyKeptClipTrim(clip, output, duration);
-        ApplyKeptClipMix(clip, output, audioMix);
-        await ApplySavedClipMetadataAsync(clip, output, _pendingRewindRequestedUtc, 0, info, takeMarkers: false);
-        await UiThread.On(_pollTimer.Dispatcher);
-        ReloadClips();
-        SelectedClip = FilteredClips.FirstOrDefault(c => c.Id == clip.Id) ?? clip;
-        StatusDetails = "Clip saved";
-        _shareService.QueueAutoPrepare(clip);
-        _ = RunPostSaveStorageAsync(clip);
-        await Task.Run(() => DeleteRewindSnapshot(info.FilePath));
-        return clip;
     }
 
     /// <summary>

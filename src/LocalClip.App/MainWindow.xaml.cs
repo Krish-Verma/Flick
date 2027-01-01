@@ -87,6 +87,12 @@ public partial class MainWindow : Window
     private bool _quitInProgress;
     private bool _backgroundReplayContext;
     private bool _runtimeInitialized;
+    private bool _hasRenderedVisibleFrame;
+    private bool _backdropRefreshQueued;
+    private Guid _softwareFallbackNotifiedSession;
+    internal bool HasRenderedVisibleFrame => _hasRenderedVisibleFrame;
+    internal event Action? FirstVisibleFrameRendered;
+    internal event Action? HiddenTrayStartupCompleted;
 
     public MainWindow() : this(null) { }
 
@@ -179,8 +185,12 @@ public partial class MainWindow : Window
         StateChanged += (_, _) => UpdateBackgroundWorkVisibility();
         _vm.PropertyChanged += (_, args) =>
         {
-            // Replay starting can end idle: re-check at once so a sprite job stops now.
-            if (args.PropertyName == nameof(MainViewModel.CaptureStatus)) Dispatcher.BeginInvoke(() => CheckIdleWork(force: true));
+            // Replay starting (or a save/background job while generating) can end idle:
+            // re-check at once so a sprite job stops now.
+            if (args.PropertyName == nameof(MainViewModel.CaptureStatus) ||
+                ((args.PropertyName is nameof(MainViewModel.IsReplaySavePending) or nameof(MainViewModel.IsBackgroundWorkActive)) &&
+                 _sprites.IsGenerating))
+                Dispatcher.BeginInvoke(() => CheckIdleWork(force: true));
         };
         _idleWorkTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = SpriteService.IdleCheckInterval };
         _idleWorkTimer.Tick += (_, _) => OnIdleWorkTick();
@@ -195,7 +205,10 @@ public partial class MainWindow : Window
             UpdateMaximizedChrome();
             if (WindowState == WindowState.Minimized)
             {
+                if (!_hasRenderedVisibleFrame)
+                    FlickStartupTrace.StartedHidden();
                 PrepareWindowForBackground();
+                ClearValue(BackgroundProperty);
                 // Minimize to tray is a user preference, not only a
                 // launch-time flag. Capture continues safely in the tray.
                 if (_vm.Settings.StartMinimizedToTray)
@@ -205,15 +218,22 @@ public partial class MainWindow : Window
                     _ = ApplyBackgroundReplayIntentAsync();
                 }
             }
-            else if (_content == ShellContent.Editor)
-                EditorPanel.RestorePosterAfterShow();
+            else
+            {
+                if (!_hasRenderedVisibleFrame && IsVisible)
+                    FlickStartupTrace.BeginVisibleWindow();
+                if (_content == ShellContent.Editor)
+                    EditorPanel.RestorePosterAfterShow();
+                if (IsVisible && IsLoaded)
+                    ScheduleVisibleBackdropAndChrome();
+            }
         };
         SourceInitialized += (_, _) =>
         {
-            _ = FlickBackdropService.TryApplyDarkTitleBar(this);
-            // Mica shows through a transparent client area; without it the Canvas ground stays.
-            if (FlickBackdropService.TryApplyMica(this)) Background = Brushes.Transparent;
             HookCaptionHitTest();
+            // Keep the solid opaque Canvas background and defer SWP_FRAMECHANGED / Mica until
+            // the window is actually visible and Loaded so initial composition never races blank.
+            _ = FlickBackdropService.TryApplyDarkTitleBar(this, suppressNativeCaptionChrome: false);
         };
         InitializeWorkspacePresentation();
     }
@@ -231,9 +251,12 @@ public partial class MainWindow : Window
         {
             FlickStartupTrace.StartedHidden();
             PrepareWindowForBackground();
+            ClearValue(BackgroundProperty);
             UpdateBackgroundWorkVisibility();
             var hwnd = new WindowInteropHelper(this).EnsureHandle();
             await InitializeRuntimeCoreAsync(hwnd);
+            if (!_isRealClosing && !_quitInProgress)
+                HiddenTrayStartupCompleted?.Invoke();
         }
         catch (Exception error)
         {
@@ -243,11 +266,17 @@ public partial class MainWindow : Window
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_runtimeInitialized) return;
-        _runtimeInitialized = true;
         var arguments = Environment.GetCommandLineArgs();
         bool launchInTray = _vm.Settings.StartMinimizedToTray || arguments.Any(a =>
             a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        if (_runtimeInitialized)
+        {
+            // A window launched hidden in the tray reaches Loaded on its first visible Show().
+            if (IsVisible && WindowState != WindowState.Minimized)
+                ScheduleVisibleBackdropAndChrome();
+            return;
+        }
+        _runtimeInitialized = true;
         _backgroundReplayContext = launchInTray || arguments.Any(a =>
             a.Equals("--startup", StringComparison.OrdinalIgnoreCase));
         try
@@ -256,6 +285,8 @@ public partial class MainWindow : Window
             // (shortcuts, tray, optional modules, source discovery) can hold the window blank.
             if (!launchInTray)
             {
+                if (IsVisible && WindowState != WindowState.Minimized)
+                    ScheduleVisibleBackdropAndChrome();
                 FlickStartupTrace.Step("drawing the first frame");
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle);
                 if (_isRealClosing || _quitInProgress) return;
@@ -266,16 +297,47 @@ public partial class MainWindow : Window
             {
                 FlickStartupTrace.StartedHidden();
                 PrepareWindowForBackground();
+                ClearValue(BackgroundProperty);
                 Hide();
                 UpdateBackgroundWorkVisibility();
             }
 
             await InitializeRuntimeCoreAsync(hwnd);
+            if (launchInTray && !_isRealClosing && !_quitInProgress)
+                HiddenTrayStartupCompleted?.Invoke();
         }
         catch (Exception error)
         {
             HandleRuntimeInitializationError(error);
         }
+    }
+
+    private void ScheduleVisibleBackdropAndChrome()
+    {
+        if (_backdropRefreshQueued || _isRealClosing || _quitInProgress || Dispatcher.HasShutdownStarted) return;
+        _backdropRefreshQueued = true;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _backdropRefreshQueued = false;
+            ApplyVisibleBackdropAndChrome();
+        }));
+    }
+
+    private void ApplyVisibleBackdropAndChrome()
+    {
+        if (_isRealClosing || _quitInProgress || Dispatcher.HasShutdownStarted) return;
+        if (!IsVisible || WindowState == WindowState.Minimized || !IsLoaded)
+        {
+            ClearValue(BackgroundProperty);
+            return;
+        }
+
+        _ = FlickBackdropService.TryApplyDarkTitleBar(this);
+        if (!FlickBackdropService.IsSafeDisplayActive && FlickBackdropService.TryApplyMica(this))
+            Background = Brushes.Transparent;
+        else
+            ClearValue(BackgroundProperty);
+        InvalidateVisual();
     }
 
     private async System.Threading.Tasks.Task InitializeRuntimeCoreAsync(IntPtr hwnd)
@@ -318,11 +380,15 @@ public partial class MainWindow : Window
     }
 
     public const string SafeDisplayBannerKey = "safe-display";
+    public const string SoftwareFallbackBannerKey = "software-fallback";
 
     private void OnFirstContentRendered(object? sender, EventArgs e)
     {
+        if (!IsVisible || WindowState == WindowState.Minimized) return;
         ContentRendered -= OnFirstContentRendered;
+        _hasRenderedVisibleFrame = true;
         FlickStartupTrace.FirstFrame();
+        FirstVisibleFrameRendered?.Invoke();
         if (!FlickBackdropService.SafeDisplay) return;
         _vm.BannerService.Post(SafeDisplayBannerKey, BannerKind.Info,
             "Flick is using safe display (no glass effect) because its window didn't draw last time.",
@@ -367,9 +433,11 @@ public partial class MainWindow : Window
             or nameof(MainViewModel.ActiveReplayDurationSeconds) or nameof(MainViewModel.IsAutomaticGameCapture)
             or nameof(MainViewModel.GameDetectionStatus) or nameof(MainViewModel.CaptureStateText)
             or nameof(MainViewModel.CaptureStateTone) or nameof(MainViewModel.CaptureStateDetail)
-            or nameof(MainViewModel.BufferedDurationText) or nameof(MainViewModel.IsArmed))
+            or nameof(MainViewModel.BufferedDurationText) or nameof(MainViewModel.IsArmed)
+            or nameof(MainViewModel.SoftwareFallbackWarning))
         {
             UpdateStatusBadgeColor();
+            UpdateSoftwareFallbackBanner();
             if (_shelf.ShowFirstRun) PresentFirstRun();
         }
         else if (propertyName is nameof(MainViewModel.ResourceStatsVisible) or nameof(MainViewModel.ResourceStatsText))
@@ -392,12 +460,32 @@ public partial class MainWindow : Window
         }
     }
 
-    private async System.Threading.Tasks.Task ApplyBackgroundReplayIntentAsync()
+    private void UpdateSoftwareFallbackBanner()
+    {
+        var health = _vm.RecordingHealth;
+        bool activeSoftwareFallback = !string.IsNullOrWhiteSpace(_vm.SoftwareFallbackWarning) &&
+            _vm.CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused";
+        if (!activeSoftwareFallback)
+        {
+            if (_vm.CaptureStatus is "Off" or "Faulted" || health.Profile?.UsesSoftwareEncoding == false)
+                _vm.BannerService.Remove(SoftwareFallbackBannerKey);
+            return;
+        }
+        Guid sessionId = health.SessionId;
+        if (sessionId != Guid.Empty && sessionId == _softwareFallbackNotifiedSession) return;
+        if (sessionId == Guid.Empty && _vm.BannerService.Contains(SoftwareFallbackBannerKey)) return;
+        _softwareFallbackNotifiedSession = sessionId;
+        _vm.BannerService.Post(SoftwareFallbackBannerKey, BannerKind.Info,
+            "No hardware GPU encoder was available, so Flick fell back to CPU compatibility mode (720p · 30 FPS max).",
+            "Recording settings", () => OnSettingsPageRequested("Recording"));
+    }
+
+    private async System.Threading.Tasks.Task ApplyBackgroundReplayIntentAsync(bool resetAttempt = false)
     {
         try
         {
             await _vm.ApplyBackgroundReplayPreferencesAsync(_vm.Settings.KeepReplayReadyInBackground &&
-                (_backgroundReplayContext || _vm.Settings.StartMinimizedToTray));
+                (_backgroundReplayContext || _vm.Settings.StartMinimizedToTray), resetAttempt);
         }
         catch (Exception)
         {
@@ -424,7 +512,7 @@ public partial class MainWindow : Window
         {
             // Never fail silently, never block with a dialog: each lost chord gets a
             // banner ("… is used by another app" → Change shortcut) and a Shortcuts error.
-            failures.AddRange(MainShortcutFailures(requestedToggle, requestedSave, error));
+            failures.AddRange(MainShortcutFailures(_hotkeyManager.LastFailures, requestedToggle, requestedSave, error));
             if (oldToggle != null && oldSave != null)
                 _vm.SettingsService.TryUpdate(settings =>
                 {
@@ -437,16 +525,26 @@ public partial class MainWindow : Window
             _vm.Settings.MarkMomentHotkey, _vm.Settings.RewindHotkey,
             sound ? _vm.Settings.MicMuteHotkey : null, sound ? _vm.Settings.SwitchOutputHotkey : null));
         _vm.ReportHotkeyFailures(failures);
+        string toggleError = failures.FirstOrDefault(f => f.Action == HotkeyManager.ToggleAction)?.Message
+            ?? (_hotkeyManager.RegisteredToggleHotkey == null ? error : "");
+        string saveError = failures.FirstOrDefault(f => f.Action == HotkeyManager.SaveAction)?.Message
+            ?? (_hotkeyManager.RegisteredSaveHotkey == null ? error : "");
         _vm.ReportHotkeyHealth("Toggle replay", _vm.Settings.CaptureToggleHotkey,
-            _hotkeyManager.RegisteredToggleHotkey, error);
+            _hotkeyManager.RegisteredToggleHotkey, toggleError);
         _vm.ReportHotkeyHealth("Save replay", _vm.Settings.SaveReplayHotkey,
-            _hotkeyManager.RegisteredSaveHotkey, error);
+            _hotkeyManager.RegisteredSaveHotkey, saveError);
         UpdateStatusBadgeColor();
     }
 
     private static System.Collections.Generic.IEnumerable<HotkeyRegistrationFailure> MainShortcutFailures(
+        System.Collections.Generic.IReadOnlyList<HotkeyRegistrationFailure> reported,
         string toggle, string save, string error)
     {
+        if (reported.Count > 0)
+        {
+            foreach (var failure in reported) yield return failure;
+            yield break;
+        }
         bool invalid = !HotkeyManager.IsValidHotkey(toggle) || !HotkeyManager.IsValidHotkey(save) ||
             HotkeyManager.AreEquivalentHotkeys(toggle, save);
         if (invalid)
@@ -454,11 +552,14 @@ public partial class MainWindow : Window
             yield return new(HotkeyManager.SaveAction, save, HotkeyFailureKind.Invalid, error);
             yield break;
         }
-        // TryConfigure registers the toggle first; a Windows error names the chord it refused.
+        bool toggleFailed = error.Contains($"'{toggle}'", StringComparison.OrdinalIgnoreCase);
         bool saveFailed = error.Contains($"'{save}'", StringComparison.OrdinalIgnoreCase);
-        yield return saveFailed
-            ? new(HotkeyManager.SaveAction, save, HotkeyFailureKind.InUse, $"{save} is used by another app.")
-            : new(HotkeyManager.ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.");
+        if (toggleFailed)
+            yield return new(HotkeyManager.ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.");
+        if (saveFailed)
+            yield return new(HotkeyManager.SaveAction, save, HotkeyFailureKind.InUse, $"{save} is used by another app.");
+        if (!toggleFailed && !saveFailed)
+            yield return new(HotkeyManager.ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.");
     }
 
     private System.Collections.Generic.IEnumerable<HotkeyRegistrationFailure> CurrentHotkeyFailures()
@@ -637,6 +738,7 @@ public partial class MainWindow : Window
 
     private void SetupSystemTray()
     {
+        if (_notifyIcon != null) return;
         _trayBrandIcon = CreateTrayIcon();
         _notifyIcon = new System.Windows.Forms.NotifyIcon
         {
@@ -736,7 +838,7 @@ public partial class MainWindow : Window
     {
         string status = _vm.CaptureStatus;
         bool ready = status == "Armed" && _vm.IsArmed;
-        bool active = status is "Armed" or "Buffering";
+        bool active = status is "Armed" or "Buffering" or "Paused";
         bool transitional = status == "Starting" || status == "Stopping";
         bool testing = _vm.IsRecordingDiagnosticRunning;
 
@@ -761,9 +863,11 @@ public partial class MainWindow : Window
         // A buffering encoder is not yet guaranteed to hold a decodable replay.
         BtnSaveReplay.IsEnabled = ready && !testing;
         BtnSaveReplay.ToolTip = active || transitional
-            ? (ready ? $"Save the last {_vm.ActiveReplayDurationSeconds} seconds ({_vm.Settings.SaveReplayHotkey})" : "The replay is still building")
+            ? (ready ? $"Save the last {_vm.ActiveReplayDurationSeconds} seconds ({_vm.Settings.SaveReplayHotkey})"
+                : status == "Paused" ? "Replay is paused while the game is minimized or hidden"
+                : "The replay is still building")
             : "Start replay first";
-        BtnRewind.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+        BtnRewind.Visibility = status is "Armed" or "Buffering" ? Visibility.Visible : Visibility.Collapsed;
         MenuToggleReplay.Header = active || transitional ? "Stop replay" : "Start replay";
         MenuToggleReplay.IsEnabled = canToggle;
 
@@ -896,6 +1000,7 @@ public partial class MainWindow : Window
     {
         if (!_backgroundWorkRunning || _isRealClosing) return;
         _sprites.OnIdleCheck(_vm.IsReplayActive, appBusy: _vm.IsExporting || _vm.IsImporting ||
+            _vm.IsReplaySavePending || _vm.IsBackgroundWorkActive ||
             _vm.IsRecordingDiagnosticRunning || _vm.ShareService.IsBackgroundPreparing || _quitInProgress || _updateInstallInProgress,
             force);
     }
@@ -923,8 +1028,19 @@ public partial class MainWindow : Window
     private void ShowAndRestoreWindow()
     {
         if (_quitInProgress || _isRealClosing || _updateInstallInProgress) return;
+        if (!_hasRenderedVisibleFrame)
+        {
+            FlickStartupTrace.BeginVisibleWindow();
+        }
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
         Show();
-        WindowState = WindowState.Normal;
+        if (WindowState == WindowState.Minimized)
+        {
+            WindowState = WindowState.Normal;
+        }
         UpdateBackgroundWorkVisibility();
         if (_content == ShellContent.Editor)
         {
@@ -932,6 +1048,8 @@ public partial class MainWindow : Window
             if (EditorPanel.Player.Source is null) EditorPanel.ResetPlayerForSelection();
         }
         Activate();
+        ScheduleVisibleBackdropAndChrome();
+        InvalidateVisual();
     }
 
     private async void RealQuit()
@@ -979,8 +1097,12 @@ public partial class MainWindow : Window
         if (!_isRealClosing)
         {
             e.Cancel = true;
+            if (!_hasRenderedVisibleFrame)
+                FlickStartupTrace.StartedHidden();
             PrepareWindowForBackground();
+            ClearValue(BackgroundProperty);
             Hide();
+            UpdateBackgroundWorkVisibility();
             _backgroundReplayContext = true;
             _ = ApplyBackgroundReplayIntentAsync();
             if (!_trayHintShown)
@@ -993,11 +1115,18 @@ public partial class MainWindow : Window
             return;
         }
 
+        ContentRendered -= OnFirstContentRendered;
+        FirstVisibleFrameRendered = null;
+        HiddenTrayStartupCompleted = null;
+        UnhookCaptionHitTest();
         _settingsPage?.LeavePage();
         _settingsPage = null;
         DisposeFeatureModules();
         WorkspacePageHost.Content = null;
+        _vm.PropertyChanged -= WorkspacePresentationChanged;
         _vm.SettingsService.Changed -= OnSettingsServiceChanged;
+        _vm.RewindSnapshotSaved -= OnRewindSnapshotSaved;
+        _vm.RewindFailed -= OnRewindFailed;
         _idleWorkTimer.Stop();
         _vm.CaptureHost.LevelsReceived -= OnLevelsReceived;
         EditorPanel.Shutdown();
@@ -1013,6 +1142,8 @@ public partial class MainWindow : Window
         if (_notifyIcon != null)
         {
             _notifyIcon.Visible = false;
+            _notifyIcon.ContextMenuStrip?.Dispose();
+            _notifyIcon.ContextMenuStrip = null;
             _notifyIcon.Dispose();
             _notifyIcon = null;
         }
@@ -1476,15 +1607,23 @@ public partial class MainWindow : Window
     private async void OnSettingsServiceChanged(AppSettings current)
     {
         if (_isRealClosing || Dispatcher.HasShutdownStarted) return;
-        var effects = SettingsChangeRules.Diff(_appliedSettings, current);
+        var previous = _appliedSettings;
+        var effects = SettingsChangeRules.Diff(previous, current);
         _appliedSettings = AppSettingsService.Clone(current);
         if (effects == SettingsEffects.None) return;
         // A fixture window is never loaded: no hotkeys, no helper and no game polling there.
         if (effects.HasFlag(SettingsEffects.Hotkeys) && _runtimeInitialized) RegisterHotkeys();
         if (effects.HasFlag(SettingsEffects.Export))
         {
-            _vm.RefreshExportPreferences();
-            EditorPanel.UpdateSharePresetSelection();
+            if (previous.DiscordTargetSizeMb != current.DiscordTargetSizeMb ||
+                !string.Equals(previous.ExportsFolder, current.ExportsFolder, StringComparison.OrdinalIgnoreCase))
+            {
+                _vm.RefreshExportPreferences();
+            }
+            if (previous.DiscordTargetSizeMb != current.DiscordTargetSizeMb)
+            {
+                EditorPanel.UpdateSharePresetSelection();
+            }
         }
         if (effects.HasFlag(SettingsEffects.ResourceUsage)) _vm.RefreshResourceUsagePreferences();
         PresentFirstRun();
@@ -1503,7 +1642,8 @@ public partial class MainWindow : Window
                 // Never a resource retry from an edit: only an explicit "Try again" passes that.
                 if (effects.HasFlag(SettingsEffects.GameDetection))
                     await _vm.ApplyGameDetectionPreferencesAsync();
-                await ApplyBackgroundReplayIntentAsync();
+                if (effects.HasFlag(SettingsEffects.BackgroundReplay))
+                    await ApplyBackgroundReplayIntentAsync();
             }
             catch (Exception) { _vm.StatusDetails = "Check recording health to resume replay."; }
             UpdateStatusBadgeColor();
@@ -1512,7 +1652,8 @@ public partial class MainWindow : Window
 
     private bool UpdateRequiresFinishingWork() =>
         _vm.IsCaptureActive || _vm.IsReplaySavePending || _vm.IsImporting || _vm.IsExporting ||
-        _vm.IsBackgroundWorkActive;
+        _vm.IsBackgroundWorkActive || _vm.ShareService.ActiveExportClipIds.Count > 0 ||
+        EditorPanel.IsKeepingRewind;
 
     private async System.Threading.Tasks.Task<string?> InstallUpdateAsync(DownloadedUpdate download, CancellationToken cancellationToken)
     {

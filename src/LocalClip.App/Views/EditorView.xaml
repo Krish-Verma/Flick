@@ -35,7 +35,6 @@
         <!-- A small subtle action in a section header ("Details", "Reset"). -->
         <Style x:Key="Editor.HeaderAction" TargetType="{x:Type Button}" BasedOn="{StaticResource Flick.Button.Subtle}">
             <Setter Property="MinHeight" Value="28"/>
-            <Setter Property="Height" Value="28"/>
             <Setter Property="Padding" Value="8,0"/>
             <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Caption}"/>
             <Setter Property="HorizontalAlignment" Value="Right"/>
@@ -430,7 +429,7 @@
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <TextBlock x:Name="TxtShareExportStatus" Text="{Binding Main.ShareStatusSummary}" Style="{StaticResource Flick.Text.Caption}"
-                                               TextWrapping="Wrap" MaxHeight="32" TextTrimming="CharacterEllipsis" ToolTip="{Binding Main.ExportStatusMessage}"
+                                               TextWrapping="Wrap" MaxHeight="64" TextTrimming="CharacterEllipsis" ToolTip="{Binding Main.ExportStatusMessage}"
                                                AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center"/>
                                     <!-- Only when the summary was shortened: the full cause and recovery. -->
                                     <Button x:Name="BtnShareStatusDetails" Grid.Column="1" Content="Details" Click="ShareDetails_Click" Margin="8,0,0,0"

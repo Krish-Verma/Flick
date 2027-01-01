@@ -44,13 +44,38 @@ public static class RecordingProfiles
         return (long)Math.Ceiling((videoBitrateKbps + audioKbps) * 1000d / 8d * durationSeconds * 1.15d);
     }
 
+    public const int MinVideoBitrateKbps = 100;
+    public const int MaxVideoBitrateKbps = 50_000;
     public const int MinAutoReplayBufferMb = 256;
     public const int MaxAutoReplayBufferMb = 1024;
+    public const long MinHostMemorySafetyLimitBytes = 768L * 1024 * 1024;
+    public const long HostMemoryHeadroomBytes = 512L * 1024 * 1024;
+    public const long MaxHostMemorySafetyLimitBytes = 1536L * 1024 * 1024;
 
     /// <summary>Helper packet budget: the replay estimate plus 25% headroom, 256 MiB to 1 GiB.</summary>
     public static int AutoReplayBufferMegabytes(int durationSeconds, int videoBitrateKbps, bool microphone, int processAudioTracks = 0)
     {
         double estimateMib = EstimatedReplayBytes(durationSeconds, videoBitrateKbps, microphone, processAudioTracks) / 1_048_576d;
         return (int)Math.Clamp(Math.Ceiling(estimateMib * 1.25d), MinAutoReplayBufferMb, MaxAutoReplayBufferMb);
+    }
+
+    /// <summary>
+    /// Runtime private-bytes safety ceiling for the native capture helper: scales above the
+    /// configured replay packet budget plus OBS/D3D11/encoder headroom, clamped to 768..1536 MiB.
+    /// </summary>
+    public static long HostMemorySafetyLimitBytes(int bufferMegabytes)
+    {
+        long configuredBytes = Math.Max(0L, bufferMegabytes) * 1_048_576L;
+        return Math.Clamp(configuredBytes + HostMemoryHeadroomBytes, MinHostMemorySafetyLimitBytes, MaxHostMemorySafetyLimitBytes);
+    }
+
+    public static long HostMemorySafetyLimitBytes(AppSettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        int processAudioTracks = LocalClip.Core.Audio.AudioCapturePolicy.IsSeparated(settings)
+            ? (settings.GameAudioSource != null ? 1 : 0) + (settings.VoiceAudioSource != null ? 1 : 0) : 0;
+        int bufferMb = AutoReplayBufferMegabytes(
+            settings.ReplayDurationSeconds, settings.VideoBitrateKbps, settings.EnableMicrophone, processAudioTracks);
+        return HostMemorySafetyLimitBytes(bufferMb);
     }
 }

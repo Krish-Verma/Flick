@@ -41,7 +41,19 @@ public class AudioFilterGraphTests
         };
 
         string filter = ClipExporter.BuildAudioMixFilter(tracks);
-        Assert.Equal("[0:a:0]volume=1.25,alimiter=limit=0.98[outa]", filter);
+        Assert.Equal("[0:a:0]volume=1.250,alimiter=limit=0.98[outa]", filter);
+    }
+
+    [Fact]
+    public void TestLowNonZeroGainRetainsThreeDecimalPrecision()
+    {
+        var tracks = new List<AudioTrackInfo>
+        {
+            new AudioTrackInfo { TrackIndex = 0, IsMuted = false, Gain = 0.002 }
+        };
+
+        string filter = ClipExporter.BuildAudioMixFilter(tracks);
+        Assert.Equal("[0:a:0]volume=0.002,alimiter=limit=0.98[outa]", filter);
     }
 
     [Fact]
@@ -56,9 +68,9 @@ public class AudioFilterGraphTests
 
         string filter = ClipExporter.BuildAudioMixFilter(tracks);
         
-        Assert.Contains("[0:a:0]volume=1.00[a0];", filter);
-        Assert.Contains("[0:a:1]volume=0.80[a1];", filter);
-        Assert.Contains("[0:a:2]volume=1.50[a2];", filter);
+        Assert.Contains("[0:a:0]volume=1.000[a0];", filter);
+        Assert.Contains("[0:a:1]volume=0.800[a1];", filter);
+        Assert.Contains("[0:a:2]volume=1.500[a2];", filter);
         Assert.Contains("[a0][a1][a2]amix=inputs=3:normalize=0,alimiter=limit=0.98[outa]", filter);
     }
 }

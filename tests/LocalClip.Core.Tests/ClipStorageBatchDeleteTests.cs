@@ -131,9 +131,13 @@ public sealed class ClipStorageBatchDeleteTests : IDisposable
             var read = Task.Run(() => storage.GetAllClips().Count);
             Assert.True(read.Wait(TimeSpan.FromSeconds(5)), "The library lock was held during the file operation.");
             Assert.Equal(2, read.Result);
-            // The pending clip cannot be deleted twice, by either path.
+            // The pending clip cannot be deleted twice or mutated while deletion is in flight.
             Assert.False(Task.Run(() => storage.DeleteClip(target.Id, moveToRecycleBin: false)).Result);
             Assert.Equal(new[] { target.Id }, Task.Run(() => storage.DeleteClips(new[] { target.Id }, moveToRecycleBin: false)).Result.Failed);
+            Assert.False(Task.Run(() => storage.TryUpdateExistingClip(target, target.OriginalFilePath, target.ConnectedFolderId, c => c.Title = "ShouldNotCommit")).Result);
+            var replacement = new ClipMetadata { Id = target.Id, OriginalFilePath = target.OriginalFilePath, Title = "ShouldNotOverwrite" };
+            Assert.True(Task.Run(() => storage.AddOrUpdateClip(replacement)).Wait(TimeSpan.FromSeconds(5)));
+            Assert.Same(target, storage.GetClipById(target.Id));
             Assert.True(File.Exists(target.OriginalFilePath)); // Nothing moved before the shell operation.
         };
 
@@ -154,8 +158,7 @@ public sealed class ClipStorageBatchDeleteTests : IDisposable
         var clip = new ClipMetadata { OriginalFilePath = Media("moving.mkv") };
         storage.AddOrUpdateClip(clip);
         string relocated = Media("relocated.mkv");
-        storage.BeforeBatchFileOperation = _ =>
-            Assert.True(storage.TryUpdateExistingClip(clip, clip.OriginalFilePath, clip.ConnectedFolderId, c => c.OriginalFilePath = relocated));
+        storage.BeforeBatchFileOperation = _ => clip.OriginalFilePath = relocated;
 
         var result = storage.DeleteClips(new[] { clip.Id }, moveToRecycleBin: false);
 

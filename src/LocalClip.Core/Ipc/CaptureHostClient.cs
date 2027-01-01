@@ -14,6 +14,7 @@ public class CaptureHostClient : IDisposable
 {
     private readonly object _lifecycleGate = new();
     private System.Diagnostics.Process? _process;
+    private long _helperGeneration;
     private StreamWriter? _writer;
     private JobObject? _jobObject;
     private readonly PendingReplaySaves _pendingSaves = new();
@@ -42,6 +43,8 @@ public class CaptureHostClient : IDisposable
     public bool HasPendingReplaySaves => _pendingSaves.Count != 0;
     public event Action? PendingReplaySavesChanged;
     public event Action<string>? ReplaySaveAborted;
+    /// <summary>Optional bounded diagnostic sink for native CaptureHost stderr lines.</summary>
+    public Action<string>? DiagnosticLogger { get; set; }
 
     private volatile bool _expectedShutdown;
     private volatile bool _hostExitConfirmed = true;
@@ -55,6 +58,10 @@ public class CaptureHostClient : IDisposable
         }
     }
     public int? HostProcessId => IsRunning ? _process?.Id : null;
+    public long HelperGeneration
+    {
+        get { lock (_lifecycleGate) return _helperGeneration; }
+    }
     // A live process alone is not evidence that its IPC is responsive. Reset
     // this evidence whenever the owned helper is replaced or disposed.
     public bool HasResponded
@@ -139,6 +146,7 @@ public class CaptureHostClient : IDisposable
         try
         {
             _process = System.Diagnostics.Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch CaptureHost");
+            _helperGeneration++;
             _hostExitConfirmed = false;
             if (!_jobObject.AssignProcess(_process))
             {
@@ -239,8 +247,12 @@ public class CaptureHostClient : IDisposable
         }
         else if (eventName == "fault" && data is JsonElement fault && fault.ValueKind == JsonValueKind.Object)
         {
-            string reason = fault.TryGetProperty("reason", out var value) ? value.GetString() ?? "Unknown fault" : "Unknown fault";
-            NotifySubscribers(FaultOccurred, handler => handler(reason));
+            string? reason = fault.TryGetProperty("reason", out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() : null;
+            if (string.IsNullOrWhiteSpace(reason) && fault.TryGetProperty("fault_detail", out var detail) &&
+                detail.ValueKind == JsonValueKind.String)
+                reason = detail.GetString();
+            NotifySubscribers(FaultOccurred, handler => handler(string.IsNullOrWhiteSpace(reason) ? "Unknown fault" : reason));
         }
         else if (eventName == "levels" && data is JsonElement levels && levels.ValueKind == JsonValueKind.Object)
         {
@@ -276,14 +288,56 @@ public class CaptureHostClient : IDisposable
 
     private void ReadStderrLoop(System.Diagnostics.Process process, StreamReader reader, CancellationToken token)
     {
+        const int maxLinesPerWindow = 200;
+        const int maxLineLength = 1024;
+        long windowStartTicks = Stopwatch.GetTimestamp();
+        int emittedInWindow = 0;
+        int suppressedInWindow = 0;
+
+        void Emit(string message)
+        {
+            var logger = DiagnosticLogger;
+            if (logger != null)
+            {
+                try { logger(message); }
+                catch { }
+            }
+            else
+            {
+                Debug.WriteLine("[CaptureHost] " + message);
+            }
+        }
+
         try
         {
             while (!token.IsCancellationRequested && !reader.EndOfStream)
             {
                 string? line = reader.ReadLine();
                 if (!ReferenceEquals(_process, process)) break;
-                if (!string.IsNullOrWhiteSpace(line)) { Console.WriteLine("[CaptureHost] " + line); }
+                if (string.IsNullOrWhiteSpace(line)) continue;
+
+                long now = Stopwatch.GetTimestamp();
+                if (Stopwatch.GetElapsedTime(windowStartTicks, now) >= TimeSpan.FromSeconds(60))
+                {
+                    if (suppressedInWindow > 0)
+                        Emit($"(stderr rate-limited; suppressed {suppressedInWindow} lines in the last 60 s)");
+                    windowStartTicks = now;
+                    emittedInWindow = 0;
+                    suppressedInWindow = 0;
+                }
+
+                if (emittedInWindow >= maxLinesPerWindow)
+                {
+                    suppressedInWindow++;
+                    continue;
+                }
+
+                emittedInWindow++;
+                string trimmed = line.Length > maxLineLength ? line[..maxLineLength] + "…" : line;
+                Emit(trimmed);
             }
+            if (suppressedInWindow > 0)
+                Emit($"(stderr rate-limited; suppressed {suppressedInWindow} lines before helper exit)");
         }
         catch { }
     }
@@ -441,7 +495,7 @@ public class CaptureHostClient : IDisposable
         return values;
     }
 
-    public async Task<CaptureHostCapabilities> GetCapabilitiesAsync()
+    public async Task<CaptureHostCapabilities> GetCapabilitiesAsync(Action<long>? onGenerationAcquired = null)
     {
         Task<IpcResponse> reply;
         System.Diagnostics.Process? helper;
@@ -449,6 +503,9 @@ public class CaptureHostClient : IDisposable
         {
             if (!IsRunning) StartCore();
             helper = _process;
+            // Record the exact launched generation before awaiting IPC so callers
+            // can scope cancellation cleanup to this helper without nested locks.
+            onGenerationAcquired?.Invoke(_helperGeneration);
             reply = SendCommandAsync("get_capabilities");
         }
         var capabilities = CaptureHostCapabilities.FromResponse(await reply.ConfigureAwait(false));
@@ -463,10 +520,11 @@ public class CaptureHostClient : IDisposable
 
     public async Task<bool> StartCaptureAsync(AppSettings settings, CaptureStartOptions? options = null)
     {
+        long? ownedGeneration = null;
         if ((options?.EnableSystemAudio ?? true) && LocalClip.Core.Audio.AudioCapturePolicy.IsSeparated(settings))
         {
             LocalClip.Core.Audio.AudioCapturePolicy.Validate(settings);
-            var capabilities = await GetCapabilitiesAsync().ConfigureAwait(false);
+            var capabilities = await GetCapabilitiesAsync(gen => ownedGeneration = gen).ConfigureAwait(false);
             if (!capabilities.ExactProcessAudio) throw new InvalidOperationException("This Windows/helper version does not support exact app audio. Select System Audio explicitly or update Flick.");
         }
         CurrentProfile = null;
@@ -484,6 +542,7 @@ public class CaptureHostClient : IDisposable
                         throw new InvalidOperationException(options.RequiresDiagnosticCapabilities
                             ? "Verify capture helper capabilities before starting a consented recording test."
                             : "Verify capture helper capabilities before starting identity-bound capture.");
+                    ownedGeneration = _helperGeneration;
                     if (options.RequiresDiagnosticCapabilities && !_capabilities.SupportsSafeDiagnostics)
                         throw new InvalidOperationException("Verify capture helper capabilities before starting a consented recording test.");
                     if (options.RequiresSourceIdentityBinding && !_capabilities.SourceIdentityBinding)
@@ -491,14 +550,18 @@ public class CaptureHostClient : IDisposable
                 }
                 reply = SendCommandCoreAsync("start_capture", CreateStartParameters(settings, options), 60000,
                     options?.RequiresCapabilities == true ? _process : null);
+                // Capture after SendCommandCoreAsync's synchronous start preamble so a
+                // cold start owns the newly launched helper generation, not the old one.
+                ownedGeneration = _helperGeneration;
             }
             response = await reply.ConfigureAwait(false);
         }
         catch
         {
             // A timed-out native startup must not later begin an unacknowledged
-            // capture. Closing the confined helper also ends pending attempts.
-            Dispose();
+            // capture. Scope cleanup to the generation this attempt owned so it
+            // never kills a replacement helper started concurrently.
+            if (ownedGeneration is long gen) DisposeIfGenerationMatches(gen);
             throw;
         }
         var result = CaptureStartResult.FromResponse(response);
@@ -576,7 +639,7 @@ public class CaptureHostClient : IDisposable
         if (!IsRunning) return true;
         try
         {
-            var resp = await SendCommandAsync("stop_capture", null, 30000);
+            var resp = await SendCommandAsync("stop_capture", null, 35000);
             return resp.Ok;
         }
         catch
@@ -591,7 +654,7 @@ public class CaptureHostClient : IDisposable
         _expectedShutdown = true;
         try
         {
-            await SendCommandAsync("shutdown", null, 30000);
+            await SendCommandAsync("shutdown", null, 35000);
         }
         catch { }
 
@@ -609,6 +672,16 @@ public class CaptureHostClient : IDisposable
         await Task.Run(Dispose);
     }
 
+    public bool DisposeIfGenerationMatches(long expectedGeneration)
+    {
+        lock (_lifecycleGate)
+        {
+            if (_helperGeneration != expectedGeneration) return false;
+            DisposeCore();
+            return true;
+        }
+    }
+
     public void Dispose()
     {
         lock (_lifecycleGate) DisposeCore();
@@ -616,11 +689,13 @@ public class CaptureHostClient : IDisposable
 
     private void DisposeCore()
     {
+        _helperGeneration++;
         _expectedShutdown = true;
         CurrentProfile = null;
         _capabilities = null;
         _respondedProcess = null;
-        _cts?.Cancel();
+        try { _cts?.Cancel(); }
+        catch (ObjectDisposedException) { }
         _router.FailAll(new ObjectDisposedException(nameof(CaptureHostClient)));
         try
         {

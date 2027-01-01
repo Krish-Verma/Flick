@@ -44,13 +44,22 @@ public static class AutoGameRecognizer
         @"\Ubisoft Game Launcher\games\",
         @"\XboxGames\",
         @"\GOG Galaxy\Games\",
+        @"\GOG Games\",
+        @"\Loading Bay\",
+        @"\NetEase\",
+        @"\Program Files\ModifiableWindowsApps\",
+        @"\HoYoPlay\games\",
+        @"\Rockstar Games\",
+        @"\Wargaming.net\",
+        @"\Amazon Games\Library\",
+        @"\Itch\apps\",
     ];
 
     // Launcher installs and shared tooling that live under a library root.
     private static readonly HashSet<string> ExcludedLibraryFolders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Steamworks Shared", "SteamVR", "Launcher", "DirectXRedist", "Riot Client", "EA Desktop", "EA app",
-        "Battle.net", "Origin",
+        "Battle.net", "Origin", "Loading Bay", "HoYoPlay", "Rockstar Games Launcher", "Social Club",
     };
 
     // Xbox / Game Pass and other Microsoft Store packages: ...\WindowsApps\<Name>_<Version>_<Arch>__<Publisher>\.
@@ -101,6 +110,8 @@ public static class AutoGameRecognizer
         "UbisoftConnect.exe", "upc.exe", "UplayWebCore.exe", "UbisoftGameLauncher.exe", "UbisoftGameLauncher64.exe",
         "GalaxyClient.exe", "GalaxyClient Helper.exe", "XboxPcApp.exe",
         "vgtray.exe", "vgc.exe", "BEService.exe", "BEService_x64.exe", "BELauncher.exe", "DXSETUP.exe",
+        "LoadingBay.exe", "LoadingBayHelper.exe", "HoYoPlay.exe", "hyp.exe",
+        "AntiCheatExpert.exe", "ACE-Tray.exe", "SGuard64.exe", "SGuardSvc64.exe",
         "ui32.exe", "obs64.exe", "blender.exe",
     };
 
@@ -153,7 +164,8 @@ public static class AutoGameRecognizer
         if (GameNameResolver.TryGetKnownName(exeName, windowTitle ?? "", out string known))
             return new(known, path, GameRecognitionSource.KnownTitle);
         if (LibraryFolder(path) is { } folder) return new(folder, path, GameRecognitionSource.LauncherLibrary);
-        return StorePackageGame(path, exeName, windowTitle) is { } name ? new(name, path, GameRecognitionSource.LauncherLibrary) : null;
+        if (StorePackageGame(path, exeName, windowTitle) is { } storeName) return new(storeName, path, GameRecognitionSource.LauncherLibrary);
+        return UnrealShippingGame(path, exeName, windowTitle) is { } unrealName ? new(unrealName, path, GameRecognitionSource.LauncherLibrary) : null;
     }
 
     public static ApprovedGameProfile? MatchProfile(string path, IReadOnlyList<ApprovedGameProfile>? profiles) =>
@@ -182,12 +194,26 @@ public static class AutoGameRecognizer
         if (game.Source != GameRecognitionSource.ApprovedProfile && DetectedGames.IsIgnored(game.ExecutablePath, ignoredExecutables))
             return new(GameDetectionReason.NoMatch);
         if (!foreground.Eligible || foreground.Width < MinimumWidth || foreground.Height < MinimumHeight)
-            return new(GameDetectionReason.Ineligible);
+            return new(GameDetectionReason.Ineligible, null, foreground, game);
         if (suppressed?.Any(process => process.Matches(foreground.Process)) == true)
             return new(GameDetectionReason.Suppressed);
         var profile = game.Source == GameRecognitionSource.ApprovedProfile ? MatchProfile(game.ExecutablePath, profiles) : null;
         return new(GameDetectionReason.Eligible, profile, foreground, game);
     }
+
+    /// <summary>
+    /// True when a foreground window satisfies every shape and identity rule for
+    /// automatic game replay except verifiable standard elevation (e.g. a
+    /// protected anti-cheat process or elevated game where TOKEN_QUERY was denied).
+    /// Detection stays separate from automatic recording authorization: such a
+    /// window remains <see cref="GameDetectionReason.Ineligible"/>.
+    /// </summary>
+    public static bool IsProtectedGameWindow(GameWindowObservation? window) =>
+        window != null && window.ElevationUnknown && window.IdentityComplete && window.Process.IsComplete &&
+        window.Hwnd != 0 && window.Visible && !window.Minimized && !window.Cloaked && !window.ToolWindow &&
+        window.Width >= MinimumWidth && window.Height >= MinimumHeight &&
+        !string.IsNullOrWhiteSpace(window.Title) && !string.IsNullOrWhiteSpace(window.WindowClass) &&
+        window.WindowClass is not ("Progman" or "WorkerW" or "Shell_TrayWnd");
 
     /// <summary>
     /// Approved-profile sessions keep main's rule on the one revalidated window
@@ -293,5 +319,42 @@ public static class AutoGameRecognizer
             return folder;
         }
         return null;
+    }
+
+    private static readonly HashSet<string> GenericUnrealSegments = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Engine", "Game", "ShooterGame", "Client", "Content", "Shipping", "UE4Game", "UnrealGame", "Binaries", "Windows", "Win64", "WinGDK",
+    };
+
+    /// <summary>
+    /// Unreal Engine 4/5 shipping binaries (*-Win64-Shipping.exe / *-WinGDK-Shipping.exe)
+    /// installed outside the known launcher library roots (e.g., custom drive folders).
+    /// Requires the standard \Binaries\Win64\ or \Binaries\WinGDK\ game layout.
+    /// </summary>
+    private static string? UnrealShippingGame(string path, string exeName, string? windowTitle)
+    {
+        bool shippingExe = exeName.EndsWith("-Win64-Shipping.exe", StringComparison.OrdinalIgnoreCase) ||
+                           exeName.EndsWith("-WinGDK-Shipping.exe", StringComparison.OrdinalIgnoreCase);
+        if (!shippingExe) return null;
+        int binariesIndex = path.IndexOf(@"\Binaries\Win64\", StringComparison.OrdinalIgnoreCase);
+        if (binariesIndex < 0) binariesIndex = path.IndexOf(@"\Binaries\WinGDK\", StringComparison.OrdinalIgnoreCase);
+        if (binariesIndex <= 3) return null;
+        int parentSlash = path.LastIndexOf('\\', binariesIndex - 1);
+        if (parentSlash >= 0 && binariesIndex - parentSlash - 1 > 0)
+        {
+            string parentFolder = path[(parentSlash + 1)..binariesIndex].Trim();
+            if (parentFolder.Length is > 0 and <= ClipOrganization.MaxGameNameLength &&
+                !GenericUnrealSegments.Contains(parentFolder))
+                return parentFolder;
+        }
+        string stem = Path.GetFileNameWithoutExtension(exeName);
+        int suffixLen = exeName.EndsWith("-Win64-Shipping.exe", StringComparison.OrdinalIgnoreCase)
+            ? "-Win64-Shipping".Length : "-WinGDK-Shipping".Length;
+        string cleanedStem = stem.Length > suffixLen ? stem[..^suffixLen].Trim() : "";
+        if (cleanedStem.Length is > 0 and <= ClipOrganization.MaxGameNameLength &&
+            !GenericUnrealSegments.Contains(cleanedStem))
+            return cleanedStem;
+        string resolved = GameNameResolver.Resolve(exeName, windowTitle ?? "").Trim();
+        return resolved.Length is > 0 and <= ClipOrganization.MaxGameNameLength ? resolved : null;
     }
 }

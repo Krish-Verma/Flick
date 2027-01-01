@@ -273,9 +273,33 @@ public partial class MainViewModel
     /// <summary>True while the shell's sprite worker runs ffmpeg. Set by the shell (spec 6.2: one ffmpeg job at a time).</summary>
     public Func<bool> IsSpriteWorkRunning { get; set; } = () => false;
 
-    private void OnIdleShareTick(object? sender, EventArgs args) =>
+    private void SyncIdleMonitorCaptureTarget()
+    {
+        if (!CaptureActive)
+        {
+            IdleMonitor.SetActiveCaptureWindow(0, 0);
+            return;
+        }
+        if (_automaticGame is { } game)
+        {
+            IdleMonitor.SetActiveCaptureWindow(game.Hwnd, game.Process.Pid);
+            return;
+        }
+        if (SelectedTarget is { Type: "Window" } window)
+        {
+            IdleMonitor.SetActiveCaptureWindow(window.WindowHwnd, window.WindowPid);
+            return;
+        }
+        IdleMonitor.SetActiveCaptureWindow(0, 0);
+    }
+
+    private void OnIdleShareTick(object? sender, EventArgs args)
+    {
+        SyncIdleMonitorCaptureTarget();
         _shareService.OnIdleCheck(CaptureActive, appBusy: IsExporting || IsImporting || _isPreparingToQuit ||
-            _isRecordingDiagnosticRunning || _gameAutomationBusy || IsSpriteWorkRunning());
+            _isRecordingDiagnosticRunning || _gameAutomationBusy || IsReplaySavePending || IsBackgroundWorkActive ||
+            IsSpriteWorkRunning());
+    }
 
     private void DisposeServices()
     {

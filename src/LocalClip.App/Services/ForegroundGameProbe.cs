@@ -19,7 +19,7 @@ public sealed class ForegroundGameProbe
     private readonly Dictionary<uint, CachedProcess> _processes = new();
     private readonly uint _selfPid = (uint)Environment.ProcessId;
 
-    private sealed record CachedProcess(ulong CreationTime, string? ExecutablePath, bool Elevated);
+    private sealed record CachedProcess(ulong CreationTime, string? ExecutablePath, ProcessElevation Elevation);
 
     /// <summary>The foreground top-level window, or null for none, Flick itself or an unreadable process.</summary>
     public GameWindowObservation? Probe()
@@ -36,17 +36,22 @@ public sealed class ForegroundGameProbe
         if (titleLength < 0 || titleLength > 32768) return null;
         var title = new StringBuilder(titleLength + 1);
         GetWindowTextW(hwnd, title, title.Capacity);
+        string windowTitle = title.ToString();
         var windowClass = new StringBuilder(256);
         if (GetClassNameW(hwnd, windowClass, windowClass.Capacity) == 0 || !GetWindowRect(hwnd, out var bounds)) return null;
         bool cloakKnown = DwmGetWindowAttribute(hwnd, 14, out int cloaked, sizeof(int)) == 0;
         // The window must still belong to the same process after the reads.
         if (GetWindowThreadProcessId(hwnd, out uint afterPid) == 0 || afterPid != pid || !IsWindow(hwnd)) return null;
-        return new(process.Identity, unchecked((ulong)hwnd.ToInt64()), title.ToString(), windowClass.ToString(),
+
+        return new(process.Identity, unchecked((ulong)hwnd.ToInt64()), windowTitle, windowClass.ToString(),
             IsWindowVisible(hwnd), IsIconic(hwnd), cloaked != 0, (GetWindowLongPtrW(hwnd, -20).ToInt64() & 0x80) != 0,
-            bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, cloakKnown, process.Elevated, IsForeground: true);
+            bounds.Right - bounds.Left, bounds.Bottom - bounds.Top, cloakKnown,
+            Elevated: process.Elevation != ProcessElevation.Standard,
+            IsForeground: true,
+            ElevationUnknown: process.Elevation == ProcessElevation.Unknown);
     }
 
-    private (GameProcessIdentity Identity, bool Elevated)? ReadProcess(uint pid)
+    private (GameProcessIdentity Identity, ProcessElevation Elevation)? ReadProcess(uint pid)
     {
         IntPtr handle = OpenProcess(QueryLimitedInformation, false, pid);
         if (handle == IntPtr.Zero) return null;
@@ -59,14 +64,16 @@ public sealed class ForegroundGameProbe
             lock (_gate) _processes.TryGetValue(pid, out entry);
             if (entry == null || entry.CreationTime != created)
             {
-                entry = new(created, QueryPath(handle), QueryElevated(handle));
+                entry = new(created, QueryPath(handle), QueryElevation(handle));
                 lock (_gate)
                 {
                     if (_processes.Count >= MaximumCachedProcesses) _processes.Clear();
                     _processes[pid] = entry;
                 }
             }
-            return entry.ExecutablePath is { } path ? (new GameProcessIdentity(path, pid, created), entry.Elevated) : null;
+            return entry.ExecutablePath is { } path
+                ? (new GameProcessIdentity(path, pid, created), entry.Elevation)
+                : null;
         }
         finally { CloseHandle(handle); }
     }
@@ -84,11 +91,19 @@ public sealed class ForegroundGameProbe
         return null;
     }
 
-    // Unknown elevation fails closed: an unreadable token is treated as elevated.
-    private static bool QueryElevated(IntPtr handle)
+    // Unknown elevation fails closed: ERROR_ACCESS_DENIED can mean either an
+    // elevated process or a kernel anti-cheat stripping TOKEN_QUERY, and a
+    // standard-user process cannot safely distinguish the two.
+    private static ProcessElevation QueryElevation(IntPtr handle)
     {
-        if (!OpenProcessToken(handle, 8, out IntPtr token)) return true;
-        try { return !GetTokenInformation(token, 20, out int elevation, sizeof(int), out _) || elevation != 0; }
+        if (!OpenProcessToken(handle, 8, out IntPtr token))
+            return ProcessElevation.Unknown;
+        try
+        {
+            if (!GetTokenInformation(token, 20, out int elevation, sizeof(int), out _))
+                return ProcessElevation.Unknown;
+            return elevation != 0 ? ProcessElevation.Elevated : ProcessElevation.Standard;
+        }
         finally { CloseHandle(token); }
     }
 
@@ -113,6 +128,6 @@ public sealed class ForegroundGameProbe
     private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, StringBuilder path, ref uint size);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetProcessTimes(IntPtr process, out FileTime creation, out FileTime exit, out FileTime kernel, out FileTime user);
-    [DllImport("advapi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
     [DllImport("advapi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int returned);
 }

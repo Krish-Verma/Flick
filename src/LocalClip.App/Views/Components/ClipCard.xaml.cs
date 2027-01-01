@@ -42,8 +42,19 @@ public partial class ClipCard : UserControl
         DataContextChanged += OnDataContextChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
-        // A card realized again (same data, cached row) asks for its strip and still too.
-        IsVisibleChanged += (_, e) => { if (e.NewValue is true) Realized(); };
+        // A card realized again (same data, cached row) asks for its strip and still too;
+        // hiding releases sprite brushes so decoded strips are not retained while in the tray.
+        IsVisibleChanged += (_, e) =>
+        {
+            if (e.NewValue is true) Realized();
+            else if (e.NewValue is false)
+            {
+                EndScrub();
+                _stillGeneration++;
+                StillSurface.Fill = null;
+                StillSurface.Visibility = Visibility.Collapsed;
+            }
+        };
         MouseEnter += (_, _) => UpdateChrome();
         MouseLeave += (_, _) => UpdateChrome();
         PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDown;
@@ -91,6 +102,7 @@ public partial class ClipCard : UserControl
         EndScrub();
         _stillGeneration++;
         StillSurface.Fill = null;
+        StillSurface.Visibility = Visibility.Collapsed;
     }
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)

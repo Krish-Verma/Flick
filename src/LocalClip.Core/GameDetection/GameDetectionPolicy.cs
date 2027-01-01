@@ -23,11 +23,17 @@ public sealed record GameProcessIdentity(string ExecutablePath, uint Pid, ulong 
         string.Equals(ExecutablePath, other.ExecutablePath, StringComparison.OrdinalIgnoreCase);
 }
 
+public enum ProcessElevation { Standard, Elevated, Unknown }
+
 public sealed record GameWindowObservation(GameProcessIdentity Process, ulong Hwnd, string Title,
     string WindowClass, bool Visible, bool Minimized, bool Cloaked, bool ToolWindow,
-    int Width, int Height, bool IdentityComplete = true, bool Elevated = false, bool IsForeground = false)
+    int Width, int Height, bool IdentityComplete = true, bool Elevated = false, bool IsForeground = false,
+    bool ElevationUnknown = false)
 {
-    public bool Eligible => IdentityComplete && !Elevated && Process.IsComplete && Hwnd != 0 &&
+    public ProcessElevation Elevation => ElevationUnknown ? ProcessElevation.Unknown
+        : Elevated ? ProcessElevation.Elevated : ProcessElevation.Standard;
+
+    public bool Eligible => IdentityComplete && !Elevated && !ElevationUnknown && Process.IsComplete && Hwnd != 0 &&
         Visible && !Minimized && !Cloaked && !ToolWindow && Width >= 100 && Height >= 100 &&
         !string.IsNullOrWhiteSpace(Title) && !string.IsNullOrWhiteSpace(WindowClass) &&
         WindowClass is not ("Progman" or "WorkerW" or "Shell_TrayWnd");

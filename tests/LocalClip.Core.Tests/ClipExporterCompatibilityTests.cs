@@ -186,12 +186,86 @@ public class ClipExporterCompatibilityTests
     public async Task FallbackFileThatFailsDecodeIsNeverPromotedForSharing()
     {
         using var fixture = new ExportFixture();
-        var exporter = new FixtureExporter([InitFail, Ok()]) { DecodeClean = false };
+        var exporter = new FixtureExporter([InitFail, Ok(), Ok(), Ok()]) { DecodeClean = false };
         var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
         Assert.False(result.Success);
-        Assert.Equal(new[] { Nvenc, Amf }, exporter.Encoders);
-        Assert.Equal(1, exporter.DecodeCalls);
+        Assert.Equal(new[] { Nvenc, Amf, Qsv, X264 }, exporter.Encoders);
+        Assert.Equal(3, exporter.DecodeCalls);
         Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder));
+    }
+
+    [Fact]
+    public async Task HardwareOutputFailingMediaValidationFallsBackToSoftware()
+    {
+        using var fixture = new ExportFixture();
+        var exporter = new FixtureExporter([Ok(), Ok(), Ok(), Ok()])
+        {
+            ProbeValidForEncoder = enc => enc == X264
+        };
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(new[] { Nvenc, Amf, Qsv, X264 }, exporter.Encoders);
+        Assert.Empty(exporter.Failures.Snapshot());
+        Assert.Equal(4, exporter.ProbeCalls);
+        Assert.Equal(1, exporter.DecodeCalls);
+        Assert.True(File.Exists(result.ExportFilePath));
+        Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder, ".flick-export-*"));
+    }
+
+    [Fact]
+    public async Task HardwareOutputFailingDecodeFallsBackToSoftwareAndSucceeds()
+    {
+        using var fixture = new ExportFixture();
+        var exporter = new FixtureExporter([Ok(), Ok(), Ok(), Ok()])
+        {
+            DecodeCleanForEncoder = enc => enc == X264
+        };
+        var result = await exporter.ExportForDiscordAsync(fixture.Clip, fixture.Settings);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal(new[] { Nvenc, Amf, Qsv, X264 }, exporter.Encoders);
+        Assert.Empty(exporter.Failures.Snapshot());
+        Assert.Equal(4, exporter.DecodeCalls);
+        Assert.True(File.Exists(result.ExportFilePath));
+        Assert.Empty(Directory.EnumerateFiles(fixture.Settings.ExportsFolder, ".flick-export-*"));
+    }
+
+    [Fact]
+    public void SweepOrphanedExportTempsDeletesStaleTempsAndKeepsFreshLockedAndRealExports()
+    {
+        using var fixture = new ExportFixture();
+        string exportsDir = fixture.Settings.ExportsFolder;
+        Directory.CreateDirectory(exportsDir);
+
+        string staleTemp = Path.Combine(exportsDir, ".flick-export-0123456789abcdef0123456789abcdef.tmp.mp4");
+        string staleCopy = Path.Combine(exportsDir, ".flick-export-fedcba9876543210fedcba9876543210.copy.tmp.mp4");
+        string freshTemp = Path.Combine(exportsDir, ".flick-export-11111111222222223333333344444444.tmp.mp4");
+        string lockedTemp = Path.Combine(exportsDir, ".flick-export-aaaaaaaabbbbbbbbccccccccdddddddd.tmp.mp4");
+        string customTemp = Path.Combine(exportsDir, ".flick-export-custom.tmp.mp4");
+        string realExport = Path.Combine(exportsDir, "clip-10MB.mp4");
+
+        foreach (string path in new[] { staleTemp, staleCopy, freshTemp, lockedTemp, customTemp, realExport })
+            File.WriteAllBytes(path, [1, 2, 3, 4]);
+
+        DateTime oldUtc = DateTime.UtcNow.AddHours(-2);
+        File.SetLastWriteTimeUtc(staleTemp, oldUtc);
+        File.SetLastWriteTimeUtc(staleCopy, oldUtc);
+        File.SetLastWriteTimeUtc(lockedTemp, oldUtc);
+        File.SetLastWriteTimeUtc(customTemp, oldUtc);
+        File.SetLastWriteTimeUtc(realExport, oldUtc);
+
+        using (new FileStream(lockedTemp, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            int deleted = ClipExporter.SweepOrphanedExportTemps(exportsDir, TimeSpan.FromMinutes(30));
+            Assert.Equal(2, deleted);
+        }
+
+        Assert.False(File.Exists(staleTemp));
+        Assert.False(File.Exists(staleCopy));
+        Assert.True(File.Exists(freshTemp));
+        Assert.True(File.Exists(lockedTemp));
+        Assert.True(File.Exists(customTemp));
+        Assert.True(File.Exists(realExport));
+        Assert.Equal(0, ClipExporter.SweepOrphanedExportTemps(Path.Combine(exportsDir, "missing"), TimeSpan.FromMinutes(1)));
     }
 
     private sealed record EncodeOutcome(bool Success, int Bytes, string Stderr = "");
@@ -211,6 +285,8 @@ public class ClipExporterCompatibilityTests
         public int ProbeCalls { get; private set; }
         public int DecodeCalls { get; private set; }
         public bool DecodeClean { get; init; } = true;
+        public Func<string, bool>? ProbeValidForEncoder { get; init; }
+        public Func<string, bool>? DecodeCleanForEncoder { get; init; }
 
         // The 4-byte fixture source is not video: report it as unprobeable (no stream copy).
         protected override Task<ProbeResult> ProbeSourceAsync(string filePath, CancellationToken ct) =>
@@ -230,14 +306,19 @@ public class ClipExporterCompatibilityTests
         protected override Task<ProbeResult> ProbeExportAsync(string filePath, CancellationToken ct)
         {
             ProbeCalls++;
+            bool valid = ProbeValidForEncoder?.Invoke(Encoders[^1]) ?? true;
             return Task.FromResult(new ProbeResult {
-                IsValid = true, DurationSeconds = 10, VideoCodec = "h264", Width = 1920, Height = 1080,
-                AudioTracks = [new AudioTrackInfo { Codec = "aac" }]
+                IsValid = valid, DurationSeconds = 10, VideoCodec = "h264", Width = 1920, Height = 1080,
+                AudioTracks = [new AudioTrackInfo { Codec = "aac" }],
+                ErrorMessage = valid ? "" : "synthetic invalid media"
             });
         }
 
         protected override Task<bool> VerifyFullDecodeAsync(string filePath, CancellationToken ct, double mediaSeconds = 0)
-        { DecodeCalls++; return Task.FromResult(DecodeClean); }
+        {
+            DecodeCalls++;
+            return Task.FromResult(DecodeCleanForEncoder?.Invoke(Encoders[^1]) ?? DecodeClean);
+        }
     }
 
     private sealed class ExportFixture : IDisposable

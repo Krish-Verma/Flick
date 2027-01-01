@@ -86,9 +86,43 @@ public partial class MainViewModel
     public async Task<int> DeleteClipsAsync(IReadOnlyCollection<string> ids)
     {
         if (ids.Count == 0) return 0;
-        if (SelectedClip != null && ids.Contains(SelectedClip.Id)) SelectedClip = null;
-        var storage = _storage;
         var batch = ids.ToList();
+        var idSet = new HashSet<string>(batch, StringComparer.Ordinal);
+        int skippedExporting = 0;
+        bool overlapsForeground = ExportingClipId is { Length: > 0 } currentExportId && idSet.Contains(currentExportId);
+        bool overlapsShare = _shareService.ActiveExportClipIds.Any(idSet.Contains);
+        if (overlapsForeground || overlapsShare)
+        {
+            if (overlapsForeground) CancelExport();
+            if (overlapsShare) _shareService.CancelBackgroundWork();
+            var deadline = System.Diagnostics.Stopwatch.StartNew();
+            while (((ExportingClipId is { Length: > 0 } activeExportId && idSet.Contains(activeExportId)) ||
+                    _shareService.ActiveExportClipIds.Any(idSet.Contains)) &&
+                   deadline.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                await Task.Delay(50);
+            }
+            var stillExporting = new HashSet<string>(StringComparer.Ordinal);
+            if (ExportingClipId is { Length: > 0 } remainingExportId && idSet.Contains(remainingExportId))
+                stillExporting.Add(remainingExportId);
+            foreach (string activeId in _shareService.ActiveExportClipIds)
+                if (idSet.Contains(activeId)) stillExporting.Add(activeId);
+            if (stillExporting.Count > 0)
+            {
+                skippedExporting = batch.RemoveAll(stillExporting.Contains);
+                if (batch.Count == 0)
+                {
+                    await UiThread.On(_pollTimer.Dispatcher);
+                    ReloadClips();
+                    StatusDetails = skippedExporting == 1
+                        ? "Couldn't delete clip while its export is still finishing. Wait for cancellation and try again."
+                        : $"Couldn't delete {skippedExporting} clips while their exports are still finishing. Wait for cancellation and try again.";
+                    return 0;
+                }
+            }
+        }
+        if (SelectedClip != null && batch.Contains(SelectedClip.Id)) SelectedClip = null;
+        var storage = _storage;
         ClipDeleteBatch? result = null;
         try { result = await Task.Run(() => storage.DeleteClips(batch, moveToRecycleBin: true)); }
         catch (Exception error)
@@ -99,13 +133,18 @@ public partial class MainViewModel
         ReloadClips();
         if (result == null) return 0;
         int removed = result.Removed.Count, failed = result.Failed.Count;
+        string skippedNote = skippedExporting == 0 ? ""
+            : skippedExporting == 1 ? " 1 clip was kept because its export is still finishing."
+            : $" {skippedExporting} clips were kept because their exports are still finishing.";
         if (failed > 0)
-            StatusDetails = failed == 1 ? "One clip couldn't be removed. Its original was kept."
-                : $"{failed} clips couldn't be removed. Their originals were kept.";
+            StatusDetails = (failed == 1 ? "One clip couldn't be removed. Its original was kept."
+                : $"{failed} clips couldn't be removed. Their originals were kept.") + skippedNote;
         else if (removed > 0)
-            StatusDetails = result.ImportedRemoved == removed
+            StatusDetails = (result.ImportedRemoved == removed
                 ? (removed == 1 ? "Imported clip removed from library. Source file kept." : $"{removed} imported clips removed from library. Source files kept.")
-                : (removed == 1 ? "Original moved to the Recycle Bin." : $"{removed} clips moved to the Recycle Bin.");
+                : (removed == 1 ? "Original moved to the Recycle Bin." : $"{removed} clips moved to the Recycle Bin.")) + skippedNote;
+        else if (skippedExporting > 0)
+            StatusDetails = skippedNote.TrimStart();
         return removed;
     }
 

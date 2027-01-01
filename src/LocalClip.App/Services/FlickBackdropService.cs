@@ -2,6 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
+using System.Windows.Media;
 
 namespace LocalClip.App.Services;
 
@@ -106,7 +107,15 @@ public static class FlickBackdropService
     /// borderless window, per-frame effect, animation, timer or memory churn.
     /// Windows high-contrast remains fully owned by the OS.
     /// </summary>
-    public static bool TryApplyDarkTitleBar(Window window)
+    public static bool TryApplyDarkTitleBar(Window window) =>
+        TryApplyDarkTitleBar(window, suppressNativeCaptionChrome: true);
+
+    /// <summary>
+    /// Theme the real Windows caption attributes, optionally deferring
+    /// <see cref="SuppressNativeCaptionChrome"/> (which invokes <c>SWP_FRAMECHANGED</c>)
+    /// until <see cref="System.Windows.Shell.WindowChrome"/> and caption hit-testing settle.
+    /// </summary>
+    public static bool TryApplyDarkTitleBar(Window window, bool suppressNativeCaptionChrome)
     {
         ArgumentNullException.ThrowIfNull(window);
         if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000) ||
@@ -133,7 +142,7 @@ public static class FlickBackdropService
             }
             _ = DwmSetWindowAttribute(
                 hwnd, DwmwaBorderColor, ref edge, sizeof(int));
-            if (hasWindowChrome)
+            if (hasWindowChrome && suppressNativeCaptionChrome)
             {
                 SuppressNativeCaptionChrome(hwnd);
             }
@@ -156,10 +165,14 @@ public static class FlickBackdropService
     /// </summary>
     public static bool SafeDisplay { get; set; }
 
+    /// <summary>True whenever safe display or WPF software-only rendering is active.</summary>
+    public static bool IsSafeDisplayActive =>
+        SafeDisplay || RenderOptions.ProcessRenderMode == RenderMode.SoftwareOnly;
+
     public static bool TryApplyMica(Window window)
     {
         ArgumentNullException.ThrowIfNull(window);
-        if (SafeDisplay || !FlickVisualPreferences.CanUseTransparency ||
+        if (IsSafeDisplayActive || !FlickVisualPreferences.CanUseTransparency ||
             !OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621))
             return false;
 
@@ -178,7 +191,7 @@ public static class FlickBackdropService
     }
 
     /// <summary>Windows 11 22H2+ with transparency effects on: the transient Acrylic backdrop is available.</summary>
-    public static bool CanUseAcrylic => !SafeDisplay &&
+    public static bool CanUseAcrylic => !IsSafeDisplayActive &&
         FlickVisualPreferences.CanUseTransparency && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621);
 
     /// <summary>

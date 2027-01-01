@@ -473,17 +473,49 @@ public partial class ShelfView : UserControl
         try
         {
             if (!SharePreviewLoader.TryGetLocalPath(path, out string local)) return null;
-            var info = new FileInfo(local);
-            if (!info.Exists || info.Length == 0 || info.Length > 8 * 1024 * 1024) return null;
-            using var stream = new MemoryStream(File.ReadAllBytes(local));
-            var image = new BitmapImage();
-            image.BeginInit();
-            image.CacheOption = BitmapCacheOption.OnLoad;
-            image.DecodePixelWidth = 960;
-            image.StreamSource = stream;
-            image.EndInit();
-            image.Freeze();
-            return image;
+            using var file = new FileStream(local, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete, 16384, FileOptions.SequentialScan);
+            if (file.Length is <= 0 or > 8 * 1024 * 1024) return null;
+            using var stream = new MemoryStream((int)file.Length);
+            byte[] chunk = new byte[16384];
+            int read;
+            while ((read = file.Read(chunk, 0, chunk.Length)) > 0)
+            {
+                if (stream.Length + read > 8 * 1024 * 1024) return null;
+                stream.Write(chunk, 0, read);
+            }
+            stream.Position = 0;
+            var metadata = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            if (metadata.Frames.Count == 0) return null;
+            var metaFrame = metadata.Frames[0];
+            if (metaFrame.PixelWidth is <= 0 or > 32768 || metaFrame.PixelHeight is <= 0 or > 32768 ||
+                (long)metaFrame.PixelWidth * metaFrame.PixelHeight > SharePreviewLoader.MaximumSourcePixels)
+                return null;
+            bool landscape = metaFrame.PixelWidth >= metaFrame.PixelHeight;
+
+            stream.Position = 0;
+            var decoded = new BitmapImage();
+            decoded.BeginInit();
+            decoded.CacheOption = BitmapCacheOption.OnLoad;
+            decoded.StreamSource = stream;
+            if (landscape) decoded.DecodePixelWidth = Math.Min(960, metaFrame.PixelWidth);
+            else decoded.DecodePixelHeight = Math.Min(960, metaFrame.PixelHeight);
+            decoded.EndInit();
+
+            // Copy decoded pixels into a detached WriteableBitmap so the MemoryStream is never retained.
+            BitmapSource source = decoded.Format == PixelFormats.Bgra32
+                ? decoded
+                : new FormatConvertedBitmap(decoded, PixelFormats.Bgra32, null, 0);
+            int width = source.PixelWidth;
+            int height = source.PixelHeight;
+            if (width <= 0 || height <= 0) return null;
+            int stride = width * 4;
+            byte[] pixels = new byte[stride * height];
+            source.CopyPixels(pixels, stride, 0);
+            var copy = new WriteableBitmap(width, height, 96, 96, PixelFormats.Bgra32, null);
+            copy.WritePixels(new Int32Rect(0, 0, width, height), pixels, stride, 0);
+            copy.Freeze();
+            return copy;
         }
         catch (Exception) { return null; }
     }

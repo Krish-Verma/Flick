@@ -11,10 +11,28 @@ public class GameNameResolverTests
     [InlineData("r5apex.exe", "Apex Legends")]
     [InlineData("r5apex_dx12.exe", "Apex Legends")]
     [InlineData("FortniteClient-Win64-Shipping.exe", "Fortnite")]
+    [InlineData("FortniteClient-Win64-Shipping_EAC_EOS.exe", "Fortnite")]
+    [InlineData("Marvel-Win64-Shipping.exe", "Marvel Rivals")]
+    [InlineData("MarvelRivals.exe", "Marvel Rivals")]
+    [InlineData("DeltaForceClient-Win64-Shipping.exe", "Delta Force")]
+    [InlineData("PathOfExileSteam.exe", "Path of Exile")]
+    [InlineData("PathOfExile2Steam.exe", "Path of Exile 2")]
+    [InlineData("MonsterHunterWilds.exe", "Monster Hunter Wilds")]
+    [InlineData("FragPunk-Win64-Shipping.exe", "FragPunk")]
+    [InlineData("SplitFiction.exe", "Split Fiction")]
+    [InlineData("PioneerGame.exe", "ARC Raiders")]
+    [InlineData("RainbowSix_DX12.exe", "Rainbow Six Siege")]
     [InlineData("C:\\Games\\EldenRing\\eldenring.exe", "Elden Ring")]
     [InlineData("CS2.EXE", "Counter-Strike 2")]
     public void Resolve_KnownExes(string exe, string expected)
         => Assert.Equal(expected, GameNameResolver.Resolve(exe, "whatever - title"));
+
+    [Fact]
+    public void Resolve_StripsUnrealShippingSuffixOnStemFallback()
+    {
+        Assert.Equal("CustomShooter", GameNameResolver.Resolve("CustomShooter-Win64-Shipping.exe", ""));
+        Assert.Equal("CustomShooter", GameNameResolver.Resolve("CustomShooter-WinGDK-Shipping.exe", "Desktop"));
+    }
 
     [Fact]
     public void Resolve_FallsBackToCleanTitle()

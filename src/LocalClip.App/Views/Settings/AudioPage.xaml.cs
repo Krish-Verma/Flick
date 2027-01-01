@@ -164,16 +164,38 @@ public partial class AudioPage : SettingsPage
         if (Loading || CmbSystemAudioDevice.SelectedItem is not AudioEndpointChoice output) return;
         if (string.Equals(output.Id, S.SystemAudioDeviceId, StringComparison.OrdinalIgnoreCase)) { RowSystemDevice.Error = ""; return; }
         // A remembered device may be unplugged; keeping it is fine, but a new pick must be available.
-        if (!output.IsAvailable) { RowSystemDevice.Error = "Choose an available audio output."; return; }
-        Apply(settings => settings.SystemAudioDeviceId = output.Id, RowSystemDevice);
+        if (!output.IsAvailable)
+        {
+            const string error = "Choose an available audio output.";
+            Reload();
+            RowSystemDevice.Error = error;
+            return;
+        }
+        if (!Apply(settings => settings.SystemAudioDeviceId = output.Id, RowSystemDevice))
+        {
+            string error = RowSystemDevice.Error;
+            Reload();
+            RowSystemDevice.Error = error;
+        }
     }
 
     private void MicrophoneDevice_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (Loading || CmbMicrophoneDevice.SelectedItem is not AudioEndpointChoice input) return;
         if (string.Equals(input.Id, S.MicrophoneDeviceId, StringComparison.OrdinalIgnoreCase)) { RowMicrophoneDevice.Error = ""; return; }
-        if (S.EnableMicrophone && !input.IsAvailable) { RowMicrophoneDevice.Error = "Choose an available microphone."; return; }
-        Apply(settings => settings.MicrophoneDeviceId = input.Id, RowMicrophoneDevice);
+        if (S.EnableMicrophone && !input.IsAvailable)
+        {
+            const string error = "Choose an available microphone.";
+            Reload();
+            RowMicrophoneDevice.Error = error;
+            return;
+        }
+        if (!Apply(settings => settings.MicrophoneDeviceId = input.Id, RowMicrophoneDevice))
+        {
+            string error = RowMicrophoneDevice.Error;
+            Reload();
+            RowMicrophoneDevice.Error = error;
+        }
     }
 
     private void Microphone_Changed(object sender, RoutedEventArgs e)

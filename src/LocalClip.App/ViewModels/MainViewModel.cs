@@ -51,6 +51,20 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _pendingAudioOriginalPath = "";
     private string _pendingAudioFolderId = "";
     private readonly System.Collections.Generic.List<AudioTrackInfo> _subscribedAudioTracks = new();
+    private readonly System.Collections.Generic.List<(AudioTrackInfo Track, double Gain, bool IsMuted)> _committedAudioMix = new();
+    private bool _restoringAudioMix;
+    private Task<bool> _audioEditWriteTask = Task.FromResult(true);
+    private ClipMetadata? _audioEditWriteClip;
+    private int _audioEditWriteRevision = -1;
+    private readonly System.Collections.Generic.Dictionary<string, (int Revision, string Error)> _audioEditFailuresByClipId = new(StringComparer.Ordinal);
+    private readonly System.Collections.Generic.Dictionary<string, int> _audioEditSavedRevisionByClipId = new(StringComparer.Ordinal);
+
+    private static void TryCancel(CancellationTokenSource? cts)
+    {
+        if (cts == null) return;
+        try { cts.Cancel(); }
+        catch (ObjectDisposedException) { }
+    }
 
     // Diagnostics initialize only for an explicitly opened app session, never
     // from an unshown UI fixture. Journals accept closed enums/numbers only.
@@ -184,7 +198,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _recordingDiagnosticCancelling = false;
         _diagnosticTestStatus = "Starting the confirmed recording test…";
         _diagnosticTestDetails = "Audio is captured only as described in the confirmed test.";
-        _thumbnailCancellation?.Cancel();
+        TryCancel(_thumbnailCancellation);
         using var cancellation = new CancellationTokenSource();
         _recordingDiagnosticCancellation = cancellation;
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -410,6 +424,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private readonly RecordingHealthLedger _health = new();
     private Guid _healthSession;
     private int _captureEpoch;
+    private bool _localStopRequested;
+    private bool _nativeStartTeardownActive;
+    private bool IsLocalStopActive => _localStopRequested || _manualStopOperation != null || _stopCaptureTask != null;
     private bool _pollInProgress;
     // RequestedUtc anchors mark-moment offsets; TrimToLastSeconds > 0 is a save-length shortcut.
     private readonly System.Collections.Generic.Dictionary<string, (Guid Session, string Target, bool Validating, DateTime RequestedUtc, int TrimToLastSeconds)> _saveContexts = new(StringComparer.Ordinal);
@@ -462,24 +479,30 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     }
 
     private DispatcherTimer? _saveStatusResetTimer;
+    private Guid _saveStatusResetSessionId;
 
     private void ScheduleSaveStatusReset(Guid sessionId)
     {
         if (_pollTimer?.Dispatcher is not { } dispatcher || dispatcher.HasShutdownStarted) return;
+        _saveStatusResetSessionId = sessionId;
+        if (_saveStatusResetTimer == null)
+        {
+            _saveStatusResetTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+            {
+                Interval = TimeSpan.FromSeconds(4)
+            };
+            _saveStatusResetTimer.Tick += OnSaveStatusResetTick;
+        }
+        _saveStatusResetTimer.Stop();
+        _saveStatusResetTimer.Start();
+    }
+
+    private void OnSaveStatusResetTick(object? sender, EventArgs e)
+    {
         _saveStatusResetTimer?.Stop();
-        var timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
-        {
-            Interval = TimeSpan.FromSeconds(4)
-        };
-        timer.Tick += (_, _) =>
-        {
-            timer.Stop();
-            if (_diagnosticsDisposed || _isPreparingToQuit) return;
-            if (_health.ClearSaveOutcome(sessionId)) PublishHealth();
-            if (StatusDetails == "Clip saved") StatusDetails = "";
-        };
-        _saveStatusResetTimer = timer;
-        timer.Start();
+        if (_diagnosticsDisposed || _isPreparingToQuit) return;
+        if (_health.ClearSaveOutcome(_saveStatusResetSessionId)) PublishHealth();
+        if (StatusDetails == "Clip saved") StatusDetails = "";
     }
 
     private void PublishHealth()
@@ -577,7 +600,12 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     // the separate capture/save/import/export flags before closing the app.
     public bool IsBackgroundWorkActive => _libraryRescanCleanupUnconfirmed || Volatile.Read(ref _discordUploadOperations) > 0
         || Volatile.Read(ref _libraryRescanOperations) > 0 || _isExportingDiagnostics || _isRecordingDiagnosticRunning
-        || _isBuildingAudioPreview || _audioPreviewOperation.CleanupFailed || _isLoadingFilmstrip || _filmstripCleanupUnconfirmed || _gameAutomationBusy || _thumbnailOperations.Count > 0 || _thumbnailCleanupUnconfirmed;
+        || _isBuildingAudioPreview || _audioPreviewOperation.CleanupFailed || _isLoadingFilmstrip || _filmstripCleanupUnconfirmed
+        || _gameAutomationBusy || _thumbnailOperations.Count > 0 || _thumbnailCleanupUnconfirmed || Volatile.Read(ref _activeRewindKeepCount) > 0;
+    private bool HasBlockingBackgroundWorkForPreview => _libraryRescanCleanupUnconfirmed || Volatile.Read(ref _discordUploadOperations) > 0
+        || Volatile.Read(ref _libraryRescanOperations) > 0 || _isExportingDiagnostics || _isRecordingDiagnosticRunning
+        || _isBuildingAudioPreview || _audioPreviewOperation.CleanupFailed || _isLoadingFilmstrip || _filmstripCleanupUnconfirmed
+        || _gameAutomationBusy || _thumbnailCleanupUnconfirmed || _thumbnailStopPending || Volatile.Read(ref _activeRewindKeepCount) > 0;
     public bool IsCaptureActive => CaptureActive || _gameAutomationBusy || _isRecordingDiagnosticRunning || _diagnosticCleanupUnconfirmed;
     public bool CanEditClip => SelectedClip?.IsAvailableForUi == true && !IsExporting && !_isBuildingAudioPreview;
     public bool CanStartExport => !_libraryRescanCleanupUnconfirmed && CanEditClip && !IsImporting && !_gameAutomationBusy && !_isRecordingDiagnosticRunning && !_isPreparingToQuit
@@ -619,7 +647,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         private set { _isImporting = value; OnPropertyChanged(); OnPropertyChanged(nameof(CanStartExport)); }
     }
 
-    private bool CaptureActive => CaptureStatus is "Starting" or "Buffering" or "Armed" or "Stopping";
+    private bool CaptureActive => CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused" or "Stopping";
 
     public void RefreshConnectedFolders()
     {
@@ -644,8 +672,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             bool engineChanged = _captureStatus != value;
             _captureStatus = value;
+            if (value != "Stopping") _nativeStartTeardownActive = false;
             IsArmed = value == "Armed";
-            if (value is "Off" or "Faulted" or "Paused")
+            if (value is "Off" or "Faulted")
             {
                 SetCaptureProfile(null);
                 BufferedDurationText = "No active replay buffer";
@@ -654,6 +683,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 "Starting" => RecordingEngineState.Starting,
                 "Buffering" => RecordingEngineState.Buffering,
                 "Armed" => RecordingEngineState.Ready,
+                "Paused" => RecordingEngineState.Buffering,
                 "Stopping" => RecordingEngineState.Stopping,
                 "Faulted" => RecordingEngineState.Faulted,
                 _ => RecordingEngineState.Off
@@ -661,6 +691,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (engineChanged) RecordDiagnostic(DiagnosticEventKind.EngineChanged);
             OnPropertyChanged();
             PublishHealth();
+            SyncIdleMonitorCaptureTarget();
             if (engineChanged && _banners != null) UpdateCaptureFaultBanner();
         }
     }
@@ -693,7 +724,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
-            if (CaptureStatus is "Starting" or "Buffering" or "Armed") SetCaptureProfile(profile);
+            if (CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused") SetCaptureProfile(profile);
         });
     }
 
@@ -735,7 +766,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             if (_selectedTarget != value)
             {
                 if (!CanChangeCaptureSource) { OnPropertyChanged(); return; }
-                bool active = CaptureStatus is "Starting" or "Buffering" or "Armed" or "Stopping";
+                bool active = CaptureStatus is "Starting" or "Buffering" or "Armed" or "Paused" or "Stopping";
                 if (_selectedTarget != null && active)
                 {
                     bool allowed = CaptureStatus is not ("Starting" or "Stopping")
@@ -834,7 +865,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         return ready;
     }
 
-    public void CancelExport() => _exportCancellation?.Cancel();
+    public void CancelExport() => TryCancel(_exportCancellation);
 
     public bool IsExporting
     {
@@ -878,7 +909,10 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     internal MainViewModel(AppSettings settings, string? metadataDirectory = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
-        _captureHost = new CaptureHostClient();
+        _captureHost = new CaptureHostClient
+        {
+            DiagnosticLogger = line => LocalClip.App.Services.FlickLog.Write("CaptureHost", line)
+        };
         _prober = new MediaProber();
         _storage = new ClipStorage(_settings, _prober, metadataDirectory);
         _exporter = new ClipExporter(prober: _prober);
@@ -904,7 +938,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _pollTimer.Tick += OnIdleShareTick;
         _pollTimer.Start();
         _audioEditCommitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-        _audioEditCommitTimer.Tick += (_, _) => FlushPendingAudioEdits();
+        _audioEditCommitTimer.Tick += OnAudioEditCommitTick;
 
         // Load library and user-authorized linked sources (no scanning on startup).
         RefreshConnectedFolders();
@@ -1042,7 +1076,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         if (CaptureStatus == "Stopping") return;
         bool stopping = _automaticGame != null ||
-            CaptureStatus is not ("Off" or "Faulted" or "Paused");
+            CaptureStatus is not ("Off" or "Faulted");
         if (stopping && origin == DiagnosticControlOrigin.GlobalHotkey && IsReplaySavePending)
         {
             // A save key event must never incidentally stop the buffer while
@@ -1067,12 +1101,41 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task StartCaptureAsync()
     {
-        if (_manualStopOperation != null) return;
+        if (_manualStopOperation != null)
+        {
+            StatusDetails = "Previous replay is still stopping. Wait a moment and try again.";
+            return;
+        }
         await QuiesceGameAutomationAsync();
-        if (_manualStopOperation != null || _automaticGame != null) return;
-        if (_isRecordingDiagnosticRunning || _isPreparingToQuit || _diagnosticCleanupUnconfirmed || _filmstripCleanupUnconfirmed || _thumbnailCleanupUnconfirmed || _audioPreviewOperation.CleanupFailed || _refreshingTargets) return;
+        if (_manualStopOperation != null || _automaticGame != null)
+        {
+            if (_manualStopOperation != null)
+                StatusDetails = "Previous replay is still stopping. Wait a moment and try again.";
+            return;
+        }
+        if (_isPreparingToQuit) return;
+        if (_refreshingTargets)
+        {
+            StatusDetails = "Refreshing capture sources. Try starting replay again in a moment.";
+            return;
+        }
+        if (_isRecordingDiagnosticRunning)
+        {
+            StatusDetails = "Finish or cancel the recording test before starting replay.";
+            return;
+        }
+        if (_diagnosticCleanupUnconfirmed || _filmstripCleanupUnconfirmed || _thumbnailCleanupUnconfirmed || _audioPreviewOperation.CleanupFailed)
+        {
+            StatusDetails = "A background media worker did not finish cleaning up. Restart Flick before starting replay.";
+            return;
+        }
 
-        if (CaptureActive || _stopCaptureTask != null) return;
+        if (CaptureActive || _stopCaptureTask != null)
+        {
+            if (_stopCaptureTask != null)
+                StatusDetails = "Previous replay is still stopping. Wait a moment and try again.";
+            return;
+        }
         if (SelectedTarget is null || !Targets.Contains(SelectedTarget))
         {
             // Reject an absent or stale selection before invoking the native
@@ -1084,8 +1147,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _manualReplayReserved = true;
         PublishGameAutomation("Manual replay owns recording. Automatic game replay waits until it stops.");
         // Never let folder indexing compete with the live gameplay encoder.
-        _importCancellation?.Cancel();
-        _thumbnailCancellation?.Cancel();
+        try { _importCancellation?.Cancel(); } catch (ObjectDisposedException) { }
+        TryCancel(_thumbnailCancellation);
         ClearFilmstrip();
         _captureEpoch++;
         _healthSession = _health.BeginSession(new RecordingSource(SelectedTarget.Type,
@@ -1210,13 +1273,16 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     private async Task StopCaptureCoreAsync()
     {
         _captureEpoch++;
+        _localStopRequested = true;
+        _nativeStartTeardownActive = false;
         CaptureStatus = "Stopping";
         bool stopped = false;
         try { stopped = await _captureHost.StopCaptureAsync(); }
         catch (Exception ex) { RecordCaptureFailure("stop-failed", "Capture stop error: " + ex.Message); }
         finally
         {
-            await _captureHost.ShutdownAsync();
+            try { await _captureHost.ShutdownAsync(); }
+            finally { _localStopRequested = false; }
             CaptureStatus = "Off";
             IsArmed = false;
             _health.ObserveEngine(_healthSession, RecordingEngineState.Stopped);
@@ -1232,7 +1298,10 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         StopLibraryObservations();
         ClearFilmstrip();
-        _thumbnailCancellation?.Cancel();
+        _saveStatusResetTimer?.Stop();
+        TryCancel(_thumbnailCancellation);
+        TryCancel(_exportCancellation);
+        _shareService.CancelBackgroundWork();
         _isPreparingToQuit = true;
         PublishDiagnosticTest();
         // A timer tick must not restart an exited helper during finalization.
@@ -1243,10 +1312,22 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         bool ready = false;
         try
         {
+            await FlushPendingAudioEditsAsync();
             if (!await StopLibraryRescanAsync(allowSettledShutdown: true)) return false;
             if (!await StopSelectedThumbnailAsync(allowSettledShutdown: true)) return false;
             if (!await CancelAudioPreviewAndWaitAsync(allowSettledShutdown: true)) return false;
             if (!await StopFilmstripAsync(allowUnconfirmedShutdown: true)) return false;
+
+            var exportDeadline = Stopwatch.StartNew();
+            while ((IsExporting || _shareService.ActiveExportClipIds.Count > 0 ||
+                    _shareService.IsBackgroundPreparing || Volatile.Read(ref _activeRewindKeepCount) > 0) &&
+                   exportDeadline.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                await Task.Delay(50);
+            }
+            if (IsExporting || _shareService.ActiveExportClipIds.Count > 0 ||
+                _shareService.IsBackgroundPreparing || Volatile.Read(ref _activeRewindKeepCount) > 0)
+                return false;
 
             CancelRecordingDiagnostic();
             if (_recordingDiagnosticCompletion is { } test)
@@ -1257,7 +1338,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             // An active ZIP owns a temporary file. Cancel and await its cleanup
             // before allowing the process to exit; a slow I/O cancellation
             // refuses this quit attempt rather than abandoning that operation.
-            _diagnosticExportCancellation?.Cancel();
+            TryCancel(_diagnosticExportCancellation);
             if (_diagnosticExportCompletion is { } export)
             {
                 try { await export.Task.WaitAsync(TimeSpan.FromSeconds(3)); }
@@ -1296,7 +1377,12 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     /// </param>
     public async Task SaveReplayAsync(DiagnosticControlOrigin origin = DiagnosticControlOrigin.Unknown, int trimToLastSeconds = 0)
     {
-        if (_isRecordingDiagnosticRunning || _isPreparingToQuit) return;
+        if (_isPreparingToQuit) return;
+        if (_isRecordingDiagnosticRunning)
+        {
+            StatusDetails = "Cannot save a replay clip while a recording test is running.";
+            return;
+        }
         RecordReplayControl(origin, DiagnosticControlAction.Save);
         if (_captureHost.HasPendingReplaySaves || _saveRequestOperations > 0)
         {
@@ -1305,81 +1391,127 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             StatusDetails = "A clip is already saving. Flick is awaiting its result; the replay buffer remains active.";
             return;
         }
-        if (CaptureStatus != "Armed" || !IsArmed || _health.Snapshot.EngineState != RecordingEngineState.Ready)
-        {
-            StatusDetails = CaptureStatus switch
-            {
-                "Off" => $"Replay is off. Start replay ({_settings.CaptureToggleHotkey}) before saving a clip.",
-                "Starting" => "Replay is starting. Wait until Replay Ready before saving.",
-                "Faulted" when !string.IsNullOrWhiteSpace(StatusDetails) => StatusDetails,
-                "Faulted" => "Replay capture failed. Review the capture error and start replay again.",
-                _ => "Replay is not ready to save. Start replay and wait until Replay Ready."
-            };
-            _health.RecordSaveIssue("not-ready", StatusDetails);
-            RecordDiagnostic(DiagnosticEventKind.SaveFailed, DiagnosticErrorCode.NotReady);
-            PublishHealth();
-            ReplaySaveFailed?.Invoke(StatusDetails);
-            return;
-        }
-
-        string saveId = "clip_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N");
-        var saveSession = _healthSession;
-        if (!_health.BeginSave(saveSession, saveId))
-        {
-            _health.RecordSaveIssue("health-not-ready", "Replay health is not ready. Restart replay before saving.");
-            RecordDiagnostic(DiagnosticEventKind.SaveFailed, DiagnosticErrorCode.NotReady);
-            PublishHealth();
-            ReplaySaveFailed?.Invoke("Replay health is not ready. Restart replay before saving.");
-            return;
-        }
-        _saveContexts.Add(saveId, (saveSession, _health.Snapshot.Source?.Name ?? SelectedTarget?.DisplayName ?? "Screen", false,
-            DateTime.UtcNow, Math.Max(0, trimToLastSeconds)));
+        // Reserve the single-flight guard BEFORE awaiting GetStatusAsync() so concurrent
+        // save presses while Buffering cannot race past the check.
         _saveRequestOperations++;
         OnPropertyChanged(nameof(IsReplaySavePending));
-        StatusDetails = "Snapshotting replay buffer to original MKV...";
-        RecordDiagnostic(DiagnosticEventKind.SaveRequested);
-        PublishHealth();
         try
         {
-            if (!await _captureHost.SaveReplayAsync(saveId, "Clip"))
+            // When Flick is minimized to tray (5 s hidden poll), CaptureHost may already
+            // have retained keyframes while CaptureStatus is still "Buffering". Probe once
+            // on demand so pressing Save Clip arms and saves immediately.
+            if (CaptureStatus is ("Buffering" or "Paused") && _captureHost.IsRunning && !_pollInProgress)
             {
-                // A real terminal file may have overtaken its command ACK.
-                if (_saveContexts.TryGetValue(saveId, out var pending) && !pending.Validating)
+                int epoch = _captureEpoch;
+                var host = _captureHost;
+                int? hostPid = host.HostProcessId;
+                try
                 {
-                    RecordSaveFailure(saveId, _captureHost.LastSaveError, DiagnosticErrorCode.CommandRejected);
-                    ReplaySaveFailed?.Invoke(StatusDetails);
+                    var st = await host.GetStatusAsync();
+                    if (_isPreparingToQuit || _isRecordingDiagnosticRunning ||
+                        epoch != _captureEpoch || !ReferenceEquals(host, _captureHost) || hostPid != _captureHost.HostProcessId)
+                        return;
+                    if (st.State == "Armed" && st.IsArmed && st.TargetValid && string.IsNullOrWhiteSpace(st.FaultReason))
+                    {
+                        CaptureStatus = "Armed";
+                        if (st.Profile != null) SetCaptureProfile(st.Profile);
+                        BufferedDurationText = $"{(st.BufferedDurationEstimated ? "~" : "")}{st.BufferedSec:F1}s / {st.MaxSec:F0}s";
+                        _health.ObserveBuffer(_healthSession, st.BufferedSec, st.MaxSec,
+                            st.BufferedDurationEstimated, st.BufferTrackingLimited);
+                        PublishHealth();
+                    }
+                    else if (st.State == "Paused" && st.TargetValid && string.IsNullOrWhiteSpace(st.FaultReason))
+                    {
+                        CaptureStatus = "Paused";
+                        if (st.Profile != null) SetCaptureProfile(st.Profile);
+                        BufferedDurationText = $"{(st.BufferedDurationEstimated ? "~" : "")}{st.BufferedSec:F1}s / {st.MaxSec:F0}s";
+                        _health.ObserveBuffer(_healthSession, st.BufferedSec, st.MaxSec,
+                            st.BufferedDurationEstimated, st.BufferTrackingLimited);
+                        PublishHealth();
+                    }
+                }
+                catch
+                {
+                    if (_isPreparingToQuit || _isRecordingDiagnosticRunning ||
+                        epoch != _captureEpoch || !ReferenceEquals(host, _captureHost) || hostPid != _captureHost.HostProcessId)
+                        return;
                 }
             }
-            else
+            if (CaptureStatus != "Armed" || !IsArmed || _health.Snapshot.EngineState != RecordingEngineState.Ready)
             {
-                if (_saveContexts.TryGetValue(saveId, out var acknowledged) && !acknowledged.Validating &&
-                    _health.AcknowledgeSave(saveSession, saveId, true))
-                    RecordDiagnostic(DiagnosticEventKind.SaveAccepted);
+                StatusDetails = CaptureStatus switch
+                {
+                    "Off" => $"Replay is off. Start replay ({_settings.CaptureToggleHotkey}) before saving a clip.",
+                    "Starting" => "Replay is starting. Wait until Replay Ready before saving.",
+                    "Paused" => "Replay is paused while the game is minimized or hidden. Return to the game before saving.",
+                    "Faulted" when !string.IsNullOrWhiteSpace(StatusDetails) => StatusDetails,
+                    "Faulted" => "Replay capture failed. Review the capture error and start replay again.",
+                    _ => "Replay is not ready to save. Start replay and wait until Replay Ready."
+                };
+                _health.RecordSaveIssue("not-ready", StatusDetails);
+                RecordDiagnostic(DiagnosticEventKind.SaveFailed, DiagnosticErrorCode.NotReady);
                 PublishHealth();
+                ReplaySaveFailed?.Invoke(StatusDetails);
+                return;
             }
-        }
-        catch (Exception ex)
-        {
-            // Once a real terminal file reaches validation, a late/missing ACK
-            // cannot remove its health context or turn success into a failure.
-            if (_saveContexts.TryGetValue(saveId, out var pending) && !pending.Validating)
+
+            string saveId = "clip_" + DateTime.UtcNow.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N");
+            var saveSession = _healthSession;
+            if (!_health.BeginSave(saveSession, saveId))
             {
-                StatusDetails = _captureHost.HasPendingReplaySaves
-                    ? "Replay save status could not be confirmed. Flick is still tracking the save: " + ex.Message
-                    : "Replay save failed: " + ex.Message;
-                if (!_captureHost.HasPendingReplaySaves)
-                    RecordSaveFailure(saveId, StatusDetails, DiagnosticErrorCode.HostExited);
+                _health.RecordSaveIssue("health-not-ready", "Replay health is not ready. Restart replay before saving.");
+                RecordDiagnostic(DiagnosticEventKind.SaveFailed, DiagnosticErrorCode.NotReady);
+                PublishHealth();
+                ReplaySaveFailed?.Invoke("Replay health is not ready. Restart replay before saving.");
+                return;
+            }
+            _saveContexts.Add(saveId, (saveSession, _health.Snapshot.Source?.Name ?? SelectedTarget?.DisplayName ?? "Screen", false,
+                DateTime.UtcNow, Math.Max(0, trimToLastSeconds)));
+            StatusDetails = "Snapshotting replay buffer to original MKV...";
+            RecordDiagnostic(DiagnosticEventKind.SaveRequested);
+            PublishHealth();
+            try
+            {
+                if (!await _captureHost.SaveReplayAsync(saveId, "Clip"))
+                {
+                    // A real terminal file may have overtaken its command ACK.
+                    if (_saveContexts.TryGetValue(saveId, out var pending) && !pending.Validating)
+                    {
+                        RecordSaveFailure(saveId, _captureHost.LastSaveError, DiagnosticErrorCode.CommandRejected);
+                        ReplaySaveFailed?.Invoke(StatusDetails);
+                    }
+                }
                 else
                 {
-                    // An IPC ACK timeout does not prove the save failed. Keep
-                    // the request registered until a correlated terminal event
-                    // or confirmed capture-host exit settles its outcome.
-                    RecordDiagnostic(DiagnosticEventKind.HostChanged, DiagnosticErrorCode.HostUnresponsive);
-                    _health.MarkSaveAcknowledgementUnconfirmed(saveSession, saveId);
+                    if (_saveContexts.TryGetValue(saveId, out var acknowledged) && !acknowledged.Validating &&
+                        _health.AcknowledgeSave(saveSession, saveId, true))
+                        RecordDiagnostic(DiagnosticEventKind.SaveAccepted);
                     PublishHealth();
                 }
-                if (!_captureHost.HasPendingReplaySaves)
-                    ReplaySaveFailed?.Invoke(StatusDetails);
+            }
+            catch (Exception ex)
+            {
+                // Once a real terminal file reaches validation, a late/missing ACK
+                // cannot remove its health context or turn success into a failure.
+                if (_saveContexts.TryGetValue(saveId, out var pending) && !pending.Validating)
+                {
+                    StatusDetails = _captureHost.HasPendingReplaySaves
+                        ? "Replay save status could not be confirmed. Flick is still tracking the save: " + ex.Message
+                        : "Replay save failed: " + ex.Message;
+                    if (!_captureHost.HasPendingReplaySaves)
+                        RecordSaveFailure(saveId, StatusDetails, DiagnosticErrorCode.HostExited);
+                    else
+                    {
+                        // An IPC ACK timeout does not prove the save failed. Keep
+                        // the request registered until a correlated terminal event
+                        // or confirmed capture-host exit settles its outcome.
+                        RecordDiagnostic(DiagnosticEventKind.HostChanged, DiagnosticErrorCode.HostUnresponsive);
+                        _health.MarkSaveAcknowledgementUnconfirmed(saveSession, saveId);
+                        PublishHealth();
+                    }
+                    if (!_captureHost.HasPendingReplaySaves)
+                        ReplaySaveFailed?.Invoke(StatusDetails);
+                }
             }
         }
         finally
@@ -1424,8 +1556,23 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             if (observedSession != _healthSession || observedEpoch != _captureEpoch ||
                 observedHost != _captureHost.HostProcessId) return;
-            if (CaptureStatus == "Stopping" ||
-                (state is "Armed" or "Buffering" && CaptureStatus is not ("Starting" or "Armed" or "Buffering"))) return;
+            if (IsLocalStopActive) return;
+            if (CaptureStatus == "Stopping" && !_nativeStartTeardownActive) return;
+            if (state == "Stopping")
+            {
+                // A late native Stopping event must never overwrite terminal Off/Faulted.
+                if (CaptureStatus is "Off" or "Faulted") return;
+                _nativeStartTeardownActive = true;
+                CaptureStatus = "Stopping";
+                IsArmed = false;
+                _health.ObserveHost(_healthSession, CaptureHostHealth.Responsive);
+                PublishHealth();
+                return;
+            }
+            if (CaptureStatus == "Faulted" && state == "Off") return;
+            if (state is "Armed" or "Buffering" or "Paused" &&
+                CaptureStatus is not ("Starting" or "Armed" or "Buffering" or "Paused") &&
+                !_nativeStartTeardownActive) return;
             CaptureStatus = state;
             _health.ObserveHost(_healthSession, CaptureHostHealth.Responsive);
             PublishHealth();
@@ -1438,6 +1585,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             {
                 IsArmed = false;
                 StatusDetails = "Buffering gameplay frames...";
+            }
+            else if (state == "Paused")
+            {
+                IsArmed = false;
+                StatusDetails = "Replay paused while game window is minimized or hidden.";
             }
             else if (state == "Off")
             {
@@ -1589,8 +1741,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private async void OnPollTick(object? sender, EventArgs e)
     {
-        if (_isRecordingDiagnosticRunning || _isPreparingToQuit || _gameAutomationBusy) return;
-        if (_pollInProgress || CaptureStatus is "Starting" or "Stopping") return;
+        if (_isRecordingDiagnosticRunning || _isPreparingToQuit || _gameAutomationBusy || IsLocalStopActive) return;
+        if (_pollInProgress || CaptureStatus == "Starting" ||
+            (CaptureStatus == "Stopping" && !_nativeStartTeardownActive)) return;
         if (!_captureHost.IsRunning)
         {
             bool hostChanged = _health.Snapshot.HostHealth != CaptureHostHealth.Exited &&
@@ -1603,6 +1756,9 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             else if (hostChanged) PublishHealth(); // Idle repeats must not repaint unchanged health.
             return;
         }
+        // Once the helper is already Faulted (and auto-stopping or awaiting restart),
+        // avoid firing repeated 3 s get_status polls against it.
+        if (CaptureStatus == "Faulted") return;
         _pollInProgress = true;
         int epoch = _captureEpoch;
         int? hostPid = _captureHost.HostProcessId;
@@ -1618,17 +1774,27 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 bool alreadyFaulted = CaptureStatus == "Faulted";
                 CaptureStatus = "Faulted";
                 if (!alreadyFaulted || _health.Snapshot.LastRecordingIssue == null)
-                    RecordCaptureFailure("target-or-engine-fault", st.FaultReason switch {
+                {
+                    string baseMessage = st.FaultReason switch {
                         "capture_target_lost" => "Selected capture source was lost. Choose an available window or monitor and restart replay.",
+                        "capture_audio_source_lost" => "Selected app audio stopped or exited. Refresh audio sources or switch to System Audio and restart replay.",
+                        "capture_output_stopped" => "Recording encoder output stopped unexpectedly. Check GPU drivers or enable CPU compatibility mode and restart replay.",
                         "capture_buffer_tracking_failed" => "Replay buffer tracking failed. Restart replay before saving.",
                         "capture_save_timed_out" => "Replay save timed out. Check the previous clip and restart replay.",
                         _ => "The recording engine reported a fault. Check the selected source and encoder, then restart replay."
-                    });
+                    };
+                    string message = !string.IsNullOrWhiteSpace(st.FaultDetail)
+                        ? $"{baseMessage} ({st.FaultDetail.Trim()})"
+                        : baseMessage;
+                    RecordCaptureFailure("target-or-engine-fault", message);
+                }
             }
-            else if (CaptureStatus != "Faulted" && st.State is ("Buffering" or "Armed"))
+            else if (CaptureStatus != "Faulted" && st.State is ("Buffering" or "Armed" or "Paused"))
             {
                 // Inconsistent readiness is not permission to save.
-                CaptureStatus = st.State == "Armed" && st.IsArmed ? "Armed" : "Buffering";
+                CaptureStatus = st.State == "Armed" && st.IsArmed ? "Armed"
+                    : st.State == "Paused" ? "Paused"
+                    : "Buffering";
                 if (st.Profile != null) SetCaptureProfile(st.Profile);
                 BufferedDurationText = $"{(st.BufferedDurationEstimated ? "~" : "")}{st.BufferedSec:F1}s / {st.MaxSec:F0}s";
                 _health.ObserveBuffer(_healthSession, st.BufferedSec, st.MaxSec,
@@ -1639,11 +1805,13 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 CaptureStatus = "Faulted";
                 RecordCaptureFailure("unexpected-stop", "The recording engine stopped unexpectedly. Review the source and restart replay.");
             }
-            if (st.PrivateBytes > 805_306_368L)
+            long hostMemoryLimitBytes = ActiveHostMemorySafetyLimitBytes(st);
+            if (st.PrivateBytes > hostMemoryLimitBytes)
             {
+                long limitMib = hostMemoryLimitBytes / 1_048_576L;
                 SuspendAutomaticReplayForResourceLimit();
                 await StopCaptureAsync();
-                RecordCaptureFailure("host-memory-limit", "Capture stopped: native host exceeded the 768 MiB safety limit.", false);
+                RecordCaptureFailure("host-memory-limit", $"Capture stopped: native host exceeded the {limitMib} MiB safety limit.", false);
                 return;
             }
             PublishHealth();
@@ -1664,6 +1832,19 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             OnPropertyChanged(nameof(CanRunRecordingDiagnostic));
             OnPropertyChanged(nameof(CanInvokeRecordingDiagnostic));
         }
+    }
+
+    private long ActiveHostMemorySafetyLimitBytes(CaptureHostStatus st)
+    {
+        int durationSec = Math.Clamp(Math.Max(ActiveReplayDurationSeconds, (int)Math.Ceiling(st.MaxSec)), 15, 300);
+        int bitrateKbps = _settings.VideoBitrateKbps;
+        if (_automaticGameProfile?.QualityPreset == RecordingProfiles.Smooth)
+            bitrateKbps = Math.Max(bitrateKbps, 20000);
+        bool mic = _settings.EnableMicrophone || (_automaticGameProfile?.AllowMicrophone == true);
+        int processAudioTracks = LocalClip.Core.Audio.AudioCapturePolicy.IsSeparated(_settings)
+            ? (_settings.GameAudioSource != null ? 1 : 0) + (_settings.VoiceAudioSource != null ? 1 : 0) : 0;
+        int bufferMb = RecordingProfiles.AutoReplayBufferMegabytes(durationSec, bitrateKbps, mic, processAudioTracks);
+        return RecordingProfiles.HostMemorySafetyLimitBytes(bufferMb);
     }
 
     public async Task<ClipImportSummary> ImportFolderAsync(
@@ -1727,7 +1908,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
-    public void CancelImport() => _importCancellation?.Cancel();
+    public void CancelImport()
+    {
+        TryCancel(_libraryRescanCancellation);
+        TryCancel(_importCancellation);
+    }
 
     public bool RemoveConnectedFolder(string folderId)
     {
@@ -1744,8 +1929,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private async Task<bool> StopLibraryRescanAsync(bool allowSettledShutdown = false)
     {
-        _libraryRescanCancellation?.Cancel();
-        _importCancellation?.Cancel();
+        TryCancel(_libraryRescanCancellation);
+        TryCancel(_importCancellation);
         var pending = new[] { _libraryRescanCompletion?.Task, _importCompletion?.Task }
             .Where(task => task != null).Cast<Task>().ToArray();
         if (pending.Length != 0)
@@ -1784,7 +1969,8 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             foreach (var folder in _storage.GetConnectedFolders())
             {
                 cancellation.Token.ThrowIfCancellationRequested();
-                if (Directory.Exists(folder.Path))
+                bool exists = await Task.Run(() => Directory.Exists(folder.Path), cancellation.Token);
+                if (exists)
                     await RescanConnectedFolderAsync(folder.Id);
             }
             StatusDetails = "Library refreshed. Linked videos stay in their original folders.";
@@ -1821,12 +2007,21 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             StatusDetails = "Original Video Offline · Reconnect Its Linked Folder";
             return;
         }
-        if (File.Exists(path))
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
-            { UseShellExecute = true });
-        else if (Directory.Exists(_settings.OriginalsFolder))
-            Process.Start(new ProcessStartInfo(_settings.OriginalsFolder)
-            { UseShellExecute = true });
+        try
+        {
+            if (File.Exists(path))
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+                { UseShellExecute = true });
+            else if (Directory.Exists(_settings.OriginalsFolder))
+                Process.Start(new ProcessStartInfo(_settings.OriginalsFolder)
+                { UseShellExecute = true });
+            else
+                StatusDetails = "Clips folder unavailable · check Storage";
+        }
+        catch (Exception ex)
+        {
+            StatusDetails = "Couldn't open original folder: " + ex.Message;
+        }
     }
 
     public void SaveClipEdits()
@@ -1881,19 +2076,24 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private void SubscribeAudioEvents()
     {
+        _committedAudioMix.Clear();
         if (_selectedClip is null) return;
         foreach (var track in _selectedClip.AudioTracks)
         {
             track.PropertyChanged += AudioTrackPropertyChanged;
             _subscribedAudioTracks.Add(track);
+            _committedAudioMix.Add((track, track.Gain, track.IsMuted));
         }
     }
 
     private void AudioTrackPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (_restoringAudioMix) return;
         if (e.PropertyName is nameof(AudioTrackInfo.Gain) or nameof(AudioTrackInfo.IsMuted))
             ScheduleAudioEdit(); // Only a real changed model value invalidates Ready.
     }
+
+    private void OnAudioEditCommitTick(object? sender, EventArgs e) => _ = FlushPendingAudioEditsAsync();
 
     public void ScheduleAudioEdit()
     {
@@ -1909,28 +2109,139 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _audioEditCommitTimer.Start();
     }
 
-    public void FlushPendingAudioEdits()
+    public void FlushPendingAudioEdits() => _ = FlushPendingAudioEditsAsync();
+
+    private void RecordAudioEditFailure(ClipMetadata clip, int revision, string error)
+    {
+        if (_audioEditSavedRevisionByClipId.TryGetValue(clip.Id, out int savedRevision) && savedRevision > revision)
+            return;
+        if (_audioEditFailuresByClipId.TryGetValue(clip.Id, out var existing) && existing.Revision > revision)
+            return;
+        _audioEditFailuresByClipId[clip.Id] = (revision, error);
+    }
+
+    private void ClearAudioEditFailure(ClipMetadata clip, int revision)
+    {
+        if (!_audioEditSavedRevisionByClipId.TryGetValue(clip.Id, out int savedRevision) || revision > savedRevision)
+            _audioEditSavedRevisionByClipId[clip.Id] = revision;
+        if (_audioEditFailuresByClipId.TryGetValue(clip.Id, out var existing) && existing.Revision <= revision)
+            _audioEditFailuresByClipId.Remove(clip.Id);
+    }
+
+    private async Task<(bool Ok, string? Error)> FlushPendingAudioEditsAsync(ClipMetadata? targetClip = null)
     {
         _audioEditCommitTimer?.Stop();
         var clip = _pendingAudioClip;
         string originalPath = _pendingAudioOriginalPath, folderId = _pendingAudioFolderId;
         _pendingAudioClip = null;
         _pendingAudioOriginalPath = _pendingAudioFolderId = "";
-        if (clip is null) return;
-        try
+        if (clip is null)
         {
+            var pendingWrite = _audioEditWriteTask;
+            var pendingClip = _audioEditWriteClip;
+            int pendingRevision = _audioEditWriteRevision;
+            bool pendingSaved = true;
+            Exception? pendingFailure = null;
+            try { pendingSaved = await pendingWrite; }
+            catch (Exception ex) { pendingFailure = ex; }
+
+            if (_pollTimer?.Dispatcher is { } pendingDispatcher && !pendingDispatcher.HasShutdownStarted && !pendingDispatcher.HasShutdownFinished)
+                await LocalClip.App.Services.UiThread.On(pendingDispatcher);
+
+            if (pendingFailure != null || !pendingSaved)
+            {
+                string errMsg = pendingFailure?.Message ?? "clip removed or source changed";
+                if (pendingClip != null)
+                    RecordAudioEditFailure(pendingClip, pendingRevision, errMsg);
+                else
+                    return (false, errMsg);
+            }
+            else if (pendingClip != null)
+            {
+                ClearAudioEditFailure(pendingClip, pendingRevision);
+            }
+
+            var checkClip = targetClip ?? SelectedClip;
+            if (checkClip != null && _audioEditFailuresByClipId.TryGetValue(checkClip.Id, out var existingFailure))
+                return (false, existingFailure.Error);
+            return (true, null);
+        }
+
+        int expectedRevision = _audioMixRevision;
+        var targetMix = clip.AudioTracks.Select(track => (Track: track, track.Gain, track.IsMuted)).ToArray();
+        var rollbackMix = _committedAudioMix.ToArray();
+        var storage = _storage;
+        var previousWrite = _audioEditWriteTask;
+
+        var writeTask = Task.Run(async () =>
+        {
+            try { await previousWrite.ConfigureAwait(false); }
+            catch { }
             // Gain/mute already changed the live model. A debounce callback or
             // selection-clear flush must never register a removed source again.
-            bool saved = _storage.TryUpdateExistingClip(clip, originalPath, folderId, _ => { });
-            if (ReferenceEquals(clip, SelectedClip)) EditorSaveState = saved
+            return storage.TryUpdateExistingClip(clip, originalPath, folderId, _ => { });
+        });
+        _audioEditWriteTask = writeTask;
+        _audioEditWriteClip = clip;
+        _audioEditWriteRevision = expectedRevision;
+
+        bool saved = false;
+        Exception? failure = null;
+        try { saved = await writeTask; }
+        catch (Exception ex) { failure = ex; }
+
+        if (_pollTimer?.Dispatcher is { } dispatcher && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+            await LocalClip.App.Services.UiThread.On(dispatcher);
+
+        if (failure != null)
+        {
+            if (_audioMixRevision == expectedRevision && _pendingAudioClip == null)
+            {
+                _restoringAudioMix = true;
+                try
+                {
+                    foreach (var entry in rollbackMix)
+                    {
+                        entry.Track.Gain = entry.Gain;
+                        entry.Track.IsMuted = entry.IsMuted;
+                    }
+                }
+                finally { _restoringAudioMix = false; }
+            }
+            string errMsg = failure.Message;
+            RecordAudioEditFailure(clip, expectedRevision, errMsg);
+            StatusDetails = "Couldn't Save Audio Mix: " + errMsg;
+            if (ReferenceEquals(clip, SelectedClip)) EditorSaveState = StatusDetails;
+            if (targetClip != null && !ReferenceEquals(targetClip, clip))
+                return _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var targetFailure)
+                    ? (false, targetFailure.Error)
+                    : (true, null);
+            return (false, errMsg);
+        }
+
+        if (saved)
+        {
+            ClearAudioEditFailure(clip, expectedRevision);
+            if (ReferenceEquals(clip, SelectedClip) && _audioMixRevision == expectedRevision)
+            {
+                _committedAudioMix.Clear();
+                _committedAudioMix.AddRange(targetMix);
+            }
+        }
+        else
+        {
+            RecordAudioEditFailure(clip, expectedRevision, "clip removed or source changed");
+        }
+
+        if (ReferenceEquals(clip, SelectedClip) && EditorSaveState == "Saving audio mix…")
+            EditorSaveState = saved
                 ? "Audio mix saved · original unchanged"
                 : "Audio mix not saved · clip removed or source changed";
-        }
-        catch (Exception ex)
-        {
-            StatusDetails = "Couldn't Save Audio Mix: " + ex.Message;
-            if (ReferenceEquals(clip, SelectedClip)) EditorSaveState = StatusDetails;
-        }
+        if (targetClip != null && !ReferenceEquals(targetClip, clip))
+            return _audioEditFailuresByClipId.TryGetValue(targetClip.Id, out var otherTargetFailure)
+                ? (false, otherTargetFailure.Error)
+                : (true, null);
+        return (saved, saved ? null : "clip removed or source changed");
     }
 
     public void ResetAudioMix()
@@ -1944,6 +2255,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         string? selectedId = SelectedClip?.Id;
         _allClips = _storage.GetAllClips();
+        var liveClipIds = _allClips.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (string id in _audioEditFailuresByClipId.Keys.Where(id => !liveClipIds.Contains(id)).ToArray())
+            _audioEditFailuresByClipId.Remove(id);
+        foreach (string id in _audioEditSavedRevisionByClipId.Keys.Where(id => !liveClipIds.Contains(id)).ToArray())
+            _audioEditSavedRevisionByClipId.Remove(id);
         RefreshOrganizationFacets();
         ApplyFilter();
         if (selectedId != null)
@@ -2000,7 +2316,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         var cancellation = new CancellationTokenSource();
         var previous = Interlocked.Exchange(ref _thumbnailCancellation, cancellation);
-        previous?.Cancel();
+        TryCancel(previous);
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _thumbnailOperations.Add(completion.Task);
         OnPropertyChanged(nameof(IsBackgroundWorkActive));
@@ -2037,7 +2353,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task<bool> StopSelectedThumbnailAsync(bool allowSettledShutdown = false, TimeSpan? cleanupBudget = null)
     {
-        _thumbnailCancellation?.Cancel();
+        TryCancel(_thumbnailCancellation);
         var pending = _thumbnailOperations.ToArray();
         _thumbnailStopPending = pending.Length != 0;
         PublishDiagnosticTest(); OnPropertyChanged(nameof(CanStartExport));
@@ -2063,10 +2379,6 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
     public async Task ExportForDiscordAsync()
     {
         if (!CanStartExport || SelectedClip is null) return;
-        ClearFilmstrip();
-        FlushPendingAudioEdits();
-        _importCancellation?.Cancel();
-        _thumbnailCancellation?.Cancel();
 
         var clip = SelectedClip;
         int targetMb = TargetSizeMb;
@@ -2089,6 +2401,17 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         try
         {
+            var (audioOk, audioError) = await FlushPendingAudioEditsAsync(clip);
+            if (!audioOk)
+            {
+                string reason = string.IsNullOrWhiteSpace(audioError)
+                    ? "audio mix could not be saved."
+                    : audioError;
+                throw new InvalidOperationException("Couldn't save audio mix before exporting: " + reason);
+            }
+            ClearFilmstrip();
+            TryCancel(_importCancellation);
+            TryCancel(_thumbnailCancellation);
             if (!await StopSelectedThumbnailAsync()) throw new InvalidOperationException("Thumbnail work is still stopping. Wait before exporting.");
             if (!await StopFilmstripAsync()) throw new InvalidOperationException("Preview frames are still stopping. Wait before exporting.");
             var outcome = await _shareService.ExportAsync(clip, targetMb, progress, cancellation.Token);
@@ -2190,6 +2513,11 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public async Task SendToDiscordWebhookAsync(string message = "")
     {
+        if (Volatile.Read(ref _discordUploadOperations) > 0)
+        {
+            StatusDetails = "A Discord webhook upload is already in progress.";
+            return;
+        }
         if (!_settings.EnableDiscordWebhook)
         {
             StatusDetails = "Direct posting is off · enable it in Sharing";
@@ -2201,17 +2529,30 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
             return;
         }
 
-        string secretUrl = DiscordWebhookClient.UnprotectSecret(_settings.MaskedWebhookUrl);
-        if (string.IsNullOrEmpty(secretUrl))
+        if (string.IsNullOrWhiteSpace(_settings.MaskedWebhookUrl))
         {
-            LocalClip.App.Services.FlickDialog.Show("No Discord Webhook URL is configured. Open Settings to set one up.", "Webhook not configured", MessageBoxButton.OK, MessageBoxImage.Information);
+            LocalClip.App.Services.FlickDialog.Show("No Discord Webhook URL is configured. Open Settings → Sharing to set one up.", "Webhook not configured", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
-        var r = LocalClip.App.Services.FlickDialog.Show($"Send this clip ({Path.GetFileName(ReadyExportFilePath)}) to channel '{_settings.DiscordWebhookChannelName}'?", "Send to Discord?", MessageBoxButton.YesNo, MessageBoxImage.Question);
+        string secretUrl = DiscordWebhookClient.UnprotectSecret(_settings.MaskedWebhookUrl);
+        if (string.IsNullOrEmpty(secretUrl))
+        {
+            StatusDetails = "Saved Discord webhook can't be read on this PC. Re-paste it in Settings → Sharing.";
+            LocalClip.App.Services.FlickDialog.Show(
+                "The saved Discord Webhook URL couldn't be read on this PC or Windows account. Open Settings → Sharing and paste the webhook URL again.",
+                "Webhook unreadable", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        var r = LocalClip.App.Services.FlickDialog.Show($"Send this clip ({Path.GetFileName(safeFile)}) to channel '{_settings.DiscordWebhookChannelName}'?", "Send to Discord?", MessageBoxButton.YesNo, MessageBoxImage.Question);
         if (r != MessageBoxResult.Yes) return;
 
-        Interlocked.Increment(ref _discordUploadOperations);
+        if (Interlocked.CompareExchange(ref _discordUploadOperations, 1, 0) != 0)
+        {
+            StatusDetails = "A Discord webhook upload is already in progress.";
+            return;
+        }
         try
         {
             OnPropertyChanged(nameof(IsBackgroundWorkActive));
@@ -2224,6 +2565,12 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
                 ExportStatusMessage = "Successfully posted to Discord!";
                 LocalClip.App.Services.FlickDialog.Show("Clip posted successfully!", "Discord webhook", MessageBoxButton.OK, MessageBoxImage.Information);
             }
+            else if (res.DeliveryAmbiguous)
+            {
+                string warning = res.ErrorMessage + " Discord may still have received this clip — check your channel before sending again to avoid duplicates.";
+                ExportStatusMessage = "Post status unclear: " + warning;
+                LocalClip.App.Services.FlickDialog.Show(warning, "Discord webhook status unclear", MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
             else
             {
                 ExportStatusMessage = "Post failed: " + res.ErrorMessage;
@@ -2232,7 +2579,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         }
         finally
         {
-            Interlocked.Decrement(ref _discordUploadOperations);
+            Interlocked.Exchange(ref _discordUploadOperations, 0);
             OnPropertyChanged(nameof(IsBackgroundWorkActive));
         }
     }
@@ -2245,14 +2592,26 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
 
         DisposeGameAutomation();
 
-        _exportCancellation?.Cancel();
+        TryCancel(_exportCancellation);
         FlushPendingAudioEdits();
+        try { _audioEditWriteTask.Wait(TimeSpan.FromSeconds(2)); }
+        catch { }
         UnsubscribeAudioEvents();
-        _libraryRescanCancellation?.Cancel();
-        _importCancellation?.Cancel();
-        _thumbnailCancellation?.Cancel();
+        TryCancel(_libraryRescanCancellation);
+        TryCancel(_importCancellation);
+        TryCancel(_thumbnailCancellation);
+        if (_saveStatusResetTimer != null)
+        {
+            _saveStatusResetTimer.Stop();
+            _saveStatusResetTimer.Tick -= OnSaveStatusResetTick;
+            _saveStatusResetTimer = null;
+        }
+        _audioEditCommitTimer.Stop();
+        _audioEditCommitTimer.Tick -= OnAudioEditCommitTick;
         _pollTimer.Stop();
+        _pollTimer.Tick -= OnPollTick;
         _pollTimer.Tick -= OnIdleShareTick;
+        LocalClip.App.Services.IdleMonitor.SetActiveCaptureWindow(0, 0);
         DisposeServices();
         DisposeResourceSampling();
         _captureHost.CaptureConfigured -= OnCaptureConfigured;
@@ -2266,7 +2625,7 @@ public partial class MainViewModel : INotifyPropertyChanged, IDisposable
         _diagnosticsDisposed = true;
         if (_recordingDiagnosticCancellation is { } testCancellation)
             _recordingDiagnosticCancellationDispatch = DispatchDiagnosticCancellationAsync(testCancellation);
-        _diagnosticExportCancellation?.Cancel();
+        TryCancel(_diagnosticExportCancellation);
         // Normal quit flushes asynchronously. Disposal is also used by unshown
         // fixtures, which never open a journal. The writer owns no UI context.
         if (_diagnosticJournal != null) _ = _diagnosticJournal.DisposeAsync();

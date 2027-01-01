@@ -55,6 +55,7 @@ public class CaptureHostStatus
     public CaptureEncodingProfile? Profile { get; set; }
     public LocalClip.Core.Audio.CaptureAudioStatus? Audio { get; set; }
     public string FaultReason { get; set; } = "";
+    public string? FaultDetail { get; set; }
     public bool BufferedDurationEstimated { get; set; } = true;
     public bool BufferTrackingLimited { get; set; }
     public IReadOnlyList<string> Tracks { get; set; } = Array.Empty<string>();
@@ -86,6 +87,7 @@ public class CaptureHostStatus
             Profile = profile,
             Audio = LocalClip.Core.Audio.CaptureAudioStatus.Parse(data),
             FaultReason = ReadString(data, "fault_reason"),
+            FaultDetail = ReadOptionalString(data, "fault_detail"),
             BufferedDurationEstimated = ReadBoolean(data, "buffered_duration_estimated", true),
             BufferTrackingLimited = ReadBoolean(data, "buffer_tracking_limited", false),
             Tracks = ReadTracks(data)
@@ -99,6 +101,14 @@ public class CaptureHostStatus
     {
         if (!data.TryGetProperty(name, out var value)) return "";
         return value.ValueKind == JsonValueKind.String ? value.GetString()! : throw InvalidStatus();
+    }
+
+    private static string? ReadOptionalString(JsonElement data, string name)
+    {
+        if (!data.TryGetProperty(name, out var value) || value.ValueKind == JsonValueKind.Null) return null;
+        if (value.ValueKind != JsonValueKind.String) throw InvalidStatus();
+        string? text = value.GetString();
+        return string.IsNullOrWhiteSpace(text) ? null : text;
     }
 
     private static bool ReadBoolean(JsonElement data, string name, bool fallback)

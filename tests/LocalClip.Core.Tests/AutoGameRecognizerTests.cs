@@ -20,6 +20,8 @@ public sealed class AutoGameRecognizerTests
 
     [Theory]
     [InlineData(@"D:\Games\Valorant\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe", "Valorant")]
+    [InlineData(@"D:\Loading Bay\Marvel Rivals\MarvelGame\Marvel\Binaries\Win64\Marvel-Win64-Shipping.exe", "Marvel Rivals")]
+    [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\MarvelRivals\MarvelGame\Marvel\Binaries\Win64\Marvel-Win64-Shipping.exe", "Marvel Rivals")]
     [InlineData(@"C:\Somewhere\Else\cs2.exe", "Counter-Strike 2")]
     [InlineData(@"C:\Games\EldenRing\Game\ELDENRING.EXE", "Elden Ring")]
     public void Recognize_KnownExe(string path, string expected)
@@ -43,6 +45,11 @@ public sealed class AutoGameRecognizerTests
     [InlineData(@"C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\Anno 1800\Bin\Win64\Anno1800.exe", "Anno 1800")]
     [InlineData(@"D:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe", "Forza Horizon 5")]
     [InlineData(@"C:\Program Files (x86)\GOG Galaxy\Games\Disco Elysium\disco.exe", "Disco Elysium")]
+    [InlineData(@"D:\Loading Bay\Some NetEase Game\game.exe", "Some NetEase Game")]
+    [InlineData(@"C:\Program Files\ModifiableWindowsApps\SomeStoreGame\game.exe", "SomeStoreGame")]
+    [InlineData(@"D:\HoYoPlay\games\CustomHoYo\game.exe", "CustomHoYo")]
+    [InlineData(@"C:\Program Files\Rockstar Games\Max Payne 3\MaxPayne3.exe", "Max Payne 3")]
+    [InlineData(@"D:\CustomGames\ArenaDemo\ArenaDemo\Binaries\Win64\ArenaDemo-Win64-Shipping.exe", "ArenaDemo")]
     public void Recognize_SteamLibraryFolderName(string path, string expected)
     {
         var game = AutoGameRecognizer.Recognize(path, "Window", 1280, 720, false, false);
@@ -95,6 +102,9 @@ public sealed class AutoGameRecognizerTests
     [InlineData(@"C:\Program Files\Riot Vanguard\vgtray.exe")]
     [InlineData(@"C:\Program Files\Epic Games\Some Game\Engine\Binaries\Win64\CrashReportClient.exe")]
     [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\Some Game\UnityCrashHandler64.exe")]
+    [InlineData(@"D:\Loading Bay\Marvel Rivals\MarvelRivals_Launcher.exe")]
+    [InlineData(@"D:\Loading Bay\LoadingBay.exe")]
+    [InlineData(@"D:\Loading Bay\Some Game\AntiCheatExpert.exe")]
     [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\Steamworks Shared\_CommonRedist\vcredist\2019\VC_redist.x64.exe")]
     [InlineData(@"C:\Program Files (x86)\Steam\steamapps\common\game.exe")] // No game folder under the root.
     [InlineData(@"C:\Tools\notepad.exe")] // Neither known nor in a library.
@@ -268,9 +278,76 @@ public sealed class AutoGameRecognizerTests
     public void EvaluateWaitsForAnEligibleWindowBeforeStarting()
     {
         foreach (var window in new[] { Window() with { Minimized = true }, Window() with { Visible = false },
-            Window() with { Cloaked = true }, Window() with { Elevated = true }, Window() with { ToolWindow = true },
+            Window() with { Cloaked = true }, Window() with { Elevated = true }, Window() with { ElevationUnknown = true },
+            Window() with { Elevated = true, ElevationUnknown = true }, Window() with { ToolWindow = true },
             Window(width: 800, height: 300), Window() with { WindowClass = "WorkerW" } })
             Assert.Equal(GameDetectionReason.Ineligible, AutoGameRecognizer.Evaluate(ZeroSetup, [], window, 999, "").Reason);
+    }
+
+    [Fact]
+    public void ProcessElevation_ThreeStatesFailClosedWhenTokenUnreadable()
+    {
+        var standard = Window();
+        Assert.Equal(ProcessElevation.Standard, standard.Elevation);
+        Assert.True(standard.Eligible);
+
+        var elevated = Window() with { Elevated = true };
+        Assert.Equal(ProcessElevation.Elevated, elevated.Elevation);
+        Assert.False(elevated.Eligible);
+
+        var unknownWithFlag = Window() with { Elevated = true, ElevationUnknown = true };
+        Assert.Equal(ProcessElevation.Unknown, unknownWithFlag.Elevation);
+        Assert.False(unknownWithFlag.Eligible);
+
+        // Even if Elevated is omitted, ElevationUnknown alone fails closed.
+        var unknownAlone = Window() with { Elevated = false, ElevationUnknown = true };
+        Assert.Equal(ProcessElevation.Unknown, unknownAlone.Elevation);
+        Assert.False(unknownAlone.Eligible);
+    }
+
+    [Fact]
+    public void Evaluate_ProtectedAntiCheatGameFailsClosedButPreservesRecognitionForGuidance()
+    {
+        const string marvelPath = @"D:\Loading Bay\Marvel Rivals\MarvelGame\Marvel\Binaries\Win64\Marvel-Win64-Shipping.exe";
+        var protectedWindow = Window(marvelPath, pid: 42, birth: 777, hwnd: 88, title: "Marvel Rivals") with
+        {
+            Elevated = true,
+            ElevationUnknown = true,
+        };
+
+        // Never authorizes automatic recording (PRIVACY.md), while keeping game identity for actionable guidance.
+        var decision = AutoGameRecognizer.Evaluate(ZeroSetup, [], protectedWindow, 999, @"C:\Flick\Flick.exe");
+        Assert.Equal(GameDetectionReason.Ineligible, decision.Reason);
+        Assert.NotNull(decision.Game);
+        Assert.Equal("Marvel Rivals", decision.Game!.Name);
+        Assert.Equal(protectedWindow, decision.Window);
+        Assert.True(AutoGameRecognizer.IsProtectedGameWindow(decision.Window));
+
+        // Approved-profile policy also fails closed on unknown elevation.
+        var approvedDecision = GameDetectionPolicy.Evaluate(true, [Profile(marvelPath, "Marvel Rivals")],
+            new(GameScanStatus.Complete, [protectedWindow]), 999, @"C:\Flick\Flick.exe");
+        Assert.Equal(GameDetectionReason.Ineligible, approvedDecision.Reason);
+
+        // Minimized, tiny, cloaked, tool, shell, standard, or known-elevated windows do not trigger protected-game guidance.
+        foreach (var nonProtected in new[]
+        {
+            Window(),
+            Window() with { Elevated = true },
+            protectedWindow with { Minimized = true },
+            protectedWindow with { Visible = false },
+            protectedWindow with { Cloaked = true },
+            protectedWindow with { ToolWindow = true },
+            protectedWindow with { Width = AutoGameRecognizer.MinimumWidth - 1 },
+            protectedWindow with { Height = AutoGameRecognizer.MinimumHeight - 1 },
+            protectedWindow with { WindowClass = "WorkerW" },
+        })
+            Assert.False(AutoGameRecognizer.IsProtectedGameWindow(nonProtected));
+
+        // Ignored games count as no match even when protected.
+        var ignoredDecision = AutoGameRecognizer.Evaluate(ZeroSetup, [], protectedWindow, 999, @"C:\Flick\Flick.exe",
+            ignoredExecutables: ["Marvel-Win64-Shipping.exe"]);
+        Assert.Equal(GameDetectionReason.NoMatch, ignoredDecision.Reason);
+        Assert.Null(ignoredDecision.Game);
     }
 
     [Fact]

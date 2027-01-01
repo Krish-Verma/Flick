@@ -34,8 +34,54 @@ public static class GameNameResolver
         ["dota2.exe"] = "Dota 2",
         ["TslGame.exe"] = "PUBG: Battlegrounds",
         ["Marvel-Win64-Shipping.exe"] = "Marvel Rivals",
+        ["MarvelRivals.exe"] = "Marvel Rivals",
         ["project8.exe"] = "Deadlock",
         ["helldivers2.exe"] = "Helldivers 2",
+        ["DeltaForceClient-Win64-Shipping.exe"] = "Delta Force",
+        ["DeltaForceClient.exe"] = "Delta Force",
+        ["PathOfExileSteam.exe"] = "Path of Exile",
+        ["PathOfExile.exe"] = "Path of Exile",
+        ["PathOfExile_x64Steam.exe"] = "Path of Exile",
+        ["PathOfExile_x64.exe"] = "Path of Exile",
+        ["PathOfExile2Steam.exe"] = "Path of Exile 2",
+        ["PathOfExile2.exe"] = "Path of Exile 2",
+        ["PathOfExile2_x64Steam.exe"] = "Path of Exile 2",
+        ["PathOfExile2_x64.exe"] = "Path of Exile 2",
+        ["MonsterHunterWilds.exe"] = "Monster Hunter Wilds",
+        ["FragPunk-Win64-Shipping.exe"] = "FragPunk",
+        ["SplitFiction.exe"] = "Split Fiction",
+        ["PioneerGame.exe"] = "ARC Raiders",
+        ["ArcRaiders-Win64-Shipping.exe"] = "ARC Raiders",
+        ["RainbowSix_DX11.exe"] = "Rainbow Six Siege",
+        ["RainbowSix_DX12.exe"] = "Rainbow Six Siege",
+        ["RainbowSix_BE.exe"] = "Rainbow Six Siege",
+        ["FortniteClient-Win64-Shipping_EAC.exe"] = "Fortnite",
+        ["FortniteClient-Win64-Shipping_EAC_EOS.exe"] = "Fortnite",
+        ["FortniteClient-Win64-Shipping_BE.exe"] = "Fortnite",
+        ["BlackOps6.exe"] = "Call of Duty: Black Ops 6",
+        ["GTA5_Enhanced.exe"] = "Grand Theft Auto V",
+        ["b1-Win64-Shipping.exe"] = "Black Myth: Wukong",
+        ["Schedule I.exe"] = "Schedule I",
+        ["REPO.exe"] = "R.E.P.O.",
+        ["PEAK.exe"] = "PEAK",
+        ["OblivionRemastered-Win64-Shipping.exe"] = "The Elder Scrolls IV: Oblivion Remastered",
+        ["SandFall-Win64-Shipping.exe"] = "Clair Obscur: Expedition 33",
+        ["KCD2.exe"] = "Kingdom Come: Deliverance II",
+        ["Space Marine 2 - Retail.exe"] = "Warhammer 40,000: Space Marine 2",
+        ["Warhammer 40000 Space Marine 2 - Retail.exe"] = "Warhammer 40,000: Space Marine 2",
+        ["ArenaBreakoutInfinite.exe"] = "Arena Breakout: Infinite",
+        ["UAGame.exe"] = "Arena Breakout: Infinite",
+        ["TheFirstDescendant-Win64-Shipping.exe"] = "The First Descendant",
+        ["OnceHuman.exe"] = "Once Human",
+        ["GenshinImpact.exe"] = "Genshin Impact",
+        ["StarRail.exe"] = "Honkai: Star Rail",
+        ["ZenlessZoneZero.exe"] = "Zenless Zone Zero",
+        ["Wuthering Waves.exe"] = "Wuthering Waves",
+        ["RobloxPlayerBeta.exe"] = "Roblox",
+        ["Minecraft.Windows.exe"] = "Minecraft",
+        ["FC25.exe"] = "EA Sports FC 25",
+        ["FC26.exe"] = "EA Sports FC 26",
+        ["bf6.exe"] = "Battlefield 6",
         ["EscapeFromTarkov.exe"] = "Escape from Tarkov",
         ["Cyberpunk2077.exe"] = "Cyberpunk 2077",
         ["witcher3.exe"] = "The Witcher 3",
@@ -101,14 +147,26 @@ public static class GameNameResolver
         if (TryGetKnownName(exeName, title, out var friendly)) return friendly;
 
         string stem = exeName.Length > 0 ? Path.GetFileNameWithoutExtension(exeName) : "";
+        string cleanedStem = StripShippingSuffix(stem);
         string cleaned = CleanTitle(title);
         if (cleaned.Length > 0
             && !cleaned.Equals(stem, StringComparison.OrdinalIgnoreCase)
+            && !cleaned.Equals(cleanedStem, StringComparison.OrdinalIgnoreCase)
             && !cleaned.Equals(exeName, StringComparison.OrdinalIgnoreCase))
         {
             return cleaned;
         }
 
+        return cleanedStem;
+    }
+
+    private static string StripShippingSuffix(string stem)
+    {
+        foreach (string suffix in new[] { "-Win64-Shipping", "-WinGDK-Shipping" })
+        {
+            if (stem.Length > suffix.Length && stem.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                return stem[..^suffix.Length];
+        }
         return stem;
     }
 

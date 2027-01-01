@@ -178,6 +178,475 @@ int main() {
         require(tracker.evaluate(false, 140000, 400000) == -1, "Disarming clears a reported silence");
         require(tracker.evaluate(true, 140000, 401000) == 0, "Re-arming restarts the hold");
         require(tracker.evaluate(true, 140000, 401000 + kSilenceHoldMs) == 1, "The restarted hold uses the arm time");
+
+        // Cold-start bootstrap profile matches the first planned encoder candidate.
+        const Profile requested_1080p60{1920, 1080, 60, 15000};
+        const auto auto_boot = bootstrap_profile("auto", true, requested_1080p60);
+        require(auto_boot.width == 1920 && auto_boot.height == 1080 && auto_boot.fps == 60 && auto_boot.bitrate_kbps == 15000,
+                "Auto cold-start bootstrap uses hardware profile instead of x264 720p30");
+        const auto amd_boot = bootstrap_profile("h264_texture_amf", false, requested_1080p60);
+        require(amd_boot.width == 1920 && amd_boot.height == 1080 && amd_boot.fps == 60,
+                "Explicit hardware cold-start bootstrap preserves requested profile");
+        const auto cpu_boot = bootstrap_profile("obs_x264", true, requested_1080p60);
+        require(cpu_boot.width == 1280 && cpu_boot.height == 720 && cpu_boot.fps == 30 && cpu_boot.bitrate_kbps == 6000,
+                "Explicit CPU cold-start bootstrap applies bounded x264 profile");
+        for (const auto &bad_req : {std::string("not_an_encoder"), std::string("obs_x264")}) {
+            bool rejected = false;
+            try { (void)bootstrap_profile(bad_req, false, requested_1080p60); } catch (const std::invalid_argument &) { rejected = true; }
+            require(rejected, "Invalid or disallowed encoder IDs fail bootstrap before OBS init");
+        }
+
+        // Capture readiness & hidden-save gating: empty black canvas frames never arm or permit saving,
+        // hidden replays expire once genuine gameplay ages out, and restore requires a fresh rendered frame.
+        constexpr uint64_t kRetainedMs = 30000;
+        constexpr uint64_t kLastFrameMs = 100000;
+        const auto black_visible = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true,
+            kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs);
+        require(!black_visible.source_ready && !black_visible.has_retained_video && !black_visible.save_ready &&
+                black_visible.next_state == ReadinessState::Buffering && !black_visible.is_armed,
+                "Non-zero OBS canvas without a usable captured frame must stay Buffering");
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/false, /*history=*/true,
+                                 kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs),
+                "Visible capture without a usable captured frame refuses save");
+
+        const auto black_hidden = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true,
+            kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs);
+        require(!black_hidden.source_ready && !black_hidden.has_retained_video && !black_hidden.save_ready &&
+                black_hidden.next_state == ReadinessState::Paused && !black_hidden.is_armed,
+                "Hidden capture before any usable frame transitions to Paused without reporting buffered video");
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/false, /*history=*/true,
+                                 kLastFrameMs, /*last_frame_ms=*/0, kRetainedMs),
+                "Hidden capture without prior usable gameplay refuses black-frame save");
+
+        const auto live_armed = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs, kLastFrameMs, kRetainedMs);
+        require(live_armed.source_ready && live_armed.has_retained_video && live_armed.save_ready &&
+                live_armed.next_state == ReadinessState::Armed && live_armed.is_armed,
+                "Visible capture with usable video and retained history arms");
+        require(can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+                                kLastFrameMs, kLastFrameMs, kRetainedMs),
+                "Armed visible capture permits saving");
+
+        require(has_retained_genuine_gameplay(true, true, kLastFrameMs, kLastFrameMs, kRetainedMs),
+                "Zero elapsed hidden time retains genuine gameplay");
+        require(has_retained_genuine_gameplay(true, true, kLastFrameMs + kRetainedMs - 1, kLastFrameMs, kRetainedMs),
+                "Hidden replay stays saveable while elapsed hide time is strictly below retained window duration");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs),
+                "Hidden replay expires when elapsed hide time equals retained window duration");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs + kRetainedMs + 5000, kLastFrameMs, kRetainedMs),
+                "Hidden replay expires when elapsed hide time exceeds retained window duration");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs - 1, kLastFrameMs, kRetainedMs),
+                "Clock going backwards while hidden fails closed");
+        require(!has_retained_genuine_gameplay(true, true, kLastFrameMs, 0, kRetainedMs) &&
+                !has_retained_genuine_gameplay(true, true, kLastFrameMs, kLastFrameMs, 0) &&
+                !has_retained_genuine_gameplay(false, false, kLastFrameMs, kLastFrameMs, kRetainedMs),
+                "Missing frame timestamp, zero retention window, or unusable video fails closed");
+
+        const auto alt_tab_paused = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs - 1, kLastFrameMs, kRetainedMs);
+        require(!alt_tab_paused.source_ready && alt_tab_paused.has_retained_video && alt_tab_paused.save_ready &&
+                alt_tab_paused.next_state == ReadinessState::Paused && !alt_tab_paused.is_armed,
+                "Alt-Tabbed capture transitions to Paused while retaining genuine gameplay inside the buffer window");
+        require(can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+                                kLastFrameMs + kRetainedMs - 1, kLastFrameMs, kRetainedMs),
+                "Alt-Tabbed capture permits saving genuine retained gameplay before expiry");
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+                                 kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs),
+                "Alt-Tabbed capture refuses saving once elapsed hide time reaches retained window duration");
+        const auto alt_tab_expired = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs);
+        require(!alt_tab_expired.source_ready && !alt_tab_expired.has_retained_video && !alt_tab_expired.save_ready &&
+                alt_tab_expired.next_state == ReadinessState::Paused && !alt_tab_expired.is_armed,
+                "Expired hidden replay reports save_ready=false and zero retained video while remaining Paused");
+        require(!can_save_replay(/*hidden=*/true, /*dims=*/false, /*usable=*/true, /*history=*/false,
+                                 kLastFrameMs + 1000, kLastFrameMs, kRetainedMs),
+                "Alt-Tabbed capture without ready replay history refuses save");
+
+        require(!can_exit_paused_after_restore(/*visible=*/false, 11, 10, 1920, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 10, 10, 1920, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 9, 10, 1920, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 11, 10, 0, 1080) &&
+                !can_exit_paused_after_restore(/*visible=*/true, 11, 10, 1920, 0) &&
+                can_exit_paused_after_restore(/*visible=*/true, 11, 10, 1920, 1080),
+                "Exiting Paused after restore requires visibility, non-zero dimensions, and a newer rendered frame generation");
+
+        const auto awaiting_fresh_restore = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + 5000, kLastFrameMs, kRetainedMs, /*awaiting_restore_frame=*/true);
+        require(!awaiting_fresh_restore.source_ready && awaiting_fresh_restore.has_retained_video && awaiting_fresh_restore.save_ready &&
+                awaiting_fresh_restore.next_state == ReadinessState::Paused && !awaiting_fresh_restore.is_armed,
+                "Restored visible window stays Paused until a fresh post-restore frame renders");
+        const auto awaiting_expired_restore = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs, /*awaiting_restore_frame=*/true);
+        require(!awaiting_expired_restore.source_ready && !awaiting_expired_restore.has_retained_video && !awaiting_expired_restore.save_ready &&
+                awaiting_expired_restore.next_state == ReadinessState::Paused && !awaiting_expired_restore.is_armed,
+                "Restored visible window with expired buffer refuses save while awaiting a fresh frame");
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/true, /*usable=*/true, /*history=*/true,
+                                 kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs, /*awaiting_restore_frame=*/true),
+                "can_save_replay rejects an expired restore before a fresh frame renders");
+
+        const auto restored_zero = evaluate_capture_readiness(
+            /*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + 5000, kLastFrameMs, kRetainedMs);
+        require(!restored_zero.source_ready && !restored_zero.save_ready &&
+                restored_zero.next_state == ReadinessState::Buffering && !restored_zero.is_armed,
+                "Visible window with 0x0 live dimensions stays Buffering until replacement frames arrive");
+        require(!can_save_replay(/*hidden=*/false, /*dims=*/false, /*usable=*/true, /*history=*/true,
+                                 kLastFrameMs + 5000, kLastFrameMs, kRetainedMs),
+                "Visible window with 0x0 dimensions refuses save");
+
+        // Readiness parity: expired hidden gameplay with nonzero dimensions must report
+        // save_ready=false from BOTH evaluate_capture_readiness and can_save_replay, and
+        // the two functions must agree across the entire input matrix.
+        const auto expired_hidden_nonzero = evaluate_capture_readiness(
+            /*hidden=*/true, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs);
+        const bool expired_hidden_nonzero_save = can_save_replay(
+            /*hidden=*/true, /*dims=*/true, /*usable=*/true, /*history=*/true,
+            kLastFrameMs + kRetainedMs, kLastFrameMs, kRetainedMs);
+        require(!expired_hidden_nonzero.source_ready && !expired_hidden_nonzero.has_retained_video &&
+                !expired_hidden_nonzero.save_ready && !expired_hidden_nonzero_save &&
+                expired_hidden_nonzero.next_state == ReadinessState::Paused && !expired_hidden_nonzero.is_armed,
+                "Expired hidden gameplay with nonzero dimensions refuses save in both readiness evaluators");
+        for (bool hidden : {false, true}) {
+            for (bool dims : {false, true}) {
+                for (bool usable : {false, true}) {
+                    for (bool hist : {false, true}) {
+                        for (bool awaiting : {false, true}) {
+                            for (uint64_t last_ms : {uint64_t{0}, kLastFrameMs}) {
+                                for (uint64_t now_ms : {kLastFrameMs - 1, kLastFrameMs, kLastFrameMs + kRetainedMs - 1, kLastFrameMs + kRetainedMs}) {
+                                    const auto r = evaluate_capture_readiness(hidden, dims, usable, hist, now_ms, last_ms, kRetainedMs, awaiting);
+                                    const bool c = can_save_replay(hidden, dims, usable, hist, now_ms, last_ms, kRetainedMs, awaiting);
+                                    require(r.save_ready == c, "evaluate_capture_readiness.save_ready must always match can_save_replay");
+                                    if (hidden || awaiting) {
+                                        require(!r.source_ready, "Paused capture must never report source_ready=true");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Simulated ExactWindowSource frame generation & pause-invalidation lifecycle:
+        // no-op redraws never fabricate a fresh restore frame, while pause invalidation
+        // releases the old capture so the new capture's first frame permits exiting Paused.
+        struct SimulatedWindowSource {
+            bool has_capture = true;
+            bool attempted = true;
+            bool reinit_required = false;
+            bool terminal = false;
+            bool init_failed = false;
+            bool ever_captured = false;
+            bool capture_produced_frame = false;
+            bool has_usable_video_frame = false;
+            int reinit_failures = 0;
+            uint64_t last_usable_frame_ms = 0;
+            uint64_t usable_frame_generation = 0;
+            uint32_t width = 0;
+            uint32_t height = 0;
+            uint32_t last_rendered_width = 0;
+            uint32_t last_rendered_height = 0;
+            void release_capture() {
+                width = 0;
+                height = 0;
+                last_rendered_width = 0;
+                last_rendered_height = 0;
+                capture_produced_frame = false;
+                has_capture = false;
+            }
+            void retire() {
+                terminal = true;
+                has_usable_video_frame = false;
+                last_usable_frame_ms = 0;
+                capture_produced_frame = false;
+                width = 0;
+                height = 0;
+                last_rendered_width = 0;
+                last_rendered_height = 0;
+                has_capture = false;
+            }
+            void fail_init() {
+                has_capture = false;
+                width = 0;
+                height = 0;
+                if (!ever_captured) {
+                    has_usable_video_frame = false;
+                    last_usable_frame_ms = 0;
+                    init_failed = true;
+                    retire();
+                    return;
+                }
+                if (++reinit_failures >= 15) {
+                    retire();
+                    return;
+                }
+                attempted = false;
+            }
+            void tick(bool active, uint32_t w, uint32_t h) {
+                if (terminal) return;
+                if (reinit_required) {
+                    reinit_required = false;
+                    release_capture();
+                    attempted = false;
+                    reinit_failures = 0;
+                    return;
+                }
+                if (has_capture && active && w > 0 && h > 0) {
+                    width = w;
+                    height = h;
+                } else {
+                    width = 0;
+                    height = 0;
+                    if (!ever_captured && !capture_produced_frame) {
+                        has_usable_video_frame = false;
+                        last_usable_frame_ms = 0;
+                    }
+                }
+            }
+            void render(uint32_t w, uint32_t h, uint64_t now_ms) {
+                if (terminal) return;
+                if (reinit_required) {
+                    reinit_required = false;
+                    release_capture();
+                    attempted = false;
+                    reinit_failures = 0;
+                    return;
+                }
+                if (!has_capture) return;
+                const uint32_t prev_rendered_w = last_rendered_width;
+                const uint32_t prev_rendered_h = last_rendered_height;
+                const bool was_produced = capture_produced_frame;
+                if (w > 0 && h > 0) {
+                    ever_captured = true;
+                    capture_produced_frame = true;
+                    width = w;
+                    height = h;
+                    last_rendered_width = w;
+                    last_rendered_height = h;
+                    last_usable_frame_ms = now_ms;
+                    if (should_advance_frame_generation(was_produced, prev_rendered_w, prev_rendered_h, w, h)) {
+                        ++usable_frame_generation;
+                    }
+                    has_usable_video_frame = true;
+                } else {
+                    width = 0;
+                    height = 0;
+                    if (!ever_captured && !capture_produced_frame) {
+                        has_usable_video_frame = false;
+                        last_usable_frame_ms = 0;
+                    }
+                }
+            }
+        };
+        SimulatedWindowSource sim;
+        // Initial !ever_captured zero dimensions and inactive capture keep save_ready=false.
+        sim.tick(true, 0, 0);
+        sim.render(0, 0, 500);
+        sim.tick(false, 0, 0);
+        require(!sim.ever_captured && !sim.has_usable_video_frame && sim.last_usable_frame_ms == 0 &&
+                !can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                 /*history=*/true, 500, sim.last_usable_frame_ms, kRetainedMs,
+                                 /*awaiting_restore_frame=*/true),
+                "Initial capture with zero or inactive dimensions before ever_captured stays save_ready=false");
+        SimulatedWindowSource init_fail_sim;
+        init_fail_sim.fail_init();
+        require(init_fail_sim.init_failed && init_fail_sim.terminal &&
+                !init_fail_sim.has_usable_video_frame && init_fail_sim.last_usable_frame_ms == 0 &&
+                !can_save_replay(/*hidden=*/true, false, init_fail_sim.has_usable_video_frame,
+                                 /*history=*/true, 500, init_fail_sim.last_usable_frame_ms, kRetainedMs),
+                "Initial capture init failure sets init_failed/terminal and keeps save_ready=false");
+
+        sim.render(1920, 1080, 1000);
+        require(sim.ever_captured && sim.capture_produced_frame && sim.usable_frame_generation == 1 &&
+                sim.last_usable_frame_ms == 1000 && sim.has_usable_video_frame &&
+                sim.last_rendered_width == 1920 && sim.last_rendered_height == 1080,
+                "Initial capture delivering its first frame advances usable_frame_generation");
+        const uint64_t hidden_gen = sim.usable_frame_generation;
+        // No-op redraw without pause invalidation / fresh capture acquisition.
+        sim.render(1920, 1080, 1500);
+        require(sim.usable_frame_generation == hidden_gen && sim.last_usable_frame_ms == 1500 &&
+                !can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "No-op redraw does not increment usable_frame_generation or allow exiting Paused");
+        // Pause invalidation releases the old capture while retaining buffer expiry state.
+        sim.reinit_required = true;
+        sim.render(1920, 1080, 2000);
+        require(!sim.has_capture && !sim.attempted && !sim.capture_produced_frame &&
+                sim.width == 0 && sim.height == 0 &&
+                sim.last_rendered_width == 0 && sim.last_rendered_height == 0 &&
+                sim.ever_captured && sim.has_usable_video_frame && sim.last_usable_frame_ms == 1500 &&
+                sim.usable_frame_generation == hidden_gen &&
+                !can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "Pause invalidation releases old capture while preserving retained-frame expiry metadata");
+        // Transient re-init failure after ever_captured preserves unexpired replay history.
+        sim.fail_init();
+        require(!sim.terminal && !sim.init_failed && !sim.attempted && sim.reinit_failures == 1 &&
+                sim.has_usable_video_frame && sim.last_usable_frame_ms == 1500 &&
+                can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                /*history=*/true, 1500 + kRetainedMs - 1, sim.last_usable_frame_ms, kRetainedMs,
+                                /*awaiting_restore_frame=*/true),
+                "Transient re-init failure after ever_captured preserves unexpired replay history and save_ready=true");
+        // Freshly re-initialized capture reporting 0x0 or inactive status preserves unexpired history.
+        sim.has_capture = true;
+        sim.attempted = true;
+        sim.reinit_failures = 0;
+        sim.tick(true, 0, 0);
+        sim.render(0, 0, 2100);
+        sim.tick(false, 0, 0);
+        require(sim.width == 0 && sim.height == 0 && sim.has_usable_video_frame &&
+                sim.last_usable_frame_ms == 1500 &&
+                can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                /*history=*/true, 1500 + kRetainedMs - 1, sim.last_usable_frame_ms, kRetainedMs,
+                                /*awaiting_restore_frame=*/true) &&
+                !can_save_replay(/*hidden=*/false, sim.width > 0 && sim.height > 0, sim.has_usable_video_frame,
+                                 /*history=*/true, 1500 + kRetainedMs, sim.last_usable_frame_ms, kRetainedMs,
+                                 /*awaiting_restore_frame=*/true),
+                "Post-restore 0x0 and inactive capture preserves unexpired replay history until 30s expiry");
+        // Re-initialized capture ticks dimensions before first frame renders.
+        sim.tick(true, 1920, 1080);
+        require(sim.width == 1920 && sim.height == 1080 &&
+                sim.last_rendered_width == 0 && sim.last_rendered_height == 0 &&
+                !can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "Re-initialized capture dimensions alone do not allow exiting Paused before first frame renders");
+        // First real frame from the newly initialized capture advances generation and permits exit.
+        sim.render(1920, 1080, 2500);
+        require(sim.capture_produced_frame && sim.usable_frame_generation == hidden_gen + 1 &&
+                sim.last_rendered_width == 1920 && sim.last_rendered_height == 1080 &&
+                can_exit_paused_after_restore(/*visible=*/true, sim.usable_frame_generation, hidden_gen, sim.width, sim.height),
+                "First frame from newly initialized capture increments usable_frame_generation and permits exiting Paused");
+        // Subsequent same-size redraw stays steady; resize advances generation even if tick updates width/height first; zero dims do not.
+        sim.render(1920, 1080, 2600);
+        require(sim.usable_frame_generation == hidden_gen + 1,
+                "Redraw after restore at unchanged dimensions does not increment usable_frame_generation");
+        require(!should_advance_frame_generation(false, 0, 0, 0, 1080) &&
+                !should_advance_frame_generation(false, 0, 0, 1920, 0),
+                "Zero-dimension frames never advance usable_frame_generation");
+        sim.tick(true, 1280, 720);
+        require(sim.width == 1280 && sim.height == 720 &&
+                sim.last_rendered_width == 1920 && sim.last_rendered_height == 1080 &&
+                sim.usable_frame_generation == hidden_gen + 1,
+                "Tick updates published dimensions without overwriting last_rendered dimensions or advancing generation");
+        sim.render(1280, 720, 2700);
+        require(sim.usable_frame_generation == hidden_gen + 2 &&
+                sim.last_rendered_width == 1280 && sim.last_rendered_height == 720,
+                "Render after tick-before-render 1920x1080->1280x720 resize still advances usable_frame_generation");
+        sim.render(1280, 720, 2750);
+        require(sim.usable_frame_generation == hidden_gen + 2,
+                "Same-size redraw after resize does not increment usable_frame_generation");
+        // Terminal window exit clears retained usability metadata and rendered dimensions.
+        sim.retire();
+        require(sim.terminal && !sim.has_usable_video_frame && sim.last_usable_frame_ms == 0 &&
+                sim.width == 0 && sim.height == 0 &&
+                sim.last_rendered_width == 0 && sim.last_rendered_height == 0 &&
+                !can_save_replay(/*hidden=*/true, false, sim.has_usable_video_frame,
+                                 /*history=*/true, 2800, sim.last_usable_frame_ms, kRetainedMs),
+                "Terminal window exit clears retained usability metadata, rendered dimensions, and save_ready");
+        // Exhausting transient re-init failures retires terminally and clears usability metadata.
+        SimulatedWindowSource retry_exhaust_sim;
+        retry_exhaust_sim.render(1920, 1080, 1000);
+        retry_exhaust_sim.release_capture();
+        for (int i = 0; i < 14; ++i) {
+            retry_exhaust_sim.fail_init();
+            require(!retry_exhaust_sim.terminal && retry_exhaust_sim.has_usable_video_frame &&
+                    retry_exhaust_sim.last_usable_frame_ms == 1000,
+                    "Transient re-init failures before retry limit keep replay metadata intact");
+        }
+        retry_exhaust_sim.fail_init();
+        require(retry_exhaust_sim.terminal && !retry_exhaust_sim.has_usable_video_frame &&
+                retry_exhaust_sim.last_usable_frame_ms == 0,
+                "Fifteenth consecutive re-init failure retires terminally and clears replay metadata");
+
+        // Re-hide while already Paused (Hide #1 -> brief Restore #1 -> Hide #2) refreshes
+        // hidden_frame_generation and invalidates capture; capture_produced_frame=false
+        // also blocks arming on Restore #2 tick-before-render even without a Hide #2 poll.
+        require(should_refresh_pause_invalidation(false, true, true, 1, 0) &&
+                should_refresh_pause_invalidation(false, true, false, 1, 0) &&
+                !should_refresh_pause_invalidation(true, true, true, 1, 1) &&
+                should_refresh_pause_invalidation(true, true, true, 2, 1) &&
+                !should_refresh_pause_invalidation(true, true, false, 2, 1) &&
+                !should_refresh_pause_invalidation(true, false, false, 2, 1),
+                "should_refresh_pause_invalidation handles initial pause, steady pause, re-hide, and exit");
+
+        // Probe 3: Hide #2 after unobserved brief Restore #1 (35s expired, tick-before-render).
+        SimulatedWindowSource rehide_sim;
+        rehide_sim.render(1920, 1080, 1000);
+        uint64_t rehide_hidden_gen = rehide_sim.usable_frame_generation; // 1 (Hide #1)
+        rehide_sim.reinit_required = true;
+        rehide_sim.render(1920, 1080, 1100); // release old capture
+        // Brief Restore #1 renders a frame (gen 1 -> 2), then Hide #2 happens before status exits Paused.
+        rehide_sim.has_capture = true;
+        rehide_sim.attempted = true;
+        rehide_sim.render(1920, 1080, 1500);
+        require(rehide_sim.usable_frame_generation == 2 && rehide_sim.capture_produced_frame,
+                "Brief Restore #1 advances generation to 2");
+        // Hide #2 poll while already Paused must refresh hidden_gen to 2 and trigger invalidate_for_pause.
+        const bool refresh_on_hide2 = should_refresh_pause_invalidation(
+            /*was_paused=*/true, /*next_paused=*/true, /*hidden=*/true,
+            rehide_sim.usable_frame_generation, rehide_hidden_gen);
+        require(refresh_on_hide2, "Re-hide while already Paused with newer frame triggers pause refresh");
+        rehide_hidden_gen = rehide_sim.usable_frame_generation; // 2
+        rehide_sim.reinit_required = true;
+        // Probe 4: visible no-op redraw right after invalidation releases pre-hide capture without extending timestamp.
+        rehide_sim.render(1920, 1080, 1600);
+        require(!rehide_sim.has_capture && !rehide_sim.capture_produced_frame &&
+                rehide_sim.last_usable_frame_ms == 1500,
+                "Re-hide invalidation releases pre-hide capture without extending last_usable_frame_ms");
+        // Restore #2 ticks 1920x1080 after 35s expiry before first frame renders.
+        rehide_sim.has_capture = true;
+        rehide_sim.attempted = true;
+        rehide_sim.tick(true, 1920, 1080);
+        const bool awaiting_with_poll = !can_exit_paused_after_restore(
+            true, rehide_sim.usable_frame_generation, rehide_hidden_gen,
+            rehide_sim.width, rehide_sim.height, rehide_sim.capture_produced_frame);
+        const bool awaiting_without_poll = !can_exit_paused_after_restore(
+            true, rehide_sim.usable_frame_generation, /*stale_hidden_gen=*/1,
+            rehide_sim.width, rehide_sim.height, rehide_sim.capture_produced_frame);
+        require(awaiting_with_poll && awaiting_without_poll,
+                "Restore #2 tick-before-render stays awaiting restore frame both with and without Hide #2 poll");
+        const auto expired_restore = evaluate_capture_readiness(
+            /*hidden=*/false, /*has_dims=*/true, rehide_sim.has_usable_video_frame, /*history=*/true,
+            1500 + 35000, rehide_sim.last_usable_frame_ms, kRetainedMs, awaiting_without_poll);
+        require(expired_restore.next_state == ReadinessState::Paused &&
+                !expired_restore.is_armed && !expired_restore.save_ready,
+                "Expired buffer stays Paused with save_ready=false on Restore #2 tick-before-render");
+        // Once Restore #2 renders a real frame, generation advances and capture exits Paused cleanly.
+        rehide_sim.render(1920, 1080, 1500 + 35100);
+        require(rehide_sim.capture_produced_frame && rehide_sim.usable_frame_generation == 3 &&
+                can_exit_paused_after_restore(
+                    true, rehide_sim.usable_frame_generation, rehide_hidden_gen,
+                    rehide_sim.width, rehide_sim.height, rehide_sim.capture_produced_frame),
+                "First real frame after Restore #2 advances generation and allows exiting Paused");
+
+        // ReplayHistory::has_ready_history mirrors snapshot().save_ready.
+        history.reset(30, 16, 30);
+        require(!history.has_ready_history(), "Fresh replay history is not ready");
+        history.observe({0, 0, 100, true, true});
+        history.observe({33333, 33333, 100, true, false});
+        require(history.has_ready_history(), "Keyframe + subsequent frame marks replay history ready");
+
+        // FileIdentity verification rejects swapped volume serial, NTFS file index, and empty identity.
+        const FileIdentity orig{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 4096u};
+        const FileIdentity same_resized{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 8192u};
+        const FileIdentity swapped_index{0x12345678u, 0x00000001u, 0x0000ABCEu, 0u, 4096u};
+        const FileIdentity swapped_vol{0x87654321u, 0x00000001u, 0x0000ABCDu, 0u, 4096u};
+        const FileIdentity empty_file{0x12345678u, 0x00000001u, 0x0000ABCDu, 0u, 0u};
+        const FileIdentity empty_identity{};
+        const FileIdentity zero_identity_sized{0u, 0u, 0u, 0u, 4096u};
+        require(orig.has_identity() && orig.non_empty() && !empty_file.non_empty(),
+                "FileIdentity distinguishes populated identity and non-empty files");
+        require(!empty_identity.has_identity() && !empty_identity.same_file(empty_identity) &&
+                !empty_identity.same_file(orig) && !zero_identity_sized.same_file(zero_identity_sized),
+                "FileIdentity rejects empty or zeroed volume/index identity");
+        require(orig.same_file(same_resized) && !orig.same_file(swapped_index) && !orig.same_file(swapped_vol),
+                "FileIdentity matches only identical volume serial and file index");
+
         std::cout << "PASS: encoder policy, target identity, replay retention, save ownership, retry lifecycle and audio meters\n";
         return 0;
     } catch (const std::exception &error) {

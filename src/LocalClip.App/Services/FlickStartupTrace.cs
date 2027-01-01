@@ -22,6 +22,7 @@ internal static class FlickStartupTrace
     private static readonly Stopwatch Clock = Stopwatch.StartNew();
     private static volatile string _step = "starting";
     private static long _firstFrameMs = -1;
+    private static long _visibleWindowSinceMs;
 
     public static StartupDrawGuard? DrawGuard { get; private set; }
 
@@ -34,6 +35,7 @@ internal static class FlickStartupTrace
     public static void Begin(StartupDrawGuard guard, bool safeDisplay)
     {
         DrawGuard = guard;
+        Volatile.Write(ref _visibleWindowSinceMs, ElapsedMs);
         string version = typeof(FlickStartupTrace).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
         int tier = RenderCapability.Tier >> 16;
@@ -90,7 +92,8 @@ internal static class FlickStartupTrace
                 FlickLog.Write("Startup", $"The window is responding again after {(answered - stalledSince) / 1000.0:0.0} s (\"{_step}\")");
                 stalledSince = -1;
             }
-            if (!reportedNoFrame && now > 20_000 && Interlocked.Read(ref _firstFrameMs) < 0 && DrawGuard != null && WindowExpected)
+            long visibleSince = Volatile.Read(ref _visibleWindowSinceMs);
+            if (!reportedNoFrame && now - visibleSince > 20_000 && Interlocked.Read(ref _firstFrameMs) < 0 && DrawGuard != null && WindowExpected)
             {
                 reportedNoFrame = true;
                 FlickLog.Write("Startup", $"The window hasn't drawn after 20 s (step \"{_step}\"). The next start uses safe display.");
@@ -106,5 +109,15 @@ internal static class FlickStartupTrace
     {
         WindowExpected = false;
         DrawGuard?.Abandon();
+    }
+
+    /// <summary>A window that started hidden in the tray is opening visibly for the first time.</summary>
+    public static void BeginVisibleWindow()
+    {
+        if (Interlocked.Read(ref _firstFrameMs) >= 0) return;
+        Volatile.Write(ref _visibleWindowSinceMs, ElapsedMs);
+        WindowExpected = true;
+        DrawGuard?.BeginAttempt();
+        Step("opening window from tray");
     }
 }

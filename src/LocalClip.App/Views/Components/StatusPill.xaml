@@ -40,7 +40,7 @@
             </Setter>
         </Style>
     </UserControl.Resources>
-    <Border x:Name="PillChrome" Height="{StaticResource Flick.Size.Control}" CornerRadius="{StaticResource Flick.Radius.Pill}"
+    <Border x:Name="PillChrome" MinHeight="{StaticResource Flick.Size.Control}" CornerRadius="{StaticResource Flick.Radius.Pill}"
             BorderThickness="1" SnapsToDevicePixels="True">
         <Grid>
             <Grid.ColumnDefinitions>

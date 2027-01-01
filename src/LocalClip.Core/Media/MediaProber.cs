@@ -75,12 +75,13 @@ public class MediaProber
         var psi = new ProcessStartInfo
         {
             FileName = _ffprobePath,
-            Arguments = $"-v quiet -show_streams -show_format -print_format json \"{filePath}\"",
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true
         };
+        foreach (string value in new[] { "-v", "quiet", "-show_streams", "-show_format", "-print_format", "json", filePath })
+            psi.ArgumentList.Add(value);
 
         using var proc = new System.Diagnostics.Process { StartInfo = psi };
         using var job = new JobObject();
@@ -470,6 +471,7 @@ public class MediaProber
             cancellationToken, maxTime.Token);
         bool workerStarted = false;
         bool tempReserved = false;
+        Task<string>? errors = null;
 
         try
         {
@@ -489,7 +491,7 @@ public class MediaProber
                 try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
                 catch { }
             });
-            Task<string> errors = process.StandardError.ReadToEndAsync();
+            errors = process.StandardError.ReadToEndAsync(linked.Token);
             await process.WaitForExitAsync(linked.Token);
             string diagnostic = await errors;
             cancellationToken.ThrowIfCancellationRequested();
@@ -524,6 +526,7 @@ public class MediaProber
                     job.Dispose();
                     try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
                     catch (Exception) { throw new LocalClip.Core.Audio.MediaWorkerCleanupException(); }
+                    if (errors != null) { try { await errors.ConfigureAwait(false); } catch (Exception) { } }
                 }
             }
             finally { try { if (tempReserved && File.Exists(temp)) File.Delete(temp); } catch { } }

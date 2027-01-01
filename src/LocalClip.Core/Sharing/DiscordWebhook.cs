@@ -25,10 +25,26 @@ public class WebhookPostResult
 
 public class DiscordWebhookClient
 {
+    private static readonly HttpClient SharedHttpClient = CreateSharedHttpClient();
     private readonly HttpClient _httpClient;
     private static readonly Regex DiscordWebhookRegex = new(
         @"^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api(?:\/v\d+)?\/webhooks\/(\d+)\/([A-Za-z0-9_-]+)$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    internal HttpClient HttpClient => _httpClient;
+
+    private static HttpClient CreateSharedHttpClient()
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false, // Strict: Do not follow arbitrary redirects disclosing secrets
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        };
+        return new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan // per-request timeout via TimeoutFor
+        };
+    }
 
     /// <summary>15 s plus 1 s per 250 KB, clamped to 30 s .. 15 min.</summary>
     public static TimeSpan TimeoutFor(long bytes)
@@ -39,21 +55,7 @@ public class DiscordWebhookClient
 
     public DiscordWebhookClient(HttpClient? httpClient = null)
     {
-        if (httpClient != null)
-        {
-            _httpClient = httpClient;
-        }
-        else
-        {
-            var handler = new HttpClientHandler
-            {
-                AllowAutoRedirect = false // Strict: Do not follow arbitrary redirects disclosing secrets
-            };
-            _httpClient = new HttpClient(handler)
-            {
-                Timeout = Timeout.InfiniteTimeSpan // per-request timeout via TimeoutFor
-            };
-        }
+        _httpClient = httpClient ?? SharedHttpClient;
     }
 
     public static bool ValidateWebhookUrl(string url, out string errorMessage)

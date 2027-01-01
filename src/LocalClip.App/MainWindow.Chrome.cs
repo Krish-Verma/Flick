@@ -43,11 +43,24 @@ public partial class MainWindow
     [DllImport("user32.dll")] private static extern int GetSystemMetricsForDpi(int index, uint dpi);
 
     private bool _maximizePressed;
+    private HwndSource? _captionSource;
 
     private void HookCaptionHitTest()
     {
-        if (PresentationSource.FromVisual(this) is HwndSource source) source.AddHook(CaptionHook);
+        if (PresentationSource.FromVisual(this) is HwndSource source && !ReferenceEquals(_captionSource, source))
+        {
+            _captionSource?.RemoveHook(CaptionHook);
+            _captionSource = source;
+            source.AddHook(CaptionHook);
+        }
         UpdateMaximizedChrome();
+    }
+
+    private void UnhookCaptionHitTest()
+    {
+        if (_captionSource == null) return;
+        _captionSource.RemoveHook(CaptionHook);
+        _captionSource = null;
     }
 
     private IntPtr CaptionHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)

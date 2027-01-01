@@ -401,7 +401,7 @@
         <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Control}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="Padding" Value="12,0"/>
-        <Setter Property="Height" Value="{StaticResource Flick.Size.Control}"/>
+        <Setter Property="MinHeight" Value="{StaticResource Flick.Size.Control}"/>
         <Setter Property="HorizontalContentAlignment" Value="Center"/>
         <Setter Property="VerticalContentAlignment" Value="Center"/>
         <Setter Property="Cursor" Value="Hand"/>
@@ -1448,7 +1448,7 @@
         <Setter Property="FontFamily" Value="{StaticResource Flick.Font.Text}"/>
         <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Body}"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Height" Value="36"/>
+        <Setter Property="MinHeight" Value="36"/>
         <Setter Property="Margin" Value="0,0,0,2"/>
         <Setter Property="Cursor" Value="Hand"/>
         <Setter Property="HorizontalContentAlignment" Value="Left"/>

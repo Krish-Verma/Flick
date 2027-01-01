@@ -23,6 +23,9 @@ public partial class MainViewModel
     private long _resourceLastPublishedTimestamp;
     private int? _resourcePublishedHostId;
     private int _resourcePublishedCaptureEpoch;
+    private const ulong LowMemoryWarningClearBytes = 1_342_177_280UL; // 1.25 GiB
+    private const string LowMemoryWarningText = "Warning: System available physical memory < 1 GB!";
+    private bool _lowMemoryWarningActive;
     private string _resourceStatsDetails = "Waiting for a resource sample. Sampled about once per second. External export tools and the separate recording-test helper are excluded.";
 
     public string ResourceStatsDetails
@@ -61,6 +64,7 @@ public partial class MainViewModel
         _resourceHostIdProvider = () => _captureHost.HostProcessId;
         _resourceUsageEnabled = _settings.ShowResourceUsage;
         _resourceCpuWarmupRequired = true;
+        _lowMemoryWarningActive = false;
         PublishResourceSample(new ResourceSample(), null);
     }
 
@@ -121,8 +125,24 @@ public partial class MainViewModel
                 _resourcePublishedCaptureEpoch = epoch;
                 _resourceLastPublishedTimestamp = Stopwatch.GetTimestamp();
                 // An unknown system-memory query must never be interpreted as zero.
-                if (sample.HasSystemSample && sample.IsLowSystemMemory)
-                    StatusDetails = "Warning: System available physical memory < 1 GB!";
+                // Post once when crossing below 1 GiB and reset only after recovering above 1.25 GiB
+                // so unrelated status updates are not overwritten every second.
+                if (sample.HasSystemSample)
+                {
+                    if (sample.IsLowSystemMemory)
+                    {
+                        if (!_lowMemoryWarningActive)
+                        {
+                            _lowMemoryWarningActive = true;
+                            StatusDetails = LowMemoryWarningText;
+                        }
+                    }
+                    else if (_lowMemoryWarningActive && sample.SystemAvailableMemoryBytes >= LowMemoryWarningClearBytes)
+                    {
+                        _lowMemoryWarningActive = false;
+                        if (StatusDetails == LowMemoryWarningText) StatusDetails = "";
+                    }
+                }
             }, DispatcherPriority.Background).Task.ConfigureAwait(false);
         }
         catch (OperationCanceledException) { }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -78,6 +79,9 @@ public sealed class ClipStorage
         public List<string> IgnoredImportedPaths { get; set; } = new();
     }
 
+    private sealed class IndexPersistenceException(Exception innerException)
+        : Exception(innerException.Message, innerException);
+
     /// <param name="metadataDirectory">Optional test-only isolated metadata root.</param>
     public ClipStorage(AppSettings settings, MediaProber? prober = null,
         string? metadataDirectory = null)
@@ -151,7 +155,17 @@ public sealed class ClipStorage
         {
             var existing = _folders.FirstOrDefault(f =>
                 ClipLibraryPaths.FileComparer.Equals(f.Path, normalized));
-            if (existing != null) return CopyFolder(existing);
+            if (existing != null)
+            {
+                if (existing.IncludeSubfolders != includeSubfolders)
+                {
+                    bool previous = existing.IncludeSubfolders;
+                    existing.IncludeSubfolders = includeSubfolders;
+                    try { SaveSourcesLocked(); }
+                    catch { existing.IncludeSubfolders = previous; throw; }
+                }
+                return CopyFolder(existing);
+            }
             if (_folders.Count >= 32)
                 throw new InvalidOperationException("Flick supports at most 32 linked folders. Unlink an unused folder or choose a parent directory.");
 
@@ -174,10 +188,12 @@ public sealed class ClipStorage
         {
             var folder = _folders.FirstOrDefault(f => f.Id == id);
             if (folder is null) return false;
+            var remainingFolders = _folders.Where(f => f.Id != id).ToList();
             var remainingClips = _clips.Where(c =>
                 !(c.IsImported && c.ConnectedFolderId == id)).ToList();
             var ignored = _ignoredImportedPaths.Where(p =>
-                !IsWithin(p, folder.Path)).ToList();
+                !IsWithin(p, folder.Path) ||
+                remainingFolders.Any(other => IsWithin(p, other.Path))).ToList();
             // Do not delete any actual imported video or user-created export.
             PersistSourceMembershipChangeLocked(() =>
             {
@@ -198,6 +214,7 @@ public sealed class ClipStorage
         ValidateOrganization(clip);
         lock (_lock)
         {
+            if (_pendingRemoval.Contains(clip.Id)) return;
             int idx = _clips.FindIndex(c => c.Id == clip.Id);
             ClipMetadata? previous = idx >= 0 ? _clips[idx] : null;
             if (idx >= 0) _clips[idx] = clip;
@@ -255,6 +272,7 @@ public sealed class ClipStorage
         ArgumentNullException.ThrowIfNull(update);
         lock (_lock)
         {
+            if (_pendingRemoval.Contains(expected.Id)) return false;
             var current = _clips.FirstOrDefault(item => item.Id == expected.Id);
             if (!ReferenceEquals(current, expected) ||
                 !ClipLibraryPaths.FileComparer.Equals(SafeNormalize(current!.OriginalFilePath), SafeNormalize(originalPath)) ||
@@ -297,7 +315,7 @@ public sealed class ClipStorage
     private async Task<ClipMetadata> RegisterOriginalAsync(
         string normalized, string targetName, ConnectedClipFolder? source,
         IReadOnlyList<string>? trackNames, bool thumbnail,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool wrapIndexPersistenceFailure = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!File.Exists(normalized))
@@ -386,7 +404,13 @@ public sealed class ClipStorage
                 else if (++_unflushedImportedEntries >= ImportIndexBatchSize)
                     SaveIndexLocked();
             }
-            catch { _clips.Remove(clip); throw; }
+            catch (Exception error)
+            {
+                _clips.Remove(clip);
+                if (wrapIndexPersistenceFailure)
+                    throw new IndexPersistenceException(error);
+                throw;
+            }
             IndexSetLocked(clip);
         }
         return clip;
@@ -411,12 +435,14 @@ public sealed class ClipStorage
                 ignored = new HashSet<string>(_ignoredImportedPaths, ClipLibraryPaths.FileComparer);
             }
 
-            if (!Directory.Exists(source.Path))
+            // Explicit import only; existence check and enumeration run on a worker thread
+            // so a disconnected drive never stalls the UI thread.
+            var discovery = await Task.Run<VideoDiscoveryResult?>(() =>
+                Directory.Exists(source.Path)
+                    ? ClipLibraryPaths.DiscoverVideosWithLimits(source.Path, source.IncludeSubfolders, cancellationToken)
+                    : null, cancellationToken);
+            if (discovery is null)
                 return new ClipImportSummary { FolderUnavailable = true };
-
-            // Explicit import only; enumeration is done on a worker thread.
-            var discovery = await Task.Run(() => ClipLibraryPaths.DiscoverVideosWithLimits(
-                source.Path, source.IncludeSubfolders, cancellationToken), cancellationToken);
             var media = discovery.Videos;
             int imported = 0, already = 0, skipped = 0, failed = 0, processed = 0;
             int thumbnailsStarted = 0;
@@ -488,18 +514,59 @@ public sealed class ClipStorage
     public async Task RescanMediaFolderAsync(string originalsDir,
         CancellationToken cancellationToken = default)
     {
-        if (!Directory.Exists(originalsDir)) return;
-        foreach (var file in Directory.EnumerateFiles(originalsDir, "*.mkv",
-                     SearchOption.TopDirectoryOnly))
+        if (string.IsNullOrWhiteSpace(originalsDir)) return;
+        await _scanGate.WaitAsync(cancellationToken);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (ClipLibraryPaths.IsReparsePoint(file)) continue;
-            string path = ClipLibraryPaths.Normalize(file);
-            bool alreadyKnown;
-            lock (_lock) alreadyKnown = FindByPathLocked(path) != null;
-            if (!alreadyKnown)
-                await RegisterOriginalAsync(path, "Discovered Original", null,
-                    trackNames: null, thumbnail: true, cancellationToken);
+            var discovered = await Task.Run(() =>
+            {
+                var files = new List<string>();
+                if (!Directory.Exists(originalsDir)) return files;
+                try
+                {
+                    foreach (var file in Directory.EnumerateFiles(originalsDir, "*.mkv",
+                                 SearchOption.TopDirectoryOnly))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (ClipLibraryPaths.IsReparsePoint(file)) continue;
+                        files.Add(ClipLibraryPaths.Normalize(file));
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+                {
+                    // Originals folder became unavailable mid-scan; return what was found so far.
+                }
+                return files;
+            }, cancellationToken);
+
+            foreach (var path in discovered)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                bool alreadyKnown;
+                lock (_lock) alreadyKnown = FindByPathLocked(path) != null;
+                if (alreadyKnown) continue;
+                try
+                {
+                    await RegisterOriginalAsync(path, "Discovered Original", null,
+                        trackNames: null, thumbnail: true, cancellationToken,
+                        wrapIndexPersistenceFailure: true);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+                catch (Exception error) when (error is MediaWorkerExitUnconfirmedException or LocalClip.Core.Audio.MediaWorkerCleanupException) { throw; }
+                catch (IndexPersistenceException error)
+                {
+                    ExceptionDispatchInfo.Capture(error.InnerException!).Throw();
+                }
+                catch (Exception)
+                {
+                    // Skip a single unreadable or corrupt file so the rest of the folder still indexes.
+                }
+            }
+        }
+        finally
+        {
+            _scanGate.Release();
         }
     }
 
@@ -531,7 +598,7 @@ public sealed class ClipStorage
         lock (_lock)
         {
             var clip = _clips.FirstOrDefault(c => c.Id == id);
-            if (clip is null) return false;
+            if (clip is null || _pendingRemoval.Contains(id)) return false;
             string original = clip.Title;
             clip.Title = newTitle.Trim();
             try { SaveIndexLocked(); return true; }
@@ -851,24 +918,42 @@ public sealed class ClipStorage
     {
         lock (_lock)
         {
-            if (!File.Exists(_sourcesFile)) return;
+            if (!File.Exists(_sourcesFile) && !File.Exists(DurableJson.BackupPath(_sourcesFile))) return;
             try
             {
-                var data = JsonSerializer.Deserialize<SourcesState>(
-                    File.ReadAllText(_sourcesFile));
-                if (data == null) return;
+                if (!DurableJson.TryLoad<SourcesState>(_sourcesFile, out var data, out var fromBackup) || data is null)
+                    throw new InvalidDataException("Connected folder registry could not be read.");
+                if (data.Folders is null || data.IgnoredImportedPaths is null)
+                    throw new InvalidDataException("Connected folder registry contains a damaged section. Back up or repair the original registry before linking folders.");
                 var seen = new HashSet<string>(ClipLibraryPaths.FileComparer);
+                var validatedFolders = new List<ConnectedClipFolder>();
                 foreach (var folder in data.Folders)
                 {
+                    if (folder is null || string.IsNullOrWhiteSpace(folder.Id) ||
+                        folder.Path is null || folder.DisplayName is null)
+                        throw new InvalidDataException("Connected folder registry contains a damaged folder entry. Back up or repair the original registry before linking folders.");
                     string path = SafeNormalize(folder.Path);
                     if (string.IsNullOrWhiteSpace(path) || !seen.Add(path)) continue;
                     folder.Path = path;
-                    _folders.Add(folder); // Offline folder registration persists.
+                    validatedFolders.Add(folder); // Offline folder registration persists.
                 }
+                var validatedIgnored = new List<string>();
                 foreach (var path in data.IgnoredImportedPaths)
                 {
+                    if (path is null)
+                        throw new InvalidDataException("Connected folder registry contains a damaged ignored-path entry. Back up or repair the original registry before linking folders.");
                     if (!string.IsNullOrWhiteSpace(path))
-                        _ignoredImportedPaths.Add(SafeNormalize(path));
+                        validatedIgnored.Add(SafeNormalize(path));
+                }
+                _folders.AddRange(validatedFolders);
+                foreach (var path in validatedIgnored)
+                    _ignoredImportedPaths.Add(path);
+                if (fromBackup)
+                {
+                    try { File.Copy(DurableJson.BackupPath(_sourcesFile), _sourcesFile, overwrite: true); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                    if (string.IsNullOrEmpty(LastLoadWarning))
+                        LastLoadWarning = "Your linked folders were restored from a backup.";
                 }
             }
             catch (Exception ex)

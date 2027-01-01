@@ -1,6 +1,9 @@
+using System.Collections;
 using System.IO;
 using System.Reflection;
 using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using LocalClip.App.ViewModels;
 using LocalClip.Core.Diagnostics;
@@ -34,7 +37,10 @@ internal static class LibraryMutationAssertions
                 RunStage("Held rescan before " + (quit ? "quit" : "capture"), () => RescanCleanupFinishesBeforeCaptureOrQuit(quit));
             RunStage("Rescan timeout refuses capture until explicit retry", RescanCleanupTimeoutRefusesCaptureUntilExplicitRetry);
             RunStage("Settled uncertain scan permits quit", SettledUnconfirmedScanBlocksRecordingButAllowsQuit);
-            reportStage?.Invoke("All nine library mutation scenarios completed");
+            RunStage("Audio edit persistence failure aborts export", AudioEditPersistenceFailureAbortsExport);
+            RunStage("Clip switch during failed audio export still aborts", ClipSwitchDuringFailedAudioExportStillAborts);
+            RunStage("Audio edit persistence failure preserves preview work", AudioEditPersistenceFailurePreservesPreviewWork);
+            reportStage?.Invoke("All twelve library mutation scenarios completed");
             void RunStage(string name, Action scenario)
             {
                 reportStage?.Invoke(name + " · starting");
@@ -226,6 +232,282 @@ internal static class LibraryMutationAssertions
         Task<bool> quit = vm.PrepareToQuitAsync(); Pump(quit);
         Assert.True(quit.GetAwaiter().GetResult());
         Assert.Empty(fixture.Pipe.Requests());
+    }
+
+    private static void AudioEditPersistenceFailureAbortsExport()
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.Vm;
+        string source = Path.Combine(fixture.Root, "source.mkv"), thumbnail = Path.Combine(fixture.Root, "existing.jpg");
+        File.WriteAllBytes(source, [1, 2, 3, 4]);
+        File.WriteAllBytes(thumbnail, [1]);
+        var folder = fixture.Storage.ConnectFolder(fixture.Root);
+        var track = new AudioTrackInfo { TrackIndex = 0, Codec = "aac" };
+        var clip = new ClipMetadata
+        {
+            OriginalFilePath = source,
+            DurationSeconds = 10,
+            TrimEndSeconds = 10,
+            Width = 1920,
+            Height = 1080,
+            ThumbnailPath = thumbnail,
+            SourceKind = "Imported",
+            ConnectedFolderId = folder.Id,
+            AudioTracks = [track]
+        };
+        fixture.Storage.AddOrUpdateClip(clip);
+        vm.ReloadClips();
+        vm.SelectedClip = clip;
+        LibraryObservationAssertions.Settle(vm);
+        var held = new HeldExporter();
+        Set(vm, "_exporter", held);
+        var timer = (DispatcherTimer)Get(vm, "_audioEditCommitTimer");
+        using var editor = new EditorViewModel(vm, Application.Current.Dispatcher);
+        Assert.True(clip.IsAvailableForUi);
+        Assert.True(vm.CanStartExport);
+
+        // 1. Mute + failing index persistence + immediate Export & copy aborts before exporting or copying.
+        Set(fixture.Storage, "_indexReadFailed", true);
+        track.IsMuted = true;
+        Assert.True(timer.IsEnabled);
+        Assert.Same(clip, Get(vm, "_pendingAudioClip"));
+        Pump(editor.CopyForDiscordAsync());
+        Assert.False(held.Started.Task.IsCompleted);
+        Assert.False(vm.IsExporting);
+        Assert.False(vm.IsExportReady);
+        Assert.False(vm.ShareCanCopy);
+        Assert.False(clip.IsExportReady);
+        Assert.True(string.IsNullOrEmpty(vm.ReadyExportFilePath));
+        Assert.DoesNotContain("File copied", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.Contains("Couldn't save audio mix before exporting", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.Contains("damaged clips_index.json", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.False(track.IsMuted); // Rolled back to last persisted mix.
+        Assert.Empty(Directory.GetFiles(vm.Settings.ExportsFolder));
+
+        // 2. Retrying export with no new edit still aborts while the persistence failure stands.
+        Assert.Null(Get(vm, "_pendingAudioClip"));
+        Pump(vm.ExportForDiscordAsync());
+        Assert.False(held.Started.Task.IsCompleted);
+        Assert.False(vm.IsExportReady);
+        Assert.False(vm.ShareCanCopy);
+        Assert.Contains("Couldn't save audio mix before exporting", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(vm.Settings.ExportsFolder));
+
+        // 3. A debounced _audioEditWriteTask started before export (clip is null branch) that fails also aborts export.
+        // First confirm switching selection alone does not clear the clip's recorded failure,
+        // then clear it via a real successful audio save before triggering the fresh failure.
+        var failures = (IDictionary)Get(vm, "_audioEditFailuresByClipId");
+        Assert.True(failures.Contains(clip.Id));
+        vm.SelectedClip = null;
+        vm.SelectedClip = clip;
+        LibraryObservationAssertions.Settle(vm);
+        Assert.True(failures.Contains(clip.Id));
+        Set(fixture.Storage, "_indexReadFailed", false);
+        track.Gain = 0.8;
+        timer.Stop();
+        vm.FlushPendingAudioEdits();
+        Until(() => !failures.Contains(clip.Id));
+        Set(fixture.Storage, "_indexReadFailed", true);
+        track.IsMuted = true;
+        timer.Stop();
+        vm.FlushPendingAudioEdits();
+        Assert.Null(Get(vm, "_pendingAudioClip"));
+        Pump(vm.ExportForDiscordAsync());
+        Assert.False(held.Started.Task.IsCompleted);
+        Assert.False(vm.IsExporting);
+        Assert.False(vm.IsExportReady);
+        Assert.False(vm.ShareCanCopy);
+        Assert.Contains("Couldn't save audio mix before exporting", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.Contains("damaged clips_index.json", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(vm.Settings.ExportsFolder));
+    }
+
+    private static void ClipSwitchDuringFailedAudioExportStillAborts()
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.Vm;
+        string sourceA = Path.Combine(fixture.Root, "clipA.mkv");
+        string sourceB = Path.Combine(fixture.Root, "clipB.mkv");
+        string thumbnail = Path.Combine(fixture.Root, "existing.jpg");
+        File.WriteAllBytes(sourceA, [1, 2, 3, 4]);
+        File.WriteAllBytes(sourceB, [5, 6, 7, 8]);
+        File.WriteAllBytes(thumbnail, [1]);
+        var folder = fixture.Storage.ConnectFolder(fixture.Root);
+        var trackA = new AudioTrackInfo { TrackIndex = 0, Codec = "aac" };
+        var trackB = new AudioTrackInfo { TrackIndex = 0, Codec = "aac" };
+        var clipA = new ClipMetadata
+        {
+            Id = "clip-a",
+            OriginalFilePath = sourceA,
+            DurationSeconds = 10,
+            TrimEndSeconds = 10,
+            Width = 1920,
+            Height = 1080,
+            ThumbnailPath = thumbnail,
+            SourceKind = "Imported",
+            ConnectedFolderId = folder.Id,
+            AudioTracks = [trackA]
+        };
+        var clipB = new ClipMetadata
+        {
+            Id = "clip-b",
+            OriginalFilePath = sourceB,
+            DurationSeconds = 10,
+            TrimEndSeconds = 10,
+            Width = 1920,
+            Height = 1080,
+            ThumbnailPath = thumbnail,
+            SourceKind = "Imported",
+            ConnectedFolderId = folder.Id,
+            AudioTracks = [trackB]
+        };
+        fixture.Storage.AddOrUpdateClip(clipA);
+        fixture.Storage.AddOrUpdateClip(clipB);
+        vm.ReloadClips();
+        vm.SelectedClip = clipA;
+        LibraryObservationAssertions.Settle(vm);
+        var held = new HeldExporter();
+        Set(vm, "_exporter", held);
+        var timer = (DispatcherTimer)Get(vm, "_audioEditCommitTimer");
+        using var editor = new EditorViewModel(vm, Application.Current.Dispatcher);
+        Assert.True(clipA.IsAvailableForUi);
+        Assert.True(clipB.IsAvailableForUi);
+
+        // 1. In-flight debounced write (clip is null branch) fails after switching selection to clipB.
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Set(vm, "_audioEditWriteTask", gate.Task);
+        Set(fixture.Storage, "_indexReadFailed", true);
+        trackA.IsMuted = true;
+        timer.Stop();
+        vm.FlushPendingAudioEdits();
+        Assert.Null(Get(vm, "_pendingAudioClip"));
+        Task exportA = editor.CopyForDiscordAsync();
+        Assert.True(vm.IsExporting);
+        Assert.False(exportA.IsCompleted);
+        vm.SelectedClip = clipB;
+        Assert.Same(clipB, vm.SelectedClip);
+        string clipBEditorState = vm.EditorSaveState;
+        gate.SetResult(true);
+        Pump(exportA);
+        Assert.False(held.Started.Task.IsCompleted);
+        Assert.False(vm.IsExporting);
+        Assert.False(vm.IsExportReady);
+        Assert.False(vm.ShareCanCopy);
+        Assert.False(clipA.IsExportReady);
+        Assert.True(string.IsNullOrEmpty(vm.ReadyExportFilePath));
+        Assert.False(trackA.IsMuted);
+        Assert.Contains("Couldn't save audio mix before exporting", vm.StatusDetails, StringComparison.Ordinal);
+        Assert.Contains("damaged clips_index.json", vm.StatusDetails, StringComparison.Ordinal);
+        Assert.DoesNotContain("File copied", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.Equal(clipBEditorState, vm.EditorSaveState);
+        Assert.Empty(Directory.GetFiles(vm.Settings.ExportsFolder));
+        var failures = (IDictionary)Get(vm, "_audioEditFailuresByClipId");
+        Assert.True(failures.Contains(clipA.Id));
+        Assert.False(failures.Contains(clipB.Id));
+
+        // 2. Switching back to clipA still blocks export for clipA even with no new edit.
+        vm.SelectedClip = clipA;
+        LibraryObservationAssertions.Settle(vm);
+        Pump(vm.ExportForDiscordAsync());
+        Assert.False(held.Started.Task.IsCompleted);
+        Assert.False(vm.IsExportReady);
+        Assert.Contains("Couldn't save audio mix before exporting", vm.ExportStatusMessage, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFiles(vm.Settings.ExportsFolder));
+
+        // 3. Direct pending write (clip non-null branch) failing after switching to clipB also aborts export.
+        var gate2 = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Set(vm, "_audioEditWriteTask", gate2.Task);
+        trackA.IsMuted = true;
+        timer.Stop();
+        Assert.Same(clipA, Get(vm, "_pendingAudioClip"));
+        Task exportA2 = editor.CopyForDiscordAsync();
+        Assert.True(vm.IsExporting);
+        Assert.False(exportA2.IsCompleted);
+        vm.SelectedClip = clipB;
+        Assert.Same(clipB, vm.SelectedClip);
+        clipBEditorState = vm.EditorSaveState;
+        gate2.SetResult(true);
+        Pump(exportA2);
+        Assert.False(held.Started.Task.IsCompleted);
+        Assert.False(vm.IsExporting);
+        Assert.False(clipA.IsExportReady);
+        Assert.False(trackA.IsMuted);
+        Assert.Contains("Couldn't save audio mix before exporting", vm.StatusDetails, StringComparison.Ordinal);
+        Assert.Contains("damaged clips_index.json", vm.StatusDetails, StringComparison.Ordinal);
+        Assert.Equal(clipBEditorState, vm.EditorSaveState);
+        Assert.Empty(Directory.GetFiles(vm.Settings.ExportsFolder));
+        Assert.True(failures.Contains(clipA.Id));
+        Assert.False(failures.Contains(clipB.Id));
+
+        // 4. clipB itself is not poisoned by clipA's persisted failure.
+        Set(fixture.Storage, "_indexReadFailed", false);
+        Task exportB = vm.ExportForDiscordAsync();
+        try
+        {
+            Until(() => held.Started.Task.IsCompleted);
+            Assert.True(held.Started.Task.IsCompleted);
+            Assert.True(failures.Contains(clipA.Id));
+        }
+        finally { held.Release.TrySetResult(); Pump(exportB); }
+    }
+
+    private static void AudioEditPersistenceFailurePreservesPreviewWork()
+    {
+        using var fixture = new Fixture();
+        var vm = fixture.Vm;
+        string source = Path.Combine(fixture.Root, "source.mkv"), thumbnail = Path.Combine(fixture.Root, "existing.jpg");
+        File.WriteAllBytes(source, [1, 2, 3, 4]);
+        File.WriteAllBytes(thumbnail, [1]);
+        var folder = fixture.Storage.ConnectFolder(fixture.Root);
+        var track = new AudioTrackInfo { TrackIndex = 0, Codec = "aac" };
+        var clip = new ClipMetadata
+        {
+            OriginalFilePath = source,
+            DurationSeconds = 10,
+            TrimEndSeconds = 10,
+            Width = 1920,
+            Height = 1080,
+            ThumbnailPath = thumbnail,
+            SourceKind = "Imported",
+            ConnectedFolderId = folder.Id,
+            AudioTracks = [track]
+        };
+        fixture.Storage.AddOrUpdateClip(clip);
+        vm.ReloadClips();
+        vm.SelectedClip = clip;
+        LibraryObservationAssertions.Settle(vm);
+        var held = new HeldExporter();
+        Set(vm, "_exporter", held);
+        var frameImage = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { 0, 0, 0, 255 }, 4);
+        frameImage.Freeze();
+        vm.FilmstripFrames.Add(new TimelineFrame(clip.Id, frameImage, 0.5, "0:00.5"));
+        var timer = (DispatcherTimer)Get(vm, "_audioEditCommitTimer");
+        object? originalImportCts = Get(vm, "_importCancellation");
+        object? originalThumbnailCts = Get(vm, "_thumbnailCancellation");
+        using var importCts = new CancellationTokenSource();
+        using var thumbnailCts = new CancellationTokenSource();
+        Set(vm, "_importCancellation", importCts);
+        Set(vm, "_thumbnailCancellation", thumbnailCts);
+        try
+        {
+            Set(fixture.Storage, "_indexReadFailed", true);
+            track.IsMuted = true;
+            Assert.True(timer.IsEnabled);
+            Pump(vm.ExportForDiscordAsync());
+            Assert.False(held.Started.Task.IsCompleted);
+            Assert.Single(vm.FilmstripFrames);
+            Assert.Equal(clip.Id, vm.FilmstripFrames[0].ClipId);
+            Assert.Same(frameImage, vm.FilmstripFrames[0].Image);
+            Assert.False(importCts.IsCancellationRequested);
+            Assert.False(thumbnailCts.IsCancellationRequested);
+            Assert.Contains("Couldn't save audio mix before exporting", vm.ExportStatusMessage, StringComparison.Ordinal);
+            Assert.Empty(Directory.GetFiles(vm.Settings.ExportsFolder));
+        }
+        finally
+        {
+            Set(vm, "_importCancellation", originalImportCts);
+            Set(vm, "_thumbnailCancellation", originalThumbnailCts);
+        }
     }
 
     private sealed class UnconfirmedProbe : MediaProber

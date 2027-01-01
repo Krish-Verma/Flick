@@ -65,6 +65,7 @@ public partial class SharingPage : SettingsPage
             TxtShareCustomMb.SelectAll();
             return; // The typed value applies when the box is left.
         }
+        RowShareSize.Error = "";
         int size = ShareExportTargets.Presets[CmbShareSize.SelectedIndex];
         if (size != S.DiscordTargetSizeMb) Apply(settings => settings.DiscordTargetSizeMb = size, RowShareSize);
     }
@@ -105,6 +106,12 @@ public partial class SharingPage : SettingsPage
         if (Loading) return;
         bool enable = ChkEnableWebhook.IsChecked == true;
         if (enable == S.EnableDiscordWebhook) return;
+        if (enable && _webhookUnreadable)
+        {
+            Reload();
+            RowEnableWebhook.Error = UnreadableWebhook;
+            return;
+        }
         if (enable && string.IsNullOrEmpty(S.MaskedWebhookUrl))
         {
             Reload();

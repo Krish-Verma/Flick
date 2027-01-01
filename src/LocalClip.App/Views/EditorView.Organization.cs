@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using LocalClip.App.ViewModels;
 using LocalClip.App.Views.Components;
 using LocalClip.Core.Models;
@@ -19,6 +20,8 @@ namespace LocalClip.App.Views;
 public partial class EditorView
 {
     private CancellationTokenSource? _filmstripCancellation;
+    private DispatcherTimer? _filmstripDebounceTimer;
+    private int _filmstripDispatchQueued;
 
     private void SaveOrganization_Click(object sender, RoutedEventArgs e) => _vm.SaveOrganization();
     private void ToggleFavorite_Click(object sender, RoutedEventArgs e) { if (!_editor.IsRewind) _vm.ToggleFavorite(); }
@@ -34,7 +37,10 @@ public partial class EditorView
         if (CurrentClip is not { } clip || !NativePreviewAllowed) return;
         seconds = Math.Clamp(seconds, 0, clip.DurationSeconds);
         if (_playerView is PlayerView.Exported or PlayerView.AudioMix || VideoPlayer.Source == null)
-            SetPreviewSource(clip.OriginalFilePath, PlayerView.Original, startPlaying: false);
+        {
+            if (!SetPreviewSource(clip.OriginalFilePath, PlayerView.Original, startPlaying: false))
+                return;
+        }
         if (_playerView is not (PlayerView.Original or PlayerView.LocalCopy) || VideoPlayer.Source == null) return;
         _playerLength = Math.Max(_playerLength, clip.DurationSeconds);
         SeekPlayer(seconds);
@@ -140,21 +146,57 @@ public partial class EditorView
 
     // ---- Timeline filmstrip: the idle sprite strip, or main's on-demand frames ----
 
-    private void FilmstripFramesChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        if (Dispatcher.CheckAccess()) LoadTimelineFilmstrip();
-        else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(LoadTimelineFilmstrip));
-    }
+    private void FilmstripFramesChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
+        ScheduleTimelineFilmstripUpdate();
 
     private void OnSpriteReady(string clipId)
     {
-        void Apply() { if (!_editor.IsRewind && _vm.SelectedClip?.Id == clipId) LoadTimelineFilmstrip(); }
+        void Apply() { if (!_editor.IsRewind && _vm.SelectedClip?.Id == clipId) ScheduleTimelineFilmstripUpdate(); }
         if (Dispatcher.CheckAccess()) Apply();
         else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(new Action(Apply));
     }
 
+    private void ScheduleTimelineFilmstripUpdate()
+    {
+        if (!_initialized || Dispatcher.HasShutdownStarted) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            if (Interlocked.Exchange(ref _filmstripDispatchQueued, 1) == 0)
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    Interlocked.Exchange(ref _filmstripDispatchQueued, 0);
+                    ScheduleTimelineFilmstripUpdate();
+                }));
+            return;
+        }
+        if (!IsVisible)
+        {
+            // No timers while hidden (spec 6.1): apply directly without starting a sprite load.
+            LoadTimelineFilmstrip();
+            return;
+        }
+        _filmstripDebounceTimer ??= CreateFilmstripDebounceTimer();
+        _filmstripDebounceTimer.Stop();
+        _filmstripDebounceTimer.Start();
+    }
+
+    private DispatcherTimer CreateFilmstripDebounceTimer()
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(60)
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            LoadTimelineFilmstrip();
+        };
+        return timer;
+    }
+
     private void CancelFilmstripLoad()
     {
+        _filmstripDebounceTimer?.Stop();
         var pending = Interlocked.Exchange(ref _filmstripCancellation, null);
         if (pending == null) return;
         try { pending.Cancel(); } catch (ObjectDisposedException) { }

@@ -73,6 +73,16 @@ inline Profile profile_for(const Encoder &encoder, Profile requested) {
     return requested;
 }
 
+inline Profile bootstrap_profile(const std::string &requested, bool allow_software, Profile requested_profile) {
+    std::vector<std::string> all_known;
+    all_known.reserve(encoders.size());
+    for (const auto &encoder : encoders) all_known.emplace_back(encoder.id);
+    const auto planned = candidates(requested, allow_software, all_known);
+    if (planned.empty())
+        throw std::invalid_argument("No eligible H.264 encoder candidate for requested policy.");
+    return profile_for(planned.front(), requested_profile);
+}
+
 inline int software_threads(unsigned available) {
     // Leave gameplay headroom; x264 accepts threads through its documented x264opts parser.
     return static_cast<int>((std::max)(1u, (std::min)(2u, available > 1 ? available / 2 : 1u)));
@@ -212,6 +222,8 @@ public:
         return result;
     }
 
+    bool has_ready_history() const { return snapshot().save_ready; }
+
 private:
     bool pop_front() {
         const auto packet = packets_.front();
@@ -295,5 +307,142 @@ private:
     long long armed_since_ms_ = -1;
     bool silent_ = false;
 };
+
+struct FileIdentity {
+    uint32_t volume_serial = 0;
+    uint32_t index_high = 0;
+    uint32_t index_low = 0;
+    uint32_t size_high = 0;
+    uint32_t size_low = 0;
+
+    bool has_identity() const {
+        return volume_serial != 0 || index_high != 0 || index_low != 0;
+    }
+
+    bool same_file(const FileIdentity &other) const {
+        return has_identity() && other.has_identity() &&
+               volume_serial == other.volume_serial &&
+               index_high == other.index_high &&
+               index_low == other.index_low;
+    }
+
+    bool non_empty() const {
+        return size_high != 0 || size_low != 0;
+    }
+};
+
+enum class ReadinessState {
+    Buffering,
+    Armed,
+    Paused
+};
+
+struct CaptureReadiness {
+    bool source_ready = false;
+    bool has_retained_video = false;
+    bool save_ready = false;
+    ReadinessState next_state = ReadinessState::Buffering;
+    bool is_armed = false;
+};
+
+// Returns false when no usable frame was ever produced, or when a hidden
+// replay buffer has aged past its retained gameplay duration (or has no valid
+// monotonic timestamp/duration). Fails closed if now_ms < last_usable_frame_ms.
+inline bool has_retained_genuine_gameplay(bool has_usable_video_frame,
+                                          bool temporarily_hidden,
+                                          uint64_t now_ms,
+                                          uint64_t last_usable_frame_ms,
+                                          uint64_t retained_duration_ms) {
+    if (!has_usable_video_frame) return false;
+    if (!temporarily_hidden) return true;
+    if (last_usable_frame_ms == 0 || retained_duration_ms == 0) return false;
+    if (now_ms < last_usable_frame_ms) return false;
+    return (now_ms - last_usable_frame_ms) < retained_duration_ms;
+}
+
+// Restoring a previously hidden window requires a newly rendered non-zero frame
+// strictly newer than the generation recorded when entering Paused.
+inline bool can_exit_paused_after_restore(bool visible,
+                                          uint64_t current_generation,
+                                          uint64_t hidden_generation,
+                                          uint32_t width,
+                                          uint32_t height,
+                                          bool capture_produced_frame = true) {
+    return visible && capture_produced_frame && width > 0 && height > 0 &&
+           current_generation > hidden_generation;
+}
+
+inline bool should_refresh_pause_invalidation(bool was_paused,
+                                              bool next_paused,
+                                              bool target_temporarily_hidden,
+                                              uint64_t current_generation,
+                                              uint64_t hidden_generation) {
+    if (!next_paused) return false;
+    if (!was_paused) return true;
+    return target_temporarily_hidden && current_generation > hidden_generation;
+}
+
+inline bool can_save_replay(bool target_temporarily_hidden,
+                            bool source_has_dimensions,
+                            bool has_usable_video_frame,
+                            bool history_save_ready,
+                            uint64_t now_ms,
+                            uint64_t last_usable_frame_ms,
+                            uint64_t retained_duration_ms,
+                            bool awaiting_restore_frame = false) {
+    if (!has_usable_video_frame || !history_save_ready) return false;
+    if (target_temporarily_hidden || awaiting_restore_frame) {
+        return has_retained_genuine_gameplay(
+            has_usable_video_frame, /*temporarily_hidden=*/true,
+            now_ms, last_usable_frame_ms, retained_duration_ms);
+    }
+    return source_has_dimensions;
+}
+
+// Advances usable_frame_generation only when a newly initialized capture
+// delivers its first non-zero frame or when live frame dimensions change.
+// No-op redraws of an already-produced capture never fabricate freshness.
+inline bool should_advance_frame_generation(bool was_produced,
+                                            uint32_t prev_w,
+                                            uint32_t prev_h,
+                                            uint32_t w,
+                                            uint32_t h) {
+    if (w == 0 || h == 0) return false;
+    return !was_produced || w != prev_w || h != prev_h;
+}
+
+// Pure capture readiness & save gating policy shared by main.cpp and portable
+// C++ unit tests. Empty black canvas frames never mark capture ready or allow
+// saving while hidden, and hidden replays expire once genuine gameplay ages out.
+inline CaptureReadiness evaluate_capture_readiness(bool target_temporarily_hidden,
+                                                   bool source_has_dimensions,
+                                                   bool has_usable_video_frame,
+                                                   bool history_save_ready,
+                                                   uint64_t now_ms,
+                                                   uint64_t last_usable_frame_ms,
+                                                   uint64_t retained_duration_ms,
+                                                   bool awaiting_restore_frame = false) {
+    const bool paused = target_temporarily_hidden || awaiting_restore_frame;
+    const bool retained_genuine = has_retained_genuine_gameplay(
+        has_usable_video_frame, paused, now_ms, last_usable_frame_ms, retained_duration_ms);
+    CaptureReadiness result;
+    result.source_ready = !paused && source_has_dimensions && has_usable_video_frame;
+    result.has_retained_video = has_usable_video_frame && (result.source_ready || retained_genuine);
+    result.save_ready = can_save_replay(target_temporarily_hidden, source_has_dimensions,
+                                        has_usable_video_frame, history_save_ready,
+                                        now_ms, last_usable_frame_ms, retained_duration_ms,
+                                        awaiting_restore_frame);
+    if (paused) {
+        result.next_state = ReadinessState::Paused;
+        result.is_armed = false;
+    } else if (result.source_ready && history_save_ready) {
+        result.next_state = ReadinessState::Armed;
+        result.is_armed = true;
+    } else {
+        result.next_state = ReadinessState::Buffering;
+        result.is_armed = false;
+    }
+    return result;
+}
 
 } // namespace flick::capture

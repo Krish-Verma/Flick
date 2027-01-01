@@ -11,7 +11,7 @@ namespace LocalClip.App.Hotkeys;
 public enum HotkeyFailureKind { InUse, Invalid, Duplicate }
 
 /// <summary>One shortcut Flick could not register, for the banner and the Shortcuts page.</summary>
-public sealed record HotkeyRegistrationFailure(string Action, string Chord, HotkeyFailureKind Kind, string Message);
+public sealed record HotkeyRegistrationFailure(string Action, string Chord, HotkeyFailureKind Kind, string Message, int ErrorCode = 0);
 
 public class HotkeyManager : IDisposable
 {
@@ -88,6 +88,7 @@ public class HotkeyManager : IDisposable
     }
 
     private readonly List<ExtraHotkey> _extras = new();
+    private IReadOnlyList<HotkeyRegistrationFailure> _lastFailures = Array.Empty<HotkeyRegistrationFailure>();
 
     private int _toggleId = 0;
     private int _saveId = 0;
@@ -109,8 +110,12 @@ public class HotkeyManager : IDisposable
         => Register(ref _saveId, ref _saveHotkey, hotkeyStr, out errorMessage);
 
     private bool Register(ref int currentId, ref string? previous, string requested, out string errorMessage)
+        => Register(ref currentId, ref previous, requested, out errorMessage, out _);
+
+    private bool Register(ref int currentId, ref string? previous, string requested, out string errorMessage, out int errorCode)
     {
         errorMessage = "";
+        errorCode = 0;
         if (!CanChangeRegistrations(out errorMessage)) return false;
         if (!ParseHotkey(requested, out uint modifiers, out uint vk))
         {
@@ -124,7 +129,8 @@ public class HotkeyManager : IDisposable
         int candidate = ++_currentId;
         if (!RegisterHotKey(_hwnd, candidate, modifiers | MOD_NOREPEAT, vk))
         {
-            errorMessage = $"Unable to register '{requested}' (Windows error {Marshal.GetLastWin32Error()}).";
+            errorCode = Marshal.GetLastWin32Error();
+            errorMessage = $"Unable to register '{requested}' (Windows error {errorCode}).";
             if (currentId != 0) errorMessage += " The previous shortcut remains active.";
             return false;
         }
@@ -138,14 +144,27 @@ public class HotkeyManager : IDisposable
     // describe actual native registrations, so callers can report lost keys.
     public string? RegisteredToggleHotkey => _toggleId != 0 ? _toggleHotkey : null;
     public string? RegisteredSaveHotkey => _saveId != 0 ? _saveHotkey : null;
+    /// <summary>Structured per-chord registration failures from the most recent <see cref="TryConfigure"/> call.</summary>
+    public IReadOnlyList<HotkeyRegistrationFailure> LastFailures => _lastFailures;
 
     public bool TryConfigure(string toggle, string save, out string error)
     {
         error = "";
+        _lastFailures = Array.Empty<HotkeyRegistrationFailure>();
         if (!CanChangeRegistrations(out error)) return false;
-        if (!IsValidHotkey(toggle) || !IsValidHotkey(save) ||
-            AreEquivalentHotkeys(toggle, save))
+        bool toggleValid = IsValidHotkey(toggle);
+        bool saveValid = IsValidHotkey(save);
+        bool duplicate = toggleValid && saveValid && AreEquivalentHotkeys(toggle, save);
+        if (!toggleValid || !saveValid || duplicate)
         {
+            var invalidFailures = new List<HotkeyRegistrationFailure>();
+            if (!toggleValid)
+                invalidFailures.Add(new(ToggleAction, toggle, HotkeyFailureKind.Invalid, $"{toggle} can't be used as a shortcut."));
+            if (!saveValid)
+                invalidFailures.Add(new(SaveAction, save, HotkeyFailureKind.Invalid, $"{save} can't be used as a shortcut."));
+            if (duplicate)
+                invalidFailures.Add(new(SaveAction, save, HotkeyFailureKind.Duplicate, $"{save} is already used by another Flick shortcut."));
+            _lastFailures = invalidFailures.AsReadOnly();
             error = "Use two distinct, valid hotkeys.";
             return false;
         }
@@ -154,20 +173,76 @@ public class HotkeyManager : IDisposable
             AreEquivalentHotkeys(save, _saveHotkey))
             return true;
 
+        int prevToggleId = _toggleId, prevSaveId = _saveId;
         string? oldToggle = _toggleHotkey, oldSave = _saveHotkey;
-        ClearRegistrations();
-        bool toggleOk = RegisterToggleHotkey(toggle, out var toggleError);
-        string saveError = "";
-        bool saveOk = toggleOk && RegisterSaveHotkey(save, out saveError);
+        bool hadFullPrevious = prevToggleId != 0 && prevSaveId != 0 && oldToggle != null && oldSave != null;
+        bool isSwap = (prevSaveId != 0 && oldSave != null && AreEquivalentHotkeys(toggle, oldSave)) ||
+                      (prevToggleId != 0 && oldToggle != null && AreEquivalentHotkeys(save, oldToggle));
+        if (isSwap) ClearRegistrations(clearConfiguration: false);
+
+        // Register Toggle and Save independently so a conflict on one chord
+        // (e.g. Ctrl+Shift+F9 held by an overlay) never wipes out the other.
+        bool toggleOk = Register(ref _toggleId, ref _toggleHotkey, toggle, out var toggleError, out int toggleErrorCode);
+        bool saveOk = Register(ref _saveId, ref _saveHotkey, save, out var saveError, out int saveErrorCode);
         if (toggleOk && saveOk) return true;
 
-        // Report the actual Win32 registration failure rather than hiding it
-        // behind a generic message when the save shortcut is unavailable.
-        error = toggleOk ? saveError : toggleError;
-        ClearRegistrations();
-        _toggleHotkey = oldToggle;
-        _saveHotkey = oldSave;
-        if (!RestoreConfiguredHotkeys()) error += " Previous shortcuts could not all be restored.";
+        var failures = new List<HotkeyRegistrationFailure>();
+        if (!toggleOk)
+            failures.Add(new(ToggleAction, toggle, HotkeyFailureKind.InUse, $"{toggle} is used by another app.", toggleErrorCode));
+        if (!saveOk)
+            failures.Add(new(SaveAction, save, HotkeyFailureKind.InUse, $"{save} is used by another app.", saveErrorCode));
+        _lastFailures = failures.AsReadOnly();
+
+        error = !toggleOk && !saveOk
+            ? $"{toggleError} {saveError}"
+            : !toggleOk ? toggleError : saveError;
+
+        if (hadFullPrevious)
+        {
+            // When updating an already-working pair, unregister any newly acquired
+            // conflicting chord first (e.g. failed partial swap (A, B) -> (C, A) where
+            // A moved to Save) so restoring oldToggle / oldSave cannot collide with it.
+            if (_toggleId != 0 && _toggleHotkey != null && !AreEquivalentHotkeys(_toggleHotkey, oldToggle!) &&
+                AreEquivalentHotkeys(_toggleHotkey, oldSave!))
+            {
+                UnregisterHotKey(_hwnd, _toggleId);
+                _toggleId = 0;
+            }
+            if (_saveId != 0 && _saveHotkey != null && !AreEquivalentHotkeys(_saveHotkey, oldSave!) &&
+                AreEquivalentHotkeys(_saveHotkey, oldToggle!))
+            {
+                UnregisterHotKey(_hwnd, _saveId);
+                _saveId = 0;
+            }
+
+            bool restoredToggle = (_toggleId != 0 && _toggleHotkey != null && AreEquivalentHotkeys(_toggleHotkey, oldToggle!))
+                || RegisterToggleHotkey(oldToggle!, out _);
+            if (!restoredToggle && _toggleId != 0)
+            {
+                // Never keep a rejected replacement chord active or misreported under oldToggle.
+                UnregisterHotKey(_hwnd, _toggleId);
+                _toggleId = 0;
+            }
+            if (!restoredToggle) _toggleHotkey = oldToggle;
+
+            bool restoredSave = (_saveId != 0 && _saveHotkey != null && AreEquivalentHotkeys(_saveHotkey, oldSave!))
+                || RegisterSaveHotkey(oldSave!, out _);
+            if (!restoredSave && _saveId != 0)
+            {
+                UnregisterHotKey(_hwnd, _saveId);
+                _saveId = 0;
+            }
+            if (!restoredSave) _saveHotkey = oldSave;
+
+            if (!restoredToggle || !restoredSave) error += " Previous shortcuts could not all be restored.";
+        }
+        else
+        {
+            // Startup or recovering from a prior conflict: keep whichever shortcut
+            // succeeded active and record the requested chord for the failed one.
+            if (!toggleOk && _toggleId == 0) _toggleHotkey = toggle;
+            if (!saveOk && _saveId == 0) _saveHotkey = save;
+        }
         return false;
     }
 
@@ -266,7 +341,8 @@ public class HotkeyManager : IDisposable
             int candidate = ++_currentId;
             if (!RegisterHotKey(_hwnd, candidate, modifiers | MOD_NOREPEAT, vk))
             {
-                extra.Failure = new(extra.Action, extra.Chord, HotkeyFailureKind.InUse, $"{extra.Chord} is used by another app.");
+                extra.Failure = new(extra.Action, extra.Chord, HotkeyFailureKind.InUse,
+                    $"{extra.Chord} is used by another app.", Marshal.GetLastWin32Error());
                 allRegistered = false;
                 continue;
             }
@@ -365,6 +441,7 @@ public class HotkeyManager : IDisposable
         ClearRegistrations();
         ClearExtraRegistrations();
         _extras.Clear();
+        _lastFailures = Array.Empty<HotkeyRegistrationFailure>();
         _source?.RemoveHook(HwndHook);
         _source = null;
         _hwnd = IntPtr.Zero;

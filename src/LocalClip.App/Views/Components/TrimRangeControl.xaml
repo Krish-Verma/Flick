@@ -62,9 +62,8 @@
             </Setter>
         </Style>
         <Style x:Key="Trim.TimeBox" TargetType="{x:Type TextBox}" BasedOn="{StaticResource Flick.TextBox}">
-            <Setter Property="Width" Value="76"/>
+            <Setter Property="MinWidth" Value="76"/>
             <Setter Property="MinHeight" Value="28"/>
-            <Setter Property="Height" Value="28"/>
             <Setter Property="Padding" Value="6,0"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="FontSize" Value="{StaticResource Flick.FontSize.Control}"/>
